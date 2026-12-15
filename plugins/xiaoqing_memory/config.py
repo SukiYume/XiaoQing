@@ -101,8 +101,3 @@ def load_memory_config(context: Any) -> MemoryConfig:
         superseded_keep_days=_int(raw, "superseded_keep_days", base.superseded_keep_days, 1, 3650),
         task_note_days=_int(raw, "task_note_days", base.task_note_days, 1, 3650),
     )
-
-
-def route_configured(context: Any) -> bool:
-    ai = context.get_settings_snapshot().plugin_config(PLUGIN_NAME).get("ai") or {}
-    return bool((ai.get("routes") or {}).get("reasoning"))

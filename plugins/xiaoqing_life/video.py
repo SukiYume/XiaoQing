@@ -23,9 +23,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from core.sdk.ai import AIError
+from core.sdk.ai import AIError, route_configured
 
-from .config import REASONING_ROUTE, TRANSCRIPTION_ROUTE, VISION_ROUTE, LifeConfig, route_configured
+from .config import REASONING_ROUTE, TRANSCRIPTION_ROUTE, VISION_ROUTE, LifeConfig
 from .safety import clean_text
 from .sources import subtitle
 from .sources import video as media

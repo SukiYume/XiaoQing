@@ -19,6 +19,7 @@ from dataclasses import replace
 from typing import Any, Literal
 
 from core.sdk.address import channel_name, format_scope, owner_scope, scoped_owner
+from core.sdk.ai import route_configured
 from core.sdk.delivery import CommandOutcome, DeliverySegments
 from core.sdk.plugin_base import build_action, segments
 from core.shared.log import LogEvent
@@ -26,7 +27,7 @@ from core.shared.log import LogEvent
 from . import memory_bridge, watching
 from . import threads as thread_ops
 from .activity import SessionDeps
-from .config import REASONING_ROUTE, LifeConfig, route_configured
+from .config import REASONING_ROUTE, LifeConfig
 from .lifecycle import prune_episodes
 from .planner import Decision
 from .sources.base import SourceError, SourceItem

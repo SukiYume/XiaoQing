@@ -873,6 +873,7 @@ await context.capabilities.ai.transcribe(
 |---|---|
 | `declare_route_defaults(plugin_name, routes)` | 插件在导入时声明自己各条 route 的默认调用参数。`routes` 是 `{route 名: {参数: 值}}`，参数只能是 `temperature`、`top_p`、`max_tokens`、`timeout_seconds`、`total_timeout_seconds`、`max_retry`、`retry_interval_seconds`、`fallback_on` 和 `request_defaults`，多写的参数抛出 `AIConfigError`。用哪些模型只能写在主配置里。同一个插件再次声明时整份覆盖 |
 | `resolve_route_config(config, plugin_name, route_name) -> AIRouteConfig` | 从主配置解析一条 route，供插件按 route 的超时算自己的预算。`AIRouteConfig` 的字段有 `plugin`、`name`、`model_names`、`fallback_on`、`request_defaults`、`temperature`、`top_p`、`max_tokens`、`timeout_seconds`、`total_timeout_seconds`、`max_retry` 和 `retry_interval_seconds`，默认值见[插件 route](06-configuration.md#插件-route) |
+| `route_configured(context, route_name) -> bool` | 主配置里当前插件的 `ai.routes.<route_name>` 有没有写模型。没写时插件可以不去调用这条 route，也不必等 `AIConfigError` |
 
 ### 图片转写
 

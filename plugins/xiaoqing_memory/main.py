@@ -15,6 +15,7 @@ from collections.abc import Coroutine
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from core.sdk.ai import route_configured
 from core.sdk.delivery import ScheduledDelivery, command_result
 from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
@@ -26,7 +27,7 @@ from core.shared.lifecycle import BackgroundTasks, to_thread_owned
 from core.shared.log import LogEvent
 
 from . import commands
-from .config import MemoryConfig, load_memory_config, route_configured
+from .config import MemoryConfig, load_memory_config
 from .consolidate.runner import (
     Counters,
     Deps,
@@ -330,7 +331,7 @@ async def scheduled_tick(context: PluginContextProtocol) -> list[ScheduledDelive
         cfg     = load_memory_config(context)
         runtime = get_runtime(context)
         await to_thread_owned(runtime.store.flush)
-        if not cfg.enabled or not route_configured(context) or runtime.running:
+        if not cfg.enabled or not route_configured(context, "reasoning") or runtime.running:
             return []
         runtime.task = runtime.spawn(_consolidate_guarded(context, runtime, cfg))
     except Exception as exc:
@@ -344,7 +345,7 @@ async def scheduled_tick(context: PluginContextProtocol) -> list[ScheduledDelive
 async def consolidate_now(
     context: Any, runtime: MemoryRuntime, cfg: MemoryConfig, scope: str
 ) -> str:
-    if not route_configured(context):
+    if not route_configured(context, "reasoning"):
         return "没有给 xiaoqing_memory 配置 reasoning 模型。"
     deps = make_deps(context)
     # 不指定范围时先整理各会话，最后整理自我页
@@ -364,7 +365,7 @@ async def consolidate_now(
 
 
 async def _rebuild(context: Any, runtime: MemoryRuntime, cfg: MemoryConfig, scope: str) -> str:
-    if not route_configured(context):
+    if not route_configured(context, "reasoning"):
         return "没有给 xiaoqing_memory 配置 reasoning 模型。"
     deps     = make_deps(context)
     subjects = (

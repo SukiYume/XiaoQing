@@ -873,6 +873,7 @@ The three exceptions in `core.sdk.ai` all inherit from `RuntimeError`. `AIError`
 |---|---|
 | `declare_route_defaults(plugin_name, routes)` | A plugin declares default call arguments for each of its routes when it is imported. `routes` is `{route name: {argument: value}}`. The arguments can only be `temperature`, `top_p`, `max_tokens`, `timeout_seconds`, `total_timeout_seconds`, `max_retry`, `retry_interval_seconds`, `fallback_on` and `request_defaults`, and any other argument raises `AIConfigError`. Which models to use can only be set in the main configuration. Declaring again for the same plugin replaces the whole set |
 | `resolve_route_config(config, plugin_name, route_name) -> AIRouteConfig` | Resolves a route from the main configuration, so a plugin can plan its own budget from the route's timeouts. `AIRouteConfig` has the fields `plugin`, `name`, `model_names`, `fallback_on`, `request_defaults`, `temperature`, `top_p`, `max_tokens`, `timeout_seconds`, `total_timeout_seconds`, `max_retry` and `retry_interval_seconds`. Their defaults are in [Plugin route](06-configuration.md#plugin-route) |
+| `route_configured(context, route_name) -> bool` | Whether the main config sets models for the current plugin's `ai.routes.<route_name>`. When it does not, the plugin can skip calling that route instead of waiting for `AIConfigError` |
 
 ### Image transcription
 

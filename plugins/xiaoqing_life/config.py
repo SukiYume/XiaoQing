@@ -301,10 +301,3 @@ def load_life_config(context: Any) -> LifeConfig:
     """每次调用都读当前配置快照，改 ``enabled`` 后下一次检查即生效。"""
 
     return parse_life_config(context.get_settings_snapshot().plugin_config(PLUGIN_NAME))
-
-
-def route_configured(context: Any, route: str) -> bool:
-    """``ai.routes.<route>`` 是否配了模型；缺失时上网只记“模型未配置”。"""
-
-    ai = context.get_settings_snapshot().plugin_config(PLUGIN_NAME).get("ai") or {}
-    return bool((ai.get("routes") or {}).get(route))

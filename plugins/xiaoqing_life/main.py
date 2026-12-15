@@ -16,6 +16,7 @@ from typing import Any
 
 from starlette.applications import Starlette
 
+from core.sdk.ai import route_configured
 from core.sdk.delivery import CommandOutcome, ScheduledDelivery, command_result
 from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
@@ -37,7 +38,7 @@ from . import (
 from . import digest as digest_mod
 from . import memes as memes_mod
 from . import turn_context as turn_context_mod
-from .config import REASONING_ROUTE, VISION_ROUTE, LifeConfig, load_life_config, route_configured
+from .config import REASONING_ROUTE, VISION_ROUTE, LifeConfig, load_life_config
 from .lifecycle import seed_interests
 from .planner import REST, WIND_DOWN, Decision, decide, watch_readiness
 from .session import SessionDeps, run_session

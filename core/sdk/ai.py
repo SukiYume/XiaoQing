@@ -37,6 +37,7 @@ from core.shared.log import LogEvent
 
 if TYPE_CHECKING:
     from core.sdk.capabilities import AIService
+    from core.sdk.interfaces import PluginContextProtocol
 
 logger           = logging.getLogger(__name__)
 AIMessageAdapter = Callable[
@@ -319,6 +320,13 @@ def declare_route_defaults(plugin_name: str, routes: Mapping[str, Mapping[str, A
             raise AIConfigError(f"{label} contains unsupported keys: {', '.join(sorted(unknown))}")
         declared[route_name] = dict(options)
     _declared_route_defaults[plugin_name] = declared
+
+
+def route_configured(context: PluginContextProtocol, route_name: str) -> bool:
+    """主配置里这个插件的 ``ai.routes.<route_name>`` 有没有写模型。"""
+
+    ai = context.get_settings_snapshot().plugin_config(context.plugin_name).get("ai") or {}
+    return bool((ai.get("routes") or {}).get(route_name))
 
 
 def resolve_route_config(

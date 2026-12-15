@@ -5,14 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
+from core.sdk.interfaces import PluginCapabilities
 from core.sdk.message import PluginRequest
 from plugins.xiaoqing_memory import main as memory_main
 from tests.helpers import group_scope
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import FakeAI, principal_in, settings_snapshot
+from tests.helpers.settings_snapshot import FakeAI, plugin_test_context, principal_in
 from tests.helpers.xiaoqing_memory_test_support import ALI, GROUP, bot_event, user_event
 
 MEMORY_ROOTS = tuple(
@@ -26,27 +26,13 @@ def _context(
     plugin: dict[str, Any] = {"enabled": enabled, **options}
     if routes:
         plugin["ai"] = {"routes": {"reasoning": ["m"]}}
-    sent: list[dict[str, Any]] = []
-
-    async def send_action(action: dict[str, Any]) -> bool:
-        sent.append(action)
-        return True
-
-    return SimpleNamespace(
-        get_command_catalog   = lambda: MEMORY_ROOTS,
-        data_dir              = tmp_path / "memory",
-        state                 = {},
-        services              = {},
-        sent                  = sent,
-        send_action           = send_action,
-        get_settings_snapshot = lambda: settings_snapshot(
-            config={
-                "bot_name": "小青",
-                "timezone": "Asia/Shanghai",
-                "plugins" : {"xiaoqing_memory": plugin},
-            }
-        ),
-        capabilities=SimpleNamespace(ai=ai or FakeAI()),
+    return plugin_test_context(
+        tmp_path,
+        "xiaoqing_memory",
+        config              = {"bot_name": "小青", "plugins": {"xiaoqing_memory": plugin}},
+        data_dir            = tmp_path / "memory",
+        get_command_catalog = lambda: MEMORY_ROOTS,
+        capabilities=PluginCapabilities(ai=ai or FakeAI()),
     )
 
 
@@ -144,10 +130,9 @@ async def test_mem_commands_status_consolidate_page_why_forget(temp_data_dir):
     assert "开始整理" in reply
     runtime = memory_main.get_runtime(context)
     await runtime.task
-    assert context.sent and "整理完了" in json.dumps(
-        context.sent[-1].model_dump(), ensure_ascii=False
-    )
-    assert context.sent[-1].target.user_id == "42"
+    done = context.send_action.await_args.args[0]
+    assert "整理完了" in json.dumps(done.model_dump(), ensure_ascii=False)
+    assert done.target.user_id == "42"
 
     page = _text(
         await memory_main.handle(
@@ -217,5 +202,6 @@ async def test_rebuild_rewrites_pages_from_notes(temp_data_dir):
     )
     await runtime.task
     assert runtime.store.page(GROUP, f"person:qq:{ALI}").brief == "养猫的阿梨"
-    assert "重写了 1/1" in json.dumps(context.sent[-1].model_dump(), ensure_ascii=False)
+    rebuilt = context.send_action.await_args.args[0]
+    assert "重写了 1/1" in json.dumps(rebuilt.model_dump(), ensure_ascii=False)
     await memory_main.shutdown(context)
