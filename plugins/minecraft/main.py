@@ -476,6 +476,18 @@ def _format_event_message(event: PlayerEvent) -> str:
     return f"🏆 {player} 获得成就 [{message}]"
 
 
+def _render_batch(conn: McConnection, batch: LogBatch, event_lines: list[str], dropped: int) -> str:
+    """拼出一批日志的消息：事件各占一行，没有事件时写一行摘要标题，后面附上丢弃和积压跳过的说明。"""
+
+    lines = list(event_lines) or [f"🎮 [MC] {conn.host}:{conn.port} 日志摘要"]
+    if dropped:
+        lines.append(f"⚠️ 另有 {dropped} 条 MC 事件被折叠/丢弃")
+    if batch.skipped_bytes:
+        line_text = "行数未知" if batch.skipped_lines is None else f"{batch.skipped_lines} 行"
+        lines.append(f"⚠️ 日志积压跳过 {batch.skipped_bytes} 字节（{line_text}），仅处理有界 tail")
+    return "\n".join(lines)
+
+
 def _batch_message(
     conn: McConnection, batch: LogBatch, bucket: _EventTokenBucket, *, now: float
 ) -> tuple[str, int, int]:
@@ -483,25 +495,13 @@ def _batch_message(
     granted = bucket.take(candidate_count, now=now)
     event_lines = [_format_event_message(event) for event in batch.events[:granted]]
     dropped     = batch.dropped_events + len(batch.events) - granted
-
-    def render() -> str:
-        lines = list(event_lines) or [f"🎮 [MC] {conn.host}:{conn.port} 日志摘要"]
-        if dropped:
-            lines.append(f"⚠️ 另有 {dropped} 条 MC 事件被折叠/丢弃")
-        if batch.skipped_bytes:
-            line_text = "行数未知" if batch.skipped_lines is None else f"{batch.skipped_lines} 行"
-            lines.append(
-                f"⚠️ 日志积压跳过 {batch.skipped_bytes} 字节（{line_text}），仅处理有界 tail"
-            )
-        return "\n".join(lines)
-
-    message = render()
+    message     = _render_batch(conn, batch, event_lines, dropped)
     while event_lines and (
         len(message) > MC_MAX_ACTION_CHARS or len(message.encode("utf-8")) > MC_MAX_ACTION_BYTES
     ):
         event_lines.pop()
         dropped += 1
-        message = render()
+        message = _render_batch(conn, batch, event_lines, dropped)
     return message, max(batch.matched_total, len(batch.events)), granted
 
 
