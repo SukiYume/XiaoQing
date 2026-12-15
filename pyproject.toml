@@ -33,11 +33,12 @@ dependencies = [
     # 3.14.4 起包含 HTTP 解析器和 WebSocket 内存耗尽等安全修复。
     "aiohttp>=3.14.4",
     "websockets>=14.0",
-    # 3.x 私有 drain 能力经 core/runtime/scheduler.py 中的行为探测隔离。不满足时使用公开关闭路径。
+    # Core 按 APScheduler 3.x 的接口写，4.x 的接口不兼容。
     "apscheduler>=3.11,<4",
     "pydantic>=2.5.0",
     "pillow>=9.1.0",
-    # Pendo Web is enabled by default. Its server dependencies are core dependencies.
+    # 网页默认开启，依赖随核心安装：Core 的网页宿主用 Starlette 和 Uvicorn，Pendo 和小青页面用
+    # FastAPI，Pendo 还要 iCalendar、PyJWT 和 dateutil。
     "fastapi>=0.110.0",
     "icalendar>=6.3,<8",
     "starlette>=0.36.3",
@@ -283,24 +284,24 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = [
-    "E",      # pycodestyle errors
-    "W",      # pycodestyle warnings
+    "E",      # pycodestyle 错误
+    "W",      # pycodestyle 警告
     "F",      # Pyflakes
-    "I",      # isort
+    "I",      # 导入排序（isort）
     "B",      # flake8-bugbear
-    "C4",     # flake8-comprehensions
-    "C901",   # McCabe complexity
-    "PIE790", # unnecessary pass after a docstring
-    "RUF009", # function call used directly as a dataclass default
-    "RUF012", # mutable class attributes must be marked ClassVar
-    "RUF059", # unpacked values that are never used
-    "TRY203", # useless try/except that immediately re-raises
-    "UP",     # pyupgrade
+    "C4",     # 推导式写法（flake8-comprehensions）
+    "C901",   # McCabe 复杂度
+    "PIE790", # docstring 后面多余的 pass
+    "RUF009", # dataclass 默认值直接调用函数
+    "RUF012", # 可变的类属性要标 ClassVar
+    "RUF059", # 解包后没用到的值
+    "TRY203", # 捕获后原样再抛的 try/except
+    "UP",     # 新版本 Python 写法（pyupgrade）
 ]
 ignore = [
     "E501",   # 行宽由项目格式器统一处理
     "UP042",  # 保留既有 str/Enum 的字符串显示契约，避免格式清理改变公开输出
-    "B008",   # do not perform function calls in argument defaults
+    "B008",   # 参数默认值里的函数调用：FastAPI 的 Depends() 就这样写
 ]
 exclude = [
     ".git",
@@ -318,7 +319,7 @@ warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true
 check_untyped_defs = true
-# 显式检查核心、通道适配器和插件；Core 导入的模块也按 normal 跟踪。
+# 只检查 core 和 plugins 本身，其余被导入的模块跳过；core 的模块例外，被导入时照常分析（见下面的 overrides）。
 follow_imports = "skip"
 files = [
     "core",
