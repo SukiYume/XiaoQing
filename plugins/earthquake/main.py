@@ -236,14 +236,9 @@ def _canonical_decimal_id(value: object) -> str | None:
 
 
 def _load_since(context: PluginContextProtocol) -> str:
-    """读取游标；文件不存在按首次运行从 0 开始，内容不对时抛错，由定时任务的错误路径记日志。"""
+    """读取 ``_save_since`` 写下的游标；文件不存在按首次运行从 0 开始，读不懂时抛错，由定时任务的错误路径记日志。"""
 
-    data: dict[str, Any] = load_json(_since_path(context), {})
-    if not data:
-        return "0"
-    since_id = _canonical_decimal_id(data.get("since_id")) if isinstance(data, dict) else None
-    if since_id is None:
-        raise ValueError("earthquake cursor file must be an object with a decimal since_id")
+    since_id: str = load_json(_since_path(context), {"since_id": "0"})["since_id"]
     return since_id
 
 

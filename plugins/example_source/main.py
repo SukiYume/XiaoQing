@@ -82,7 +82,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             "dedupe_key": note["id"],
         },
     )
-    if isinstance(offered, dict) and offered.get("accepted"):
+    if offered and offered.get("accepted"):
         return command_result("记下了，她会找机会跟他说。")
     return command_result("记下了；他的主动素材账本没开，等他自己用 /relay list 看。")
 
