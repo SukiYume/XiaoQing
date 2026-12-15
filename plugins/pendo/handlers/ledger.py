@@ -766,12 +766,16 @@ class LedgerHandler(DbOpsMixin):
         self, user_id: str, start_date: str, end_date: str
     ) -> list[LedgerItem]:
         items = await run_sync(
-            self.db.query_items_by_date_range,
+            self.db.get_all_items,
             user_id,
-            ItemType.LEDGER.value,
-            "ledger_date",
-            start_date,
-            end_date,
+            {
+                "type"      : ItemType.LEDGER.value,
+                "date_field": "ledger_date",
+                "start_date": start_date,
+                "end_date"  : end_date,
+                "sort_field": "ledger_date",
+                "sort_order": "DESC",
+            },
         )
         return cast(list[LedgerItem], items)
 

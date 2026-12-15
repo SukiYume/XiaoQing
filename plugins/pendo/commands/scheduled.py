@@ -606,12 +606,16 @@ async def _generate_finance_summary_content(
     items = cast(
         list[LedgerItem],
         await run_sync(
-            db.query_items_by_date_range,
+            db.get_all_items,
             user_id,
-            ItemType.LEDGER.value,
-            "ledger_date",
-            period.start_date,
-            period.end_date,
+            {
+                "type"      : ItemType.LEDGER.value,
+                "date_field": "ledger_date",
+                "start_date": period.start_date,
+                "end_date"  : period.end_date,
+                "sort_field": "ledger_date",
+                "sort_order": "DESC",
+            },
         ),
     )
     metrics = _summarize_finance_items(items)

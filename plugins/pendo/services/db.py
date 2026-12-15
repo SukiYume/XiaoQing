@@ -1912,25 +1912,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         )
         return row is not None
 
-    def query_items_by_date_range(
-        self, user_id: str, item_type: str, date_field: str, start_date: str, end_date: str
-    ) -> list[Item]:
-        """按一个有界日期窗口直接查询，避免经分页器装载额外历史。"""
-        if date_field not in self.ALLOWED_DATE_FIELDS:
-            raise ValueError(f"Invalid date field: {date_field}")
-        filters = self._resolve_item_filters(
-            user_id,
-            {
-                "type"      : item_type,
-                "date_field": date_field,
-                "start_date": start_date,
-                "end_date"  : end_date,
-                "sort_field": date_field,
-                "sort_order": "DESC",
-            },
-        )
-        return self._read_items_page(user_id, filters, -1, 0)
-
     # ==================== 设置操作 ====================
 
     def get_user_settings(self, user_id: str) -> dict[str, Any]:

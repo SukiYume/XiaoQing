@@ -89,12 +89,16 @@ class DiaryHandler(DbOpsMixin):
     async def _fetch_diaries(self, user_id: str, start_date: str, end_date: str) -> list[DiaryItem]:
         """读取并按日期、记录时间和 ID 稳定倒序排列日记。"""
         items = await run_sync(
-            self.db.query_items_by_date_range,
+            self.db.get_all_items,
             user_id,
-            ItemType.DIARY.value,
-            "diary_date",
-            start_date,
-            end_date,
+            {
+                "type"      : ItemType.DIARY.value,
+                "date_field": "diary_date",
+                "start_date": start_date,
+                "end_date"  : end_date,
+                "sort_field": "diary_date",
+                "sort_order": "DESC",
+            },
         )
         return sorted(
             cast(list[DiaryItem], items),

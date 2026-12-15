@@ -78,8 +78,16 @@ def build_diary_overview(
 ) -> dict[str, Any]:
     """生成 ``start`` 到 ``end`` 闭区间的日记概览；连续天数算到用户时区 ``zone`` 的今天 ``today``。"""
 
-    queried_items = db.query_items_by_date_range(
-        owner_id, ItemType.DIARY.value, "diary_date", start.isoformat(), end.isoformat()
+    queried_items = db.get_all_items(
+        owner_id,
+        {
+            "type"      : ItemType.DIARY.value,
+            "date_field": "diary_date",
+            "start_date": start.isoformat(),
+            "end_date"  : end.isoformat(),
+            "sort_field": "diary_date",
+            "sort_order": "DESC",
+        },
     )
     window_items = sorted(
         (item for item in queried_items if isinstance(item, DiaryItem)),
