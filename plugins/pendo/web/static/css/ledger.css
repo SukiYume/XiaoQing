@@ -1,7 +1,5 @@
 /* 账本页的布局与专属组件。 */
 
-.ledger-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: center; margin-bottom: 18px; }
-.ledger-page-header { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
 .ledger-section-stack { container: ledger-content / inline-size; display: flex; flex-direction: column; gap: 18px; }
 .ledger-analysis-body { display: grid; gap: 16px; }
 
@@ -137,14 +135,12 @@
 }
 
 @media (max-width: 720px) {
-    .ledger-hero { grid-template-columns: 1fr; }
     .ledger-summary-cards { gap: 10px; }
     .ledger-summary-card { min-width: calc((100% - 10px) / 2); padding: 12px; grid-template-columns: 24px minmax(0, 1fr); column-gap: 6px; row-gap: 8px; }
     .ledger-summary-icon { grid-row: 1; width: 24px; height: 24px; }
     .ledger-summary-icon .pixel-icon { width: 16px; height: 16px; }
     .ledger-summary-label { grid-row: 1; margin-top: 0; }
     .ledger-summary-value { grid-column: 1 / -1; grid-row: 2; font-size: clamp(16px, 4.6vw, 22px); }
-    .ledger-page-header { align-items: flex-start; }
     .ledger-pulse-metrics { grid-template-columns: 1fr; }
     .ledger-insight-ring-wrap { grid-template-columns: 1fr; }
     .ledger-insight-svg-ring { max-width: min(200px, 52vw); }

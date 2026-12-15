@@ -1,20 +1,46 @@
-/* 周期、币种与五类汇总在窄屏下自然换行。 */
-.stats-shell { display: grid; gap: 18px; }
-.stats-toolbar, .stats-range-tabs, .stats-custom-range {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
+/* 统计页的布局：一排读数，关键洞察和全年活动并排，下面的图表卡片按模块排成瀑布流。 */
+
+.stats-switch { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; background: var(--raise); border: 1px solid var(--line); }
+
+.stats-custom { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 18px; padding: 14px 16px; }
+.stats-custom label { display: grid; gap: 6px; font-size: 12px; color: var(--muted); }
+.stats-custom input { height: 38px; padding: 0 10px; color: var(--text); background: var(--raise); border: 1px solid var(--line); }
+
+/* 读数 */
+.stats-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.stats-tile { display: grid; gap: 4px; min-width: 0; padding: 14px 16px; }
+.stats-tile span { font-size: 12px; color: var(--muted); }
+.stats-tile strong { font-size: 26px; line-height: 1.2; overflow-wrap: anywhere; }
+.stats-tile small { font-size: 12px; color: var(--faint); }
+
+/* 关键洞察和全年活动 */
+.stats-lead { display: grid; grid-template-columns: minmax(260px, 0.8fr) minmax(0, 2.2fr); gap: 16px; margin-bottom: 16px; }
+.stats-insights, .stats-activity { min-width: 0; padding: 18px 20px 20px; }
+.stats-insights ul { display: grid; gap: 10px; margin-top: 12px; }
+.stats-insights li { position: relative; padding-left: 16px; font-size: 13px; line-height: 1.7; }
+.stats-insights li::before { content: ''; position: absolute; top: 9px; left: 0; width: 6px; height: 6px; background: var(--gold); }
+.stats-insights .empty { margin-top: 12px; }
+
+/* 瀑布流：卡片按列从上往下排，同一张卡片不跨列 */
+.stats-wall { column-count: 3; column-gap: 16px; }
+.stats-card { break-inside: avoid; margin-bottom: 16px; padding: 16px 18px 18px; border-top: 3px solid var(--module); }
+.stats-module { font: 13px/1.4 var(--pixel); letter-spacing: 1px; color: var(--module); }
+.stats-card h3 { margin-top: 2px; font-size: 18px; }
+.stats-card header p { margin-top: 4px; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.stats-card .empty { margin-top: 14px; }
+.stats-card-empty { display: flex; align-items: baseline; gap: 12px; padding: 12px 18px; }
+.stats-card-empty p { font-size: 13px; color: var(--muted); }
+
+@media (max-width: 1280px) {
+    .stats-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
-.stats-toolbar label { display: inline-flex; gap: 6px; align-items: center; }
-.stats-toolbar input { max-width: 100%; min-height: 36px; }
-.stats-range-btn { padding: 6px 12px; cursor: pointer; }
-.stats-toolbar :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
-.stats-wall { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 16px; align-items: start; }
-.stats-card { min-width: 0; padding: 18px; }
-.stats-card h3 { margin: 0 0 14px; font-size: 18px; }
-.stats-card h3 a { color: var(--cream); }
-.stats-card dl { margin: 0; }
-.stats-card dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); }
-.stats-card dt { color: var(--muted); overflow-wrap: anywhere; }
-.stats-card dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 1200px) {
+    .stats-lead { grid-template-columns: 1fr; }
+    .stats-wall { column-count: 2; }
+}
+
+@media (max-width: 760px) {
+    .stats-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .stats-wall { column-count: 1; }
+}

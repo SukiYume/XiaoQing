@@ -1,11 +1,8 @@
 /* 日记页的布局与专属组件。 */
 
 .diary-stack { display: flex; flex-direction: column; gap: 18px; }
-.diary-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: center; margin-bottom: 18px; }
-.diary-hero-tags, .diary-template-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
-.diary-hero-tag, .diary-template-chip { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; background: var(--pink-soft); color: var(--pink); font-size: 12px; font-weight: 700; }
-.diary-hero-actions { display: flex; flex-direction: column; gap: 10px; align-items: flex-end; }
-.diary-hero-note { font-weight: 700; }
+.diary-template-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+.diary-template-chip { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; background: var(--pink-soft); color: var(--pink); font-size: 12px; font-weight: 700; }
 .diary-summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .diary-summary-card, .diary-panel, .diary-workspace { min-width: 0; overflow: hidden; }
 .diary-summary-card { padding: 18px; }
@@ -105,8 +102,6 @@
 }
 
 @media (max-width: 720px) {
-    .diary-hero { grid-template-columns: 1fr; }
-    .diary-hero-actions { align-items: flex-start; }
     .diary-summary-grid { grid-template-columns: 1fr; }
     .diary-summary-card { padding: 14px 16px; }
     .diary-summary-value { margin-top: 6px; font-size: 22px; }

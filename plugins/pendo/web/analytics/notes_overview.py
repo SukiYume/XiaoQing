@@ -8,10 +8,12 @@ from datetime import date, timedelta
 from typing import Any
 
 from ...services.db import Database
-from ...utils.time_utils import TimezoneHelper, months_in_range
+from ...utils.time_utils import TimezoneHelper
 from ..utils import (
     BucketGranularity,
     bucket_granularity,
+    bucket_key,
+    bucket_slots,
     clean_optional_text,
     parse_day_range,
     resolve_today,
@@ -65,37 +67,6 @@ def _resolve_period(
     )
 
 
-def _cadence_key(day: date, granularity: BucketGranularity) -> str:
-    """把新增日期映射到日、ISO 周、月或年桶。"""
-
-    if granularity == "year":
-        return str(day.year)
-    if granularity == "month":
-        return day.strftime("%Y-%m")
-    if granularity == "week":
-        return (day - timedelta(days=day.weekday())).isoformat()
-    return day.isoformat()
-
-
-def _cadence_slots(
-    start_day: date, end_day: date, granularity: BucketGranularity
-) -> list[tuple[str, str]]:
-    """生成图表轴槽（桶键，标签）；即使某个周期没有新增也保留零值位置。"""
-
-    if granularity == "year":
-        return [(str(year), str(year)) for year in range(start_day.year, end_day.year + 1)]
-    if granularity == "month":
-        return [(cursor.strftime("%Y-%m"),) * 2 for cursor in months_in_range(start_day, end_day)]
-
-    first = start_day - timedelta(days=start_day.weekday()) if granularity == "week" else start_day
-    step  = 7 if granularity == "week" else 1
-    slots = []
-    for offset in range(0, (end_day - first).days + 1, step):
-        cursor = first + timedelta(days=offset)
-        slots.append((cursor.isoformat(), f"{cursor.month}/{cursor.day}"))
-    return slots
-
-
 def _build_cadence(
     counter: Counter[str], start_day: date, end_day: date, granularity: BucketGranularity
 ) -> list[JsonObject]:
@@ -103,7 +74,7 @@ def _build_cadence(
 
     return [
         {"label": label, "count": counter.get(key, 0)}
-        for key, label in _cadence_slots(start_day, end_day, granularity)
+        for key, label in bucket_slots(start_day, end_day, granularity)
     ]
 
 
@@ -235,7 +206,7 @@ def build_notes_overview(
     cadence_counter: Counter[str] = Counter()
     for row in cadence_rows:
         created_day = date.fromisoformat(row["created_day"])
-        cadence_counter[_cadence_key(created_day, period.granularity)] += row["item_count"]
+        cadence_counter[bucket_key(created_day, period.granularity)] += row["item_count"]
 
     cadence = _build_cadence(
         cadence_counter, period.cadence_start, period.cadence_end, period.granularity

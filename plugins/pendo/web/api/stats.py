@@ -2,20 +2,19 @@
 
 from __future__ import annotations
 
-from collections import Counter
 from datetime import date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from ...config import PendoConfig
 from ...services.db import Database
 from ...utils.currency import currency_code
-from ...utils.time_utils import TimezoneHelper, month_bounds
+from ...utils.time_utils import month_bounds
 from ..analytics.dashboard_overview import build_dashboard_overview
 from ..analytics.diary_overview import build_diary_overview
 from ..analytics.ledger_insights import CompareMode, TransactionType, build_ledger_insights
 from ..analytics.notes_overview import build_notes_overview
+from ..analytics.stats_overview import build_stats_overview
 from ..analytics.task_overview import build_task_overview
 from ..deps import get_current_user, get_db
 from ..utils import clean_optional_text, parse_day_range, preset_range, resolve_today
@@ -25,9 +24,10 @@ JsonObject = dict[str, Any]
 StatsRange = Annotated[str | None, Query(alias="range", max_length=64)]
 DateQuery = Annotated[str | None, Query(max_length=10)]
 TextQuery = Annotated[str | None, Query(max_length=120)]
+ITEM_KINDS = ("event", "task", "note", "diary", "ledger")
 
 
-def _parse_range(range_str: str | None, *, today: date) -> tuple[str, str]:
+def _parse_range(range_str: str | None, *, today: date) -> tuple[date, date]:
     """把预设、月份或显式区间解析为规范化的闭区间日期。
 
     ``all`` 不在这里解析：它的边界取自条目数据，见 :func:`_resolve_stats_range`。
@@ -49,40 +49,40 @@ def _parse_range(range_str: str | None, *, today: date) -> tuple[str, str]:
         end_day = month_bounds(start_day)[1]
     else:
         raise ValueError("不支持的统计日期范围")
-    return start_day.isoformat(), end_day.isoformat()
+    return start_day, end_day
 
 
 def _resolve_stats_range(
     range_str: str | None,
-    start_date: str | None = None,
-    end_date: str | None   = None,
+    start_date: str | None,
+    end_date: str | None,
     *,
     today: date,
     db: Database,
     owner_id: str,
-    item_type: str,
-    currency: str | None = None,
-) -> tuple[str, str]:
+) -> tuple[date, date]:
     """解析路由日期参数，并统一转换为可读的 422 错误。
 
-    ``all`` 取该类型条目的实际首末日期；没有条目时都是今天。
+    ``all`` 从各模块最早一条记录算到最晚一条；还没有记录时是今天。
     """
 
     try:
         if start_date is not None or end_date is not None:
-            start_day, end_day = parse_day_range(start_date, end_date)
-            return start_day.isoformat(), end_day.isoformat()
+            return parse_day_range(start_date, end_date)
         if str(range_str or "").strip() == "all":
-            bounds = db.get_item_date_bounds(owner_id, item_type, currency=currency)
-            fallback = today.isoformat()
-            return bounds["start"] or fallback, bounds["end"] or fallback
+            bounds = [db.get_item_date_bounds(owner_id, kind) for kind in ITEM_KINDS]
+            first  = min(
+                (str(row["start"]) for row in bounds if row["start"]), default=today.isoformat()
+            )
+            last = max((str(row["end"]) for row in bounds if row["end"]), default=today.isoformat())
+            return date.fromisoformat(first), date.fromisoformat(last)
         return _parse_range(range_str, today=today)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.get("/stats/ledger")
-def ledger_stats(
+@router.get("/stats/overview")
+def stats_overview(
     range_str: StatsRange = None,
     start_date: DateQuery = None,
     end_date: DateQuery   = None,
@@ -90,27 +90,14 @@ def ledger_stats(
     owner_id: str = Depends(get_current_user),
     db: Database  = Depends(get_db),
 ) -> JsonObject:
-    """返回指定日期范围内按币种独立结算的账本汇总。"""
+    """返回统计页的整组数据：各模块的走势、分布和排行，全年活动，近几个月的收支对比。"""
 
+    today = resolve_today(db, owner_id)
     start, end = _resolve_stats_range(
-        range_str,
-        start_date,
-        end_date,
-        today     = resolve_today(db, owner_id),
-        db        = db,
-        owner_id  = owner_id,
-        item_type = "ledger",
-        currency  = currency,
+        range_str, start_date, end_date, today=today, db=db, owner_id=owner_id
     )
-    by_currency = db.aggregate_ledger_by_currency(
-        owner_id,
-        {"type": "ledger", "date_field": "ledger_date", "start_date": start, "end_date": end},
-    )
-    return {
-        "ok"     : True,
-        "data"   : {"by_currency": by_currency},
-        "message": "",
-    }
+    data = build_stats_overview(db, owner_id, start, end, today, currency_code(currency))
+    return {"ok": True, "data": data, "message": ""}
 
 
 @router.get("/stats/ledger/insights")
@@ -155,31 +142,6 @@ def ledger_visual_insights(
         ),
         "message": "",
     }
-
-
-@router.get("/stats/tasks")
-def task_stats(
-    range_str: StatsRange = None,
-    owner_id: str         = Depends(get_current_user),
-    db: Database          = Depends(get_db),
-) -> JsonObject:
-    """分别统计在用户本地日期范围内创建、完成及取消的任务。"""
-    start, end = _resolve_stats_range(
-        range_str, today=resolve_today(db, owner_id), db=db, owner_id=owner_id, item_type="task"
-    )
-    zone = TimezoneHelper.get_user_timezone(owner_id, db).key
-    row  = (
-        db.get_connection()
-        .execute(
-            """SELECT COUNT(*) FILTER (WHERE pendo_local_date(created_at, :zone) BETWEEN :start AND :end) AS created_count,
-                  COUNT(*) FILTER (WHERE status='done' AND pendo_local_date(completed_at, :zone) BETWEEN :start AND :end) AS completed_count,
-                  COUNT(*) FILTER (WHERE status='cancelled' AND pendo_local_date(cancelled_at, :zone) BETWEEN :start AND :end) AS cancelled_count
-           FROM items WHERE owner_id=:owner AND type='task' AND deleted=0""",
-            {"owner": owner_id, "start": start, "end": end, "zone": zone},
-        )
-        .fetchone()
-    )
-    return {"ok": True, "data": dict(row), "message": ""}
 
 
 @router.get("/stats/tasks/overview")
@@ -247,45 +209,6 @@ def diary_overview(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "data": data, "message": ""}
-
-
-@router.get("/stats/events")
-def event_stats(
-    range_str: StatsRange = None,
-    owner_id: str         = Depends(get_current_user),
-    db: Database          = Depends(get_db),
-) -> JsonObject:
-    """返回日程的周趋势、时段矩阵和分类分布。"""
-
-    start, end = _resolve_stats_range(
-        range_str, today=resolve_today(db, owner_id), db=db, owner_id=owner_id, item_type="event"
-    )
-    start_day = date.fromisoformat(start)
-    end_day = date.fromisoformat(end)
-    user_timezone = TimezoneHelper.get_user_timezone(owner_id, db)
-    events = db.get_events_for_range(owner_id, f"{start}T00:00:00", f"{end}T23:59:59.999999")
-    collection_ids = [event.event_collection_id for event in events if event.event_collection_id]
-    collections = db.get_event_collections_by_ids(owner_id, collection_ids)
-
-    categories: Counter[str] = Counter()
-    for event in events:
-        local = TimezoneHelper.parse(event.start_time or "", user_timezone)
-        if not start_day <= local.date() <= end_day:
-            continue
-        category = event.category
-        if category == PendoConfig.DEFAULT_CATEGORY:
-            collection = collections.get(event.event_collection_id or "", {})
-            category   = collection.get("category") or category
-        categories[category] += 1
-    rows = [
-        {"category": category, "count": count}
-        for category, count in sorted(categories.items(), key=lambda entry: (-entry[1], entry[0]))
-    ]
-    return {
-        "ok"     : True,
-        "data"   : {"total": sum(categories.values()), "by_category": rows},
-        "message": "",
-    }
 
 
 dashboard_router = APIRouter()

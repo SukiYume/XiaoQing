@@ -2,7 +2,7 @@ import { api, apiDownload, apiUpload } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { errorMessage, isValidDateInput, nonNegativeInteger, trimmedTextValue as textValue } from '../utils/format.js';
 import { formatZonedDateTime, getUserTimeZone } from '../utils/timezone.js';
-import { escapeHtml } from '../utils/ui.js';
+import { escapeHtml, pageHeader } from '../utils/ui.js';
 
 const TYPE_OPTIONS = [
     { value: 'event', label: '日程', hint: '安排与提醒' },
@@ -152,16 +152,18 @@ function renderPage() {
             (_state.import.inspecting || _state.import.executing)) ||
         (_state.tab === 'history' && _state.history.loading);
     _container.innerHTML = `
-        <div class="transfer-shell" aria-busy="${busy}">
+        <div class="page transfer-shell" aria-busy="${busy}">
             <div class="transfer-stack">
-                <section class="transfer-hero pendo-page-header">
-                    <a class="transfer-parent" href="#/settings">‹ 返回设置</a>
-                    <h2>数据迁移</h2>
-                </section>
+                ${pageHeader({
+                    eyebrow: 'TRANSFER',
+                    title: '数据迁移',
+                    subtitle: '导出完整备份，或从备份包导入历史记录。',
+                    actions: '<a class="btn btn-secondary" href="#/settings">‹ 返回设置</a>',
+                })}
                 <div class="transfer-tabs" role="group" aria-label="数据迁移视图">
-                    <button type="button" class="transfer-tab ${_state.tab === 'export' ? 'active' : ''}" data-transfer-tab="export" aria-pressed="${_state.tab === 'export'}">导出</button>
-                    <button type="button" class="transfer-tab ${_state.tab === 'import' ? 'active' : ''}" data-transfer-tab="import" aria-pressed="${_state.tab === 'import'}">导入</button>
-                    <button type="button" class="transfer-tab ${_state.tab === 'history' ? 'active' : ''}" data-transfer-tab="history" aria-pressed="${_state.tab === 'history'}">操作记录</button>
+                    <button type="button" class="seg transfer-tab ${_state.tab === 'export' ? 'active' : ''}" data-transfer-tab="export" aria-pressed="${_state.tab === 'export'}">导出</button>
+                    <button type="button" class="seg transfer-tab ${_state.tab === 'import' ? 'active' : ''}" data-transfer-tab="import" aria-pressed="${_state.tab === 'import'}">导入</button>
+                    <button type="button" class="seg transfer-tab ${_state.tab === 'history' ? 'active' : ''}" data-transfer-tab="history" aria-pressed="${_state.tab === 'history'}">操作记录</button>
                 </div>
                 ${_state.tab === 'export' ? renderExportTab() : _state.tab === 'import' ? renderImportTab() : renderHistoryTab()}
             </div>
@@ -175,7 +177,7 @@ function renderExportTab() {
     const busy  = state.loading || state.downloading;
     return `
         <section class="transfer-grid">
-            <div class="transfer-card">
+            <div class="panel transfer-card">
                 <h3>导出备份</h3>
                 <p>完整备份包含全部类别、全部时间的有效记录，也包含未来日程。你可以调整类别和时间范围，预览后下载 <code>.pendo.zip</code> 文件。</p>
                 <button type="button" class="transfer-btn secondary transfer-full-backup" id="btn-transfer-full-backup" ${busy ? 'disabled' : ''}>选择完整备份</button>
@@ -185,7 +187,7 @@ function renderExportTab() {
                 </div>
                 <div class="transfer-section">
                     <div class="transfer-section-label">时间范围</div>
-                    <div class="transfer-preset-row" role="group" aria-label="导出时间范围">${PRESETS.map((item) => `<button type="button" class="transfer-pill ${state.preset === item.value ? 'active' : ''}" data-export-preset="${item.value}" aria-pressed="${state.preset === item.value}" ${busy ? 'disabled' : ''}>${item.label}</button>`).join('')}</div>
+                    <div class="transfer-preset-row" role="group" aria-label="导出时间范围">${PRESETS.map((item) => `<button type="button" class="seg transfer-pill ${state.preset === item.value ? 'active' : ''}" data-export-preset="${item.value}" aria-pressed="${state.preset === item.value}" ${busy ? 'disabled' : ''}>${item.label}</button>`).join('')}</div>
                     ${
                         state.preset === 'custom'
                             ? `
@@ -204,7 +206,7 @@ function renderExportTab() {
                 </div>
                 <div id="transfer-export-preview">${renderExportPreview(state.preview)}</div>
             </div>
-            <aside class="transfer-sidecard">
+            <aside class="panel transfer-sidecard">
                 <h3>格式说明</h3>
                 <p>导出文件内部包含 <code>manifest.json</code> 和按类型分开的 <code>ndjson</code> 数据文件，后续可以按全部类别或部分类别重新导入。</p>
                 <div class="transfer-note">时间范围按各模块主业务时间字段筛选：日程按开始时间，待办按截止时间或创建时间，记账按账目日期，笔记按创建时间，日记按日记日期。时间以设置页保存的用户时区为准。</div>
@@ -216,12 +218,12 @@ function renderExportTab() {
 function renderExportTypeCard(item) {
     const active = _state.export.selectedTypes.includes(item.value);
     const busy   = _state.export.loading || _state.export.downloading;
-    return `<button type="button" class="transfer-type-card ${active ? 'active' : ''}" data-export-type="${item.value}" aria-pressed="${active}" ${busy ? 'disabled' : ''}><div class="transfer-type-title">${item.label}</div><div class="transfer-type-hint">${item.hint}</div></button>`;
+    return `<button type="button" class="card transfer-type-card ${active ? 'active' : ''}" data-export-type="${item.value}" aria-pressed="${active}" ${busy ? 'disabled' : ''}><div class="transfer-type-title">${item.label}</div><div class="transfer-type-hint">${item.hint}</div></button>`;
 }
 
 function renderExportPreview(preview) {
     if (!preview) {
-        return `<div class="transfer-section"><div class="transfer-empty">点击“预览导出”查看记录数量与日期范围。</div></div>`;
+        return `<div class="transfer-section"><div class="empty transfer-empty">点击“预览导出”查看记录数量与日期范围。</div></div>`;
     }
     const rangeText =
         preview.selection.start && preview.selection.end
@@ -237,11 +239,11 @@ function renderExportPreview(preview) {
         <div class="transfer-section">
             <div class="transfer-section-label">预览结果</div>
             <div class="transfer-summary-grid three">
-                <article class="transfer-summary-card"><div class="transfer-summary-label">总条数</div><div class="transfer-summary-value">${preview.total}</div><div class="transfer-summary-meta">本次备份预计导出的记录总数</div></article>
-                <article class="transfer-summary-card"><div class="transfer-summary-label">类别数</div><div class="transfer-summary-value">${preview.selection.types.length}</div><div class="transfer-summary-meta">当前勾选参与导出的模块</div></article>
-                <article class="transfer-summary-card"><div class="transfer-summary-label">时间范围</div><div class="transfer-summary-value range">${rangeText}</div><div class="transfer-summary-meta">按这个口径打包数据</div></article>
+                <article class="card transfer-summary-card"><div class="transfer-summary-label">总条数</div><div class="readout transfer-summary-value">${preview.total}</div><div class="transfer-summary-meta">本次备份预计导出的记录总数</div></article>
+                <article class="card transfer-summary-card"><div class="transfer-summary-label">类别数</div><div class="readout transfer-summary-value">${preview.selection.types.length}</div><div class="transfer-summary-meta">当前勾选参与导出的模块</div></article>
+                <article class="card transfer-summary-card"><div class="transfer-summary-label">时间范围</div><div class="readout transfer-summary-value range">${rangeText}</div><div class="transfer-summary-meta">按这个口径打包数据</div></article>
             </div>
-            <div class="transfer-list">${preview.counts.map(({ type, count }) => `<div class="transfer-list-row"><div><div class="transfer-list-title">${typeLabel(type)}</div><div class="transfer-list-meta">命中的 ${typeLabel(type)} 记录</div></div><div class="transfer-list-value">${count}</div></div>`).join('')}</div>
+            <div class="transfer-list">${preview.counts.map(({ type, count }) => `<div class="card transfer-list-row"><div><div class="transfer-list-title">${typeLabel(type)}</div><div class="transfer-list-meta">命中的 ${typeLabel(type)} 记录</div></div><div class="transfer-list-value">${count}</div></div>`).join('')}</div>
             ${warningsHtml}
         </div>`;
 }
@@ -250,7 +252,7 @@ function renderImportTab() {
     const {file, inspect, selectedTypes, invalidPolicy, inspecting, executing, result} = _state.import;
     const busy  = inspecting || executing ? 'disabled' : '';
     const types = inspect?.summary.types ?? [];
-    return `<section class="transfer-card">
+    return `<section class="panel transfer-card">
         <h3>导入备份</h3>
         <label>选择 .pendo.zip 文件 <input id="transfer-file-input" type="file" accept=".zip" ${busy}></label>
         ${file ? `<p>${escapeHtml(file.name)}</p>` : ''}
@@ -282,20 +284,20 @@ function renderValidationErrors(errors, total, emptyMessage) {
                       `<div class="transfer-error-row"><div class="transfer-error-title">${escapeHtml(error.path)} · 第 ${error.line || '?'} 行</div><div class="transfer-error-meta">${escapeHtml(error.message)}</div></div>`,
               )
               .join('')
-        : `<div class="transfer-empty">${escapeHtml(emptyMessage)}</div>`;
-    return `<div class="transfer-errors">${rows}${hiddenCount ? `<div class="transfer-empty">另有 ${hiddenCount} 条错误未在页面展开，请修复已显示问题后重新预检。</div>` : ''}</div>`;
+        : `<div class="empty transfer-empty">${escapeHtml(emptyMessage)}</div>`;
+    return `<div class="transfer-errors">${rows}${hiddenCount ? `<div class="empty transfer-empty">另有 ${hiddenCount} 条错误未在页面展开，请修复已显示问题后重新预检。</div>` : ''}</div>`;
 }
 
 function renderHistoryTab() {
     const state = _state.history;
     if (state.loading) {
-        return `<div class="transfer-card"><div class="transfer-empty" role="status" aria-live="polite">正在加载操作记录...</div></div>`;
+        return `<div class="panel transfer-card"><div class="empty transfer-empty" role="status" aria-live="polite">正在加载操作记录...</div></div>`;
     }
     if (!state.logs.length) {
-        return `<div class="transfer-card"><h3>操作记录</h3><p>这里会记录每次导入和导出操作的审计日志，方便追踪数据变更历史。</p><div class="transfer-section"><div class="transfer-empty">暂无操作记录。完成一次导入或导出后，这里会自动出现。</div></div></div>`;
+        return `<div class="panel transfer-card"><h3>操作记录</h3><p>这里会记录每次导入和导出操作的审计日志，方便追踪数据变更历史。</p><div class="transfer-section"><div class="empty transfer-empty">暂无操作记录。完成一次导入或导出后，这里会自动出现。</div></div></div>`;
     }
     return `
-        <div class="transfer-card">
+        <div class="panel transfer-card">
             <h3>操作记录</h3>
             <p>最近 50 条导入和导出操作记录。</p>
             <div class="transfer-section">

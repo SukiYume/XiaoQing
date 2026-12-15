@@ -1,8 +1,9 @@
 import { api } from '../api.js';
+import { trendChart } from '../components/charts.js';
 import { showToast } from '../components/toast.js';
-import { errorMessage, evenIndexes, formatAmount, formatMoneyCompact, pad2, parseDate } from '../utils/format.js';
+import { errorMessage, formatAmount, formatMoneyCompact, pad2 } from '../utils/format.js';
 import { formatZonedTime, zonedDateKey, zonedDateParts } from '../utils/timezone.js';
-import { createLatestGate, escapeHtml, subscribeDataChanges } from '../utils/ui.js';
+import { createLatestGate, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
 const PRIORITY_LABELS = Object.freeze({
     1: '紧急',
@@ -26,18 +27,15 @@ function formatDateOnly(value) {
 
 function buildHero(summary, monthSummary) {
     return `
-        <section class="dashboard-hero pendo-page-header">
-            <div>
-                <span class="eyebrow"><i></i>DASHBOARD</span>
-                <h2>概览</h2>
-                <p>集中查看最近的安排、任务和资金变化。</p>
-            </div>
-            <div class="dashboard-hero-tags">
-                <span class="dashboard-hero-tag">本月 ${summary.events_month} 场日程</span>
-                <span class="dashboard-hero-tag">${summary.tasks_pending} 项进行中任务</span>
-                <span class="dashboard-hero-tag">支出 ${formatMoneyCompact(monthSummary.expense)}</span>
-            </div>
-        </section>`;
+        ${pageHeader({
+            eyebrow: 'DASHBOARD',
+            title: '总览',
+            subtitle: '集中查看最近的安排、任务和资金变化。',
+            actions: `
+                <span class="tag">本月 ${summary.events_month} 场日程</span>
+                <span class="tag">${summary.tasks_pending} 项进行中任务</span>
+                <span class="tag">支出 ${formatMoneyCompact(monthSummary.expense)}</span>`,
+        })}`;
 }
 
 function renderSummaryCards(summary) {
@@ -76,12 +74,12 @@ function renderSummaryCards(summary) {
             ${cards
                 .map(
                     (card) => `
-                <article class="dashboard-summary-card ${card.tone}">
+                <article class="tile dashboard-summary-card ${card.tone}">
                     <div class="dashboard-summary-top">
                         <span class="pixel-icon" data-module="${card.tone}" aria-hidden="true"></span>
-                        <span class="dashboard-summary-pill">${card.badge}</span>
+                        <span class="tag dashboard-summary-pill">${card.badge}</span>
                     </div>
-                    <div class="dashboard-summary-value">${card.value}</div>
+                    <div class="readout dashboard-summary-value">${card.value}</div>
                     <div class="dashboard-summary-label">${card.label}</div>
                     <div class="dashboard-summary-meta">${card.meta}</div>
                 </article>
@@ -96,7 +94,7 @@ function renderEventSection(title, items, emptyTitle, emptyText) {
         return `
             <div>
                 <div class="dashboard-agenda-section-label">${title}</div>
-                <div class="dashboard-empty">
+                <div class="empty dashboard-empty">
                     <strong>${emptyTitle}</strong>
                     <p>${emptyText}</p>
                 </div>
@@ -113,7 +111,7 @@ function renderEventSection(title, items, emptyTitle, emptyText) {
                         const title   = event.title || '(无标题)';
                         const heading = event.entry_kind === 'multi_node' && event.display_subtitle ? `${title} · ${event.display_subtitle}` : title;
                         return `
-                        <article class="dashboard-event-card">
+                        <article class="card dashboard-event-card">
                             <div class="dashboard-event-date">
                                 <strong>${pad2(date.day)}</strong>
                                 <span>${date.month}月</span>
@@ -121,8 +119,8 @@ function renderEventSection(title, items, emptyTitle, emptyText) {
                             <div>
                                 <div class="dashboard-event-title">${escapeHtml(heading)}</div>
                                 <div class="dashboard-event-meta">
-                                    <span class="dashboard-meta-pill"><span class="pixel-icon" data-icon="clock" aria-hidden="true"></span>${formatTime(event.start_time)}${event.end_time ? ` - ${formatTime(event.end_time)}` : ''}</span>
-                                    ${event.location ? `<span class="dashboard-meta-pill location"><span class="pixel-icon" data-icon="pin" aria-hidden="true"></span>${escapeHtml(event.location)}</span>` : ''}
+                                    <span class="tag dashboard-meta-pill"><span class="pixel-icon" data-icon="clock" aria-hidden="true"></span>${formatTime(event.start_time)}${event.end_time ? ` - ${formatTime(event.end_time)}` : ''}</span>
+                                    ${event.location ? `<span class="tag dashboard-meta-pill location"><span class="pixel-icon" data-icon="pin" aria-hidden="true"></span>${escapeHtml(event.location)}</span>` : ''}
                                 </div>
                             </div>
                         </article>`;
@@ -148,7 +146,7 @@ function renderMonthlyAgenda(events) {
         .map(({ event }) => event);
 
     return `
-        <section class="dashboard-panel">
+        <section class="panel dashboard-panel">
             <div class="dashboard-panel-header">
                 <div>
                     <h3 class="dashboard-panel-title"><span class="pixel-icon" data-module="events" aria-hidden="true"></span>本月日程</h3>
@@ -174,15 +172,15 @@ function renderActiveTaskItem(task) {
     const taskTitle = task.title || '(无标题)';
     const priority  = PRIORITY_LABELS[task.priority] || '未设优先级';
     return `
-        <label class="dashboard-task-item">
+        <label class="card dashboard-task-item">
             <input type="checkbox" data-task-id="${escapeHtml(task.id)}" aria-label="完成待办：${escapeHtml(taskTitle)}">
             <div>
                 <div class="dashboard-task-title">${escapeHtml(taskTitle)}</div>
                 <div class="dashboard-task-meta">
-                    <span class="dashboard-meta-pill">待办</span>
-                    <span class="dashboard-meta-pill">${priority}</span>
-                    ${task.category ? `<span class="dashboard-meta-pill">${escapeHtml(task.category)}</span>` : ''}
-                    <span class="dashboard-meta-pill">${escapeHtml(schedule)}</span>
+                    <span class="tag dashboard-meta-pill">待办</span>
+                    <span class="tag dashboard-meta-pill">${priority}</span>
+                    ${task.category ? `<span class="tag dashboard-meta-pill">${escapeHtml(task.category)}</span>` : ''}
+                    <span class="tag dashboard-meta-pill">${escapeHtml(schedule)}</span>
                 </div>
             </div>
         </label>`;
@@ -191,13 +189,13 @@ function renderActiveTaskItem(task) {
 function renderCompletedTaskItem(task) {
     const completedAt = task.completed_at || task.updated_at || '';
     return `
-        <article class="dashboard-task-item is-completed">
+        <article class="card dashboard-task-item is-completed">
             <span class="dashboard-task-complete-dot" aria-hidden="true"></span>
             <div>
                 <div class="dashboard-task-title is-done">${escapeHtml(task.title || '(无标题)')}</div>
                 <div class="dashboard-task-meta">
-                    <span class="dashboard-meta-pill">已完成</span>
-                    ${completedAt ? `<span class="dashboard-meta-pill">${formatDateOnly(completedAt)} ${formatTime(completedAt)}</span>` : ''}
+                    <span class="tag dashboard-meta-pill">已完成</span>
+                    ${completedAt ? `<span class="tag dashboard-meta-pill">${formatDateOnly(completedAt)} ${formatTime(completedAt)}</span>` : ''}
                 </div>
             </div>
         </article>`;
@@ -205,7 +203,7 @@ function renderCompletedTaskItem(task) {
 
 function renderTasksPanel({ active, completed }) {
     return `
-        <section class="dashboard-panel">
+        <section class="panel dashboard-panel">
             <div class="dashboard-panel-header">
                 <div>
                     <h3 class="dashboard-panel-title"><span class="pixel-icon" data-module="tasks" aria-hidden="true"></span>任务进度</h3>
@@ -215,22 +213,22 @@ function renderTasksPanel({ active, completed }) {
             </div>
             <div class="dashboard-panel-body">
                 <div class="dashboard-task-sections">
-                    <section class="dashboard-task-section">
+                    <section class="card dashboard-task-section">
                         <div class="dashboard-task-section-head">
                             <strong>待办 / 进行中</strong>
-                            <span class="dashboard-task-count">${active.length} 项</span>
+                            <span class="tag dashboard-task-count">${active.length} 项</span>
                         </div>
                         <div class="dashboard-task-list" id="dashboard-active-tasks">
-                            ${active.length ? active.map(renderActiveTaskItem).join('') : `<div class="dashboard-empty"><strong>当前没有待办任务</strong><p>可以回到待办页新建，或者先把最近完成的任务复盘一下。</p></div>`}
+                            ${active.length ? active.map(renderActiveTaskItem).join('') : `<div class="empty dashboard-empty"><strong>当前没有待办任务</strong><p>可以回到待办页新建，或者先把最近完成的任务复盘一下。</p></div>`}
                         </div>
                     </section>
-                    <section class="dashboard-task-section">
+                    <section class="card dashboard-task-section">
                         <div class="dashboard-task-section-head">
                             <strong>最近完成</strong>
-                            <span class="dashboard-task-count">${completed.length} 项</span>
+                            <span class="tag dashboard-task-count">${completed.length} 项</span>
                         </div>
                         <div class="dashboard-task-list">
-                            ${completed.length ? completed.map(renderCompletedTaskItem).join('') : `<div class="dashboard-empty"><strong>还没有完成记录</strong><p>完成一项任务后，这里会展示最近的收尾节奏。</p></div>`}
+                            ${completed.length ? completed.map(renderCompletedTaskItem).join('') : `<div class="empty dashboard-empty"><strong>还没有完成记录</strong><p>完成一项任务后，这里会展示最近的收尾节奏。</p></div>`}
                         </div>
                     </section>
                 </div>
@@ -239,46 +237,18 @@ function renderTasksPanel({ active, completed }) {
 }
 
 function renderSpendingChart(trend) {
-    const values    = trend.map((point) => point.amount);
-    const maxValue  = Math.max(...values, 1);
-    const axisTicks = [...new Set([0, 0.33, 0.66, 1].map((ratio) => Math.round(maxValue * ratio)))];
-    const axisMax   = axisTicks.at(-1);
-    const lastIndex = trend.length - 1;
-    const points    = trend.map((point, index) => {
-        const x     = lastIndex ? (index / lastIndex) * 100 : 50;
-        const value = values[index];
-        const y     = 100 - (value / axisMax) * 100;
-        const date  = parseDate(point.date);
-        const label = `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())}`;
-        return { x, y, value, label };
+    const peak = Math.max(...trend.map((point) => point.amount));
+    return trendChart({
+        labels: trend.map((point) => `${Number(point.date.slice(5, 7))}/${Number(point.date.slice(8, 10))}`),
+        series: [{ name: '支出', color: 'var(--color-ledger)', values: trend.map((point) => point.amount) }],
+        format: formatMoneyCompact,
+        label : `本月支出走势，共 ${trend.length} 个日期，最高单日 ${formatAmount(peak)}`,
     });
-    const linePoints = points.map((point) => `${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(' ');
-    const areaPoints = `${points[0].x.toFixed(2)},100 ${linePoints} ${points.at(-1).x.toFixed(2)},100`;
-    const labelIndexes = evenIndexes(points.length, 5);
-    const peak         = Math.max(...values);
-
-    return `
-        <div class="dashboard-chart-container" role="img" aria-label="${escapeHtml(`本月支出走势，共 ${points.length} 个日期，最高单日 ${formatAmount(peak)}`)}">
-            <div class="dashboard-chart-y-axis" aria-hidden="true">
-                ${axisTicks.map((tick) => `<span class="dashboard-chart-y-label" style="bottom:${((tick / axisMax) * 100).toFixed(2)}%;">${escapeHtml(formatMoneyCompact(tick))}</span>`).join('')}
-            </div>
-            <div class="dashboard-chart-plot">
-                <svg class="dashboard-spending-chart" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-                    ${axisTicks.map((tick) => `<line class="dashboard-chart-grid" x1="0" x2="100" y1="${(100 - (tick / axisMax) * 100).toFixed(2)}" y2="${(100 - (tick / axisMax) * 100).toFixed(2)}"></line>`).join('')}
-                    <polygon class="dashboard-chart-area" points="${areaPoints}"></polygon>
-                    <polyline class="dashboard-chart-line" points="${linePoints}"></polyline>
-                </svg>
-                ${points.map((point) => `<span class="dashboard-chart-point" style="left:${point.x.toFixed(2)}%;top:${point.y.toFixed(2)}%;" title="${escapeHtml(`${point.label} ${formatAmount(point.value)}`)}" aria-hidden="true"></span>`).join('')}
-            </div>
-            <div class="dashboard-chart-x-axis" aria-hidden="true">
-                ${labelIndexes.map((index) => `<span class="dashboard-chart-x-label" style="left:${points[index].x.toFixed(2)}%;">${escapeHtml(points[index].label)}</span>`).join('')}
-            </div>
-        </div>`;
 }
 
 function renderRecentLedger(recentLedger) {
     if (!recentLedger.length) {
-        return `<div class="dashboard-empty dashboard-ledger-empty"><strong>本月还没有账目变化</strong><p>新增一笔收入或支出后，这里会显示最近的资金流动。</p></div>`;
+        return `<div class="empty dashboard-empty dashboard-ledger-empty"><strong>本月还没有账目变化</strong><p>新增一笔收入或支出后，这里会显示最近的资金流动。</p></div>`;
     }
 
     return `
@@ -290,7 +260,7 @@ function renderRecentLedger(recentLedger) {
                     const prefix = transactionType === 'transfer' ? '' : transactionType === 'income' ? '+' : '-';
                     const amount = `${prefix}${formatAmount(Math.abs(item.amount), item.currency)}`;
                     return `
-                    <article class="dashboard-ledger-item">
+                    <article class="card dashboard-ledger-item">
                         <div>
                             <strong>${escapeHtml(item.title || '(无摘要)')}</strong>
                             <span>${escapeHtml(item.ledger_category || '未分类')} · ${formatDateOnly(item.ledger_date)}</span>
@@ -305,7 +275,7 @@ function renderRecentLedger(recentLedger) {
 function renderFinancePanel({ spending_trend: spendingTrend, month_summary: monthSummary, ledger_by_currency: byCurrency, recent_ledger: recentLedger }) {
     const { income, expense, balance } = monthSummary;
     return `
-        <section class="dashboard-panel">
+        <section class="panel dashboard-panel">
             <div class="dashboard-panel-header">
                 <div>
                     <h3 class="dashboard-panel-title"><span class="pixel-icon" data-module="ledger" aria-hidden="true"></span>本月财务</h3>
@@ -315,21 +285,21 @@ function renderFinancePanel({ spending_trend: spendingTrend, month_summary: mont
             </div>
             <div class="dashboard-panel-body">
                 <div class="dashboard-finance-top">
-                    <div class="dashboard-finance-metric">
+                    <div class="card dashboard-finance-metric">
                         <span>本月收入</span>
-                        <strong class="dashboard-finance-value income">${formatAmount(income)}</strong>
+                        <strong class="readout dashboard-finance-value income">${formatAmount(income)}</strong>
                     </div>
-                    <div class="dashboard-finance-metric">
+                    <div class="card dashboard-finance-metric">
                         <span>本月支出</span>
-                        <strong class="dashboard-finance-value expense">${formatAmount(expense)}</strong>
+                        <strong class="readout dashboard-finance-value expense">${formatAmount(expense)}</strong>
                     </div>
-                    <div class="dashboard-finance-metric">
+                    <div class="card dashboard-finance-metric">
                         <span>当前结余</span>
-                        <strong class="dashboard-finance-value ${balance >= 0 ? 'positive' : 'negative'}">${formatAmount(balance)}</strong>
+                        <strong class="readout dashboard-finance-value ${balance >= 0 ? 'positive' : 'negative'}">${formatAmount(balance)}</strong>
                     </div>
                 </div>
                 ${Object.entries(byCurrency).filter(([code]) => code !== 'CNY').map(([code, totals]) => `<p>${escapeHtml(code)} · 收入 ${formatAmount(totals.income, code)} · 支出 ${formatAmount(totals.expense, code)} · 结余 ${formatAmount(totals.balance, code)}</p>`).join('')}
-                <a class="dashboard-chart-card" href="#/stats">
+                <a class="card dashboard-chart-card" href="#/stats">
                     <div class="dashboard-chart-head">
                         <strong>支出走势</strong>
                         <span>查看详细统计</span>
@@ -337,7 +307,7 @@ function renderFinancePanel({ spending_trend: spendingTrend, month_summary: mont
                     ${
                         spendingTrend.length
                             ? renderSpendingChart(spendingTrend)
-                            : `<div class="dashboard-empty"><strong>暂无支出走势</strong><p>本月出现支出后，这里会逐步形成趋势线。</p></div>`
+                            : `<div class="empty dashboard-empty"><strong>暂无支出走势</strong><p>本月出现支出后，这里会逐步形成趋势线。</p></div>`
                     }
                 </a>
                 ${renderRecentLedger(recentLedger)}
@@ -347,7 +317,7 @@ function renderFinancePanel({ spending_trend: spendingTrend, month_summary: mont
 
 function renderDiaryPanel(summary) {
     return `
-        <section class="dashboard-panel">
+        <section class="panel dashboard-panel">
             <div class="dashboard-diary-panel">
                 <div class="dashboard-diary-copy">
                     <strong class="dashboard-panel-title"><span class="pixel-icon" data-module="diary" aria-hidden="true"></span>日记记录</strong>
@@ -356,8 +326,8 @@ function renderDiaryPanel(summary) {
                         <a class="dashboard-link" href="#/diary">去写日记 →</a>
                     </div>
                 </div>
-                <div class="dashboard-diary-stat">
-                    <strong>${summary.diary_recent}</strong>
+                <div class="card dashboard-diary-stat">
+                    <strong class="readout">${summary.diary_recent}</strong>
                     <span>近 30 天记录</span>
                 </div>
             </div>
@@ -368,7 +338,7 @@ function buildDashboardMarkup(data) {
     const { summary, month_summary: monthSummary } = data;
 
     return `
-        <div class="dashboard-page">
+        <div class="page dashboard-page">
             ${buildHero(summary, monthSummary)}
             ${renderSummaryCards(summary)}
             <div class="dashboard-grid">
@@ -395,7 +365,7 @@ async function loadAndRender() {
     if (!container) return;
 
     const isCurrent = _loadGate.begin();
-    container.innerHTML = `<div class="empty-state"><p>加载中...</p></div>`;
+    container.innerHTML = `<div class="empty empty-state"><p>加载中...</p></div>`;
 
     try {
         const response = await api.get('/dashboard');
@@ -424,7 +394,7 @@ async function loadAndRender() {
         });
     } catch (error) {
         if (!isCurrent()) return;
-        container.innerHTML = `<div class="empty-state"><p>加载失败：${escapeHtml(errorMessage(error))}</p></div>`;
+        container.innerHTML = `<div class="empty empty-state"><p>加载失败：${escapeHtml(errorMessage(error))}</p></div>`;
     }
 }
 

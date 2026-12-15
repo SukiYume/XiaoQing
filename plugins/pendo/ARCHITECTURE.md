@@ -414,7 +414,8 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，成功时数据放在 `d
 | `/api/events/collections/{id}/detail`、`/api/events/{id}/detail` | GET | `events.py` | 集合和单条日程的详情 |
 | `/api/events/{id}/reminders/confirmation` | PUT | `events.py` | 提前确认或重新开启一个提醒 |
 | `/api/dashboard` | GET | `stats.py` | 总览页数据 |
-| `/api/stats/ledger`、`/api/stats/ledger/insights`、`/api/stats/tasks`、`/api/stats/tasks/overview`、`/api/stats/notes/overview`、`/api/stats/diary/overview`、`/api/stats/events` | GET | `stats.py` | 各页面的统计 |
+| `/api/stats/overview` | GET | `stats.py` | 统计页的整组数据（`analytics/stats_overview.py`）：所选时段内各模块的走势、分布和排行，全年活动，近 6 个月收支对比。时段 45 天以内按日、210 天以内按周、更长按月分桶；`range=all` 从最早一条记录算到最晚一条 |
+| `/api/stats/ledger/insights`、`/api/stats/tasks/overview`、`/api/stats/notes/overview`、`/api/stats/diary/overview` | GET | `stats.py` | 记账、待办、笔记和日记页的统计 |
 | `/api/search` | GET | `search.py` | 跨类型全文搜索 |
 | `/api/settings` | GET、PUT | `settings.py` | 读取和修改个人设置 |
 | `/api/config/diary/templates` | GET | `settings.py` | 日记模板 |
@@ -496,8 +497,8 @@ Bundle 是以 `.pendo.zip` 结尾的文件，用来在 Pendo 之间备份和迁�
 
 - `js/app.js` 负责登录引导和路由注册，`js/router.js` 是 hash 路由，`js/api.js` 封装同源请求、会话和下载。
 - `js/pages/` 每个页面一个模块：`dashboard`、`events`、`tasks`、`ledger`、`notes`、`diary`、`search`、`stats`、`settings` 和 `transfer`。
-- `js/components/` 放侧栏、顶栏、弹窗、表单、分页、提示和确认删除等共用部件，`js/utils/` 放日期范围、格式化、图标、图表配色、时区和界面辅助函数。
-- 颜色、字体、基础元素和按钮来自 Core 提供的 `shared/theme.css`，各插件的网页共用。`css/app.css` 保存管理台的页面框架和组件，每个页面的布局写在单独的 `css/<页面>.css` 中。
+- `js/components/` 放侧栏、顶栏、弹窗、表单、分页、提示、确认删除和图表（`charts.js`：时间走势、柱状、排行条、热力格、全年日历和分段条，带悬停提示）等共用部件，`js/utils/` 放日期范围、格式化、图标、图表配色、时区和界面辅助函数。
+- 颜色、字体、按钮和页面组件（页面骨架、页头、面板、卡片、读数卡、标签、分段按钮、空状态和开关）来自 Core 提供的 `shared/theme.css`，各插件的网页共用。`css/app.css` 保存管理台的外壳（侧栏、顶栏、弹窗、表单、登录）和图表样式，每个页面的布局写在单独的 `css/<页面>.css` 中。页头由 `js/utils/ui.js` 的 `pageHeader()` 生成。
 - 图表从 `js/utils/palette.js` 获取颜色，与页面使用同一组色相。
 - 界面图标都是 12×12 像素图案。修改 `plugins/pendo/scripts/build_pixel_icons.py` 里的位图后，运行它，重写 `css/icons.css`。
 

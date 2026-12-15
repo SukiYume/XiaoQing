@@ -30,7 +30,7 @@ import {
 } from '../utils/timezone.js';
 import { MOOD_LABELS, moodIcon, pixelIcon, weatherIcon } from '../utils/icons.js';
 import { categoryColors } from '../utils/palette.js';
-import { createLatestGate, emitDataChanged, escapeHtml, subscribeDataChanges } from '../utils/ui.js';
+import { createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
 const WEATHER_OPTIONS     = Object.freeze(['晴', '多云', '雨', '雪', '雾', '风']);
 const MOOD_SWATCHES       = Object.freeze(categoryColors('pink'));
@@ -299,22 +299,18 @@ function renderHero() {
         ? `${formatDateLabel(summary.busiest_day.date).split(' · ')[0]} · ${summary.busiest_day.words} 字`
         : '本月还没有高峰日';
     return `
-        <section class="diary-hero pendo-page-header">
-            <div>
-                <span class="eyebrow"><i></i>JOURNAL</span>
-                <h2>日记</h2>
-                <p>按月记录每天的心情、天气和当天见闻。</p>
-                <div class="diary-hero-tags">
-                    <span class="diary-hero-tag">${monthLabel(_year, _month)}</span>
-                    <span class="diary-hero-tag">${summary.entry_count || 0} 篇记录</span>
-                    <span class="diary-hero-tag">${summary.current_streak || 0} 天连续</span>
-                </div>
-            </div>
-            <div class="diary-hero-actions">
-                <span class="diary-hero-note">最密集的一天：${busiest}</span>
-                <button class="btn btn-primary" id="diary-add-top" type="button">＋ 写日记</button>
-            </div>
-        </section>
+        ${pageHeader({
+            eyebrow: 'JOURNAL',
+            title: '日记',
+            subtitle: '按月记录每天的心情、天气和当天见闻。',
+            tags: `
+                <span class="tag">${monthLabel(_year, _month)}</span>
+                <span class="tag">${summary.entry_count || 0} 篇记录</span>
+                <span class="tag">${summary.current_streak || 0} 天连续</span>`,
+            actions: `
+                <span class="tag">最密集的一天：${busiest}</span>
+                <button class="btn btn-primary" id="diary-add-top" type="button">＋ 写日记</button>`,
+        })}
     `;
 }
 
@@ -323,24 +319,24 @@ function renderSummaryCards() {
     const fillRate = Math.round((summary.fill_rate || 0) * 100);
     return `
         <section class="diary-summary-grid">
-            <article class="diary-summary-card">
+            <article class="tile diary-summary-card">
                 <div class="diary-summary-label">本月记录</div>
-                <div class="diary-summary-value">${summary.entry_count || 0}</div>
+                <div class="readout diary-summary-value">${summary.entry_count || 0}</div>
                 <div class="diary-summary-meta">${summary.active_days || 0} 天有写作痕迹</div>
             </article>
-            <article class="diary-summary-card">
+            <article class="tile diary-summary-card">
                 <div class="diary-summary-label">连续记录</div>
-                <div class="diary-summary-value">${summary.current_streak || 0}</div>
+                <div class="readout diary-summary-value">${summary.current_streak || 0}</div>
                 <div class="diary-summary-meta">最长连续 ${summary.longest_streak || 0} 天</div>
             </article>
-            <article class="diary-summary-card">
+            <article class="tile diary-summary-card">
                 <div class="diary-summary-label">平均字数</div>
-                <div class="diary-summary-value">${Math.round(summary.average_length || 0)}</div>
+                <div class="readout diary-summary-value">${Math.round(summary.average_length || 0)}</div>
                 <div class="diary-summary-meta">总计 ${summary.total_words || 0} 字</div>
             </article>
-            <article class="diary-summary-card">
+            <article class="tile diary-summary-card">
                 <div class="diary-summary-label">月度填充率</div>
-                <div class="diary-summary-value">${fillRate}%</div>
+                <div class="readout diary-summary-value">${fillRate}%</div>
                 <div class="diary-summary-meta">${fillRate >= 50 ? '这个月已经形成节奏' : '还可以多留下一些片段'}</div>
             </article>
         </section>
@@ -349,7 +345,7 @@ function renderSummaryCards() {
 
 function renderCalendarPanel(entries) {
     return `
-        <section class="diary-panel">
+        <section class="panel diary-panel">
             <div class="diary-panel-head">
                 <div>
                     <h3>月历书写地图</h3>
@@ -423,13 +419,13 @@ function renderMoodPanel() {
     const moods = _overview?.mood_breakdown || [];
     if (!moods.length) {
         return `
-            <section class="diary-panel">
+            <section class="panel diary-panel">
                 <div class="diary-panel-head"><div><h3>心情分布</h3><p>记录心情后，这里会显示本月情绪分布。</p></div></div>
-                <div class="diary-panel-body"><div class="diary-empty-card">当前还没有可统计的心情数据。</div></div>
+                <div class="diary-panel-body"><div class="empty diary-empty-card">当前还没有可统计的心情数据。</div></div>
             </section>`;
     }
     return `
-        <section class="diary-panel">
+        <section class="panel diary-panel">
             <div class="diary-panel-head"><div><h3>心情分布</h3><p>查看这个月的心情分布。</p></div></div>
             <div class="diary-panel-body">
                 <div class="diary-mood-list">
@@ -455,7 +451,7 @@ function renderCadencePanel() {
     const cadence  = _overview?.cadence || [];
     const maxValue = cadence.reduce((maximum, item) => Math.max(maximum, item.words), 1);
     return `
-        <section class="diary-panel">
+        <section class="panel diary-panel">
             <div class="diary-panel-head"><div><h3>书写密度</h3><p>查看这个月每天写了多少字。</p></div></div>
             <div class="diary-panel-body">
                 <div class="diary-cadence">
@@ -479,7 +475,7 @@ function renderRecentPanel() {
     const recent    = _overview?.recent_entries || [];
     const templates = _overview?.template_usage || [];
     return `
-        <section class="diary-panel">
+        <section class="panel diary-panel">
             <div class="diary-panel-head"><div><h3>最近回看</h3><p>快速回到这个月最近写下的几天。</p></div></div>
             <div class="diary-panel-body">
                 ${
@@ -490,14 +486,14 @@ function renderRecentPanel() {
                             .slice(0, 4)
                             .map(
                                 (item) => `
-                            <button type="button" class="diary-recent-item" data-id="${escapeHtml(String(item.id))}" data-date="${escapeHtml(String(item.diary_date || ''))}">
+                            <button type="button" class="card diary-recent-item" data-id="${escapeHtml(String(item.id))}" data-date="${escapeHtml(String(item.diary_date || ''))}">
                                 <span class="diary-recent-top"><strong>${item.mood ? moodIcon(item.mood) : pixelIcon('diary')}${escapeHtml(item.title || item.diary_date)}</strong><span>${escapeHtml(formatEntryTime(item, { timeOnly: true }))}</span></span>
                                 <span class="diary-recent-preview">${escapeHtml(item.content_preview || '点击查看详情')}</span>
                             </button>`,
                             )
                             .join('')}
                     </div>`
-                        : '<div class="diary-empty-card">这个月还没有可以回看的日记。</div>'
+                        : '<div class="empty diary-empty-card">这个月还没有可以回看的日记。</div>'
                 }
                 ${
                     templates.length
@@ -550,7 +546,7 @@ function renderEntryCard(item) {
 function renderSelectedDay(entriesByDate) {
     const entries = entriesByDate.get(_selectedDate) || [];
     return `
-        <section class="diary-workspace">
+        <section class="panel diary-workspace">
             <div class="diary-workspace-head">
                 <div>
                     <h3 class="diary-workspace-title">${escapeHtml(formatDateLabel(_selectedDate))}</h3>
@@ -563,7 +559,7 @@ function renderSelectedDay(entriesByDate) {
                     entries.length
                         ? `<div class="diary-entry-stack">${entries.map(renderEntryCard).join('')}</div>`
                         : `
-                    <div class="diary-empty-card writing-empty">
+                    <div class="empty diary-empty-card writing-empty">
                         <img src="assets/diary-desk.webp" width="448" height="252" loading="lazy" alt="" />
                         <div class="writing-prompt"><strong>小青的手帐</strong><p>窗边的灯亮了。今天哪一幕，你想留给明天的自己？</p></div>
                     </div>`
@@ -575,7 +571,7 @@ function renderSelectedDay(entriesByDate) {
 
 function renderMonthStream() {
     return `
-        <section class="diary-panel">
+        <section class="panel diary-panel">
             <div class="diary-panel-head"><div><h3>本月回看</h3><p>按日期倒序浏览这个月的记录。</p></div></div>
             <div class="diary-panel-body">
                 ${
@@ -585,7 +581,7 @@ function renderMonthStream() {
                         ${_items
                             .map(
                                 (item) => `
-                            <button type="button" class="diary-stream-item" data-id="${escapeHtml(String(item.id || ''))}">
+                            <button type="button" class="card diary-stream-item" data-id="${escapeHtml(String(item.id || ''))}">
                                 <span class="diary-stream-date">${escapeHtml(formatEntryTime(item))}</span>
                                 <span class="diary-stream-main">
                                     <strong>${item.mood ? moodIcon(item.mood) : pixelIcon('diary')}${escapeHtml(item.title || previewText(item.content, 18) || '这一天')}</strong>
@@ -596,7 +592,7 @@ function renderMonthStream() {
                             )
                             .join('')}
                     </div>`
-                        : '<div class="diary-empty-card">本月还没有任何日记记录。</div>'
+                        : '<div class="empty diary-empty-card">本月还没有任何日记记录。</div>'
                 }
             </div>
         </section>
@@ -607,12 +603,12 @@ function renderPage() {
     if (!_container) return;
     if (_loading && !_overview) {
         _container.innerHTML =
-            '<div class="diary-shell"><div class="diary-empty-card diary-empty-large">正在加载日记空间...</div></div>';
+            '<div class="page diary-shell"><div class="empty diary-empty-card diary-empty-large">正在加载日记空间...</div></div>';
         return;
     }
     const entriesByDate = buildItemsByDate(_items);
     _container.innerHTML = `
-        <div class="diary-shell">
+        <div class="page diary-shell">
             ${renderHero()}
             <div class="diary-stack">
                 ${renderSummaryCards()}
@@ -712,14 +708,14 @@ export function openDiaryViewModal(item) {
     const moodScore = finiteNumber(item.mood_score);
     const bodyHTML  = `
         <div class="diary-view-meta">
-            <span class="diary-view-chip">${pixelIcon('events')}${escapeHtml(item.diary_date)}</span>
-            <span class="diary-view-chip">${pixelIcon('clock')}${escapeHtml(formatEntryTime(item, { timeOnly: true }))}</span>
-            ${item.mood ? `<span class="diary-view-chip">${moodIcon(item.mood)}${escapeHtml(moodLabelText(item.mood))}</span>` : ''}
-            ${moodScore >= 1 && moodScore <= 10 ? `<span class="diary-view-chip">心情 ${moodScore}/10</span>` : ''}
-            ${item.weather ? `<span class="diary-view-chip">${weatherIcon(item.weather)}${escapeHtml(item.weather)}</span>` : ''}
-            ${item.location ? `<span class="diary-view-chip">${pixelIcon('pin')}${escapeHtml(item.location)}</span>` : ''}
-            ${item.is_favorite ? '<span class="diary-view-chip">收藏</span>' : ''}
-            <span class="diary-view-chip">${diaryWordCount(item)} 字</span>
+            <span class="tag diary-view-chip">${pixelIcon('events')}${escapeHtml(item.diary_date)}</span>
+            <span class="tag diary-view-chip">${pixelIcon('clock')}${escapeHtml(formatEntryTime(item, { timeOnly: true }))}</span>
+            ${item.mood ? `<span class="tag diary-view-chip">${moodIcon(item.mood)}${escapeHtml(moodLabelText(item.mood))}</span>` : ''}
+            ${moodScore >= 1 && moodScore <= 10 ? `<span class="tag diary-view-chip">心情 ${moodScore}/10</span>` : ''}
+            ${item.weather ? `<span class="tag diary-view-chip">${weatherIcon(item.weather)}${escapeHtml(item.weather)}</span>` : ''}
+            ${item.location ? `<span class="tag diary-view-chip">${pixelIcon('pin')}${escapeHtml(item.location)}</span>` : ''}
+            ${item.is_favorite ? '<span class="tag diary-view-chip">收藏</span>' : ''}
+            <span class="tag diary-view-chip">${diaryWordCount(item)} 字</span>
         </div>
         ${renderTemplateAnswers(item.template_answers)}
         <div class="diary-view-content">${escapeHtml(item.content || '')}</div>

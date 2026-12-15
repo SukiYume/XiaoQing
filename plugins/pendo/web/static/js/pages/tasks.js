@@ -26,7 +26,7 @@ import {
     zonedDateKey,
     zonedDateParts,
 } from '../utils/timezone.js';
-import { createLatestGate, emitDataChanged, escapeHtml, subscribeDataChanges } from '../utils/ui.js';
+import { createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
 const TODAY           = () => parseDate(todayInUserTimeZone());
 const DEFAULT_FILTERS = Object.freeze({
@@ -282,20 +282,17 @@ function categoryOptions() {
 function renderHero(model) {
     const summary = model.summary;
     return `
-        <section class="tasks-hero pendo-page-header">
-            <div>
-                <span class="eyebrow"><i></i>QUEST LOG</span>
-                <h2>待办</h2>
-                <p>${summary.active_count} 项待完成，${summary.focus_count} 项安排在今天或已逾期。</p>
-            </div>
-            <div class="tasks-hero-actions">
+        ${pageHeader({
+            eyebrow: 'QUEST LOG',
+            title: '待办',
+            subtitle: `${summary.active_count} 项待完成，${summary.focus_count} 项安排在今天或已逾期。`,
+            actions: `
                 <div class="tasks-view-toggle" role="group" aria-label="待办视图">
-                    <button type="button" class="tasks-toggle-btn ${_viewMode === 'list' ? 'active' : ''}" id="task-view-list" data-view="list" aria-pressed="${_viewMode === 'list'}">执行列表</button>
-                    <button type="button" class="tasks-toggle-btn ${_viewMode === 'board' ? 'active' : ''}" id="task-view-board" data-view="board" aria-pressed="${_viewMode === 'board'}">双栏总览</button>
+                    <button type="button" class="seg tasks-toggle-btn ${_viewMode === 'list' ? 'active' : ''}" id="task-view-list" data-view="list" aria-pressed="${_viewMode === 'list'}">执行列表</button>
+                    <button type="button" class="seg tasks-toggle-btn ${_viewMode === 'board' ? 'active' : ''}" id="task-view-board" data-view="board" aria-pressed="${_viewMode === 'board'}">双栏总览</button>
                 </div>
-                <button type="button" class="btn btn-primary" id="tasks-add-top">＋ 新建任务</button>
-            </div>
-        </section>`;
+                <button type="button" class="btn btn-primary" id="tasks-add-top">＋ 新建任务</button>`,
+        })}`;
 }
 
 function renderInsights(model) {
@@ -304,34 +301,34 @@ function renderInsights(model) {
     const maxBar     = Math.max(1, ...model.completion_bars.map((item) => item.count));
     return `
         <section class="tasks-layout">
-            <div class="tasks-panel">
+            <div class="panel tasks-panel">
                 <div class="tasks-panel-head">
                     <div>
                         <h3>执行状态</h3>
                         <p>查看当前推进情况、截止风险和完成节奏。</p>
                     </div>
-                        <div class="task-pill">${completion}% 完成率</div>
+                        <div class="tag task-pill">${completion}% 完成率</div>
                 </div>
                 <div class="tasks-panel-body">
                     <div class="tasks-stat-grid">
-                        <div class="tasks-stat-card">
+                        <div class="tile tasks-stat-card">
                             <div class="tasks-stat-label">未完成</div>
-                            <div class="tasks-stat-value">${summary.active_count}</div>
+                            <div class="readout tasks-stat-value">${summary.active_count}</div>
                             <div class="tasks-stat-meta">包含所有仍需处理的任务</div>
                         </div>
-                        <div class="tasks-stat-card">
+                        <div class="tile tasks-stat-card">
                             <div class="tasks-stat-label">今天与滞后</div>
-                            <div class="tasks-stat-value">${summary.focus_count}</div>
+                            <div class="readout tasks-stat-value">${summary.focus_count}</div>
                             <div class="tasks-stat-meta">优先看今天计划和已经拖后的事项</div>
                         </div>
-                        <div class="tasks-stat-card">
+                        <div class="tile tasks-stat-card">
                             <div class="tasks-stat-label">已滞后</div>
-                            <div class="tasks-stat-value">${summary.overdue_count}</div>
+                            <div class="readout tasks-stat-value">${summary.overdue_count}</div>
                             <div class="tasks-stat-meta">计划日期早于今天的未完成任务</div>
                         </div>
-                        <div class="tasks-stat-card">
+                        <div class="tile tasks-stat-card">
                             <div class="tasks-stat-label">已结束</div>
-                            <div class="tasks-stat-value">${summary.closed_count}</div>
+                            <div class="readout tasks-stat-value">${summary.closed_count}</div>
                             <div class="tasks-stat-meta">完成 ${summary.done_count} 项，取消 ${summary.cancelled_count} 项</div>
                         </div>
                     </div>
@@ -349,7 +346,7 @@ function renderInsights(model) {
                     </div>
                 </div>
             </div>
-            <div class="tasks-panel">
+            <div class="panel tasks-panel">
                 <div class="tasks-panel-head">
                     <div>
                         <h3>计划分布</h3>
@@ -374,14 +371,14 @@ function renderInsights(model) {
                                             <div class="tasks-category-fill" style="width:${Math.max(10, Math.round(item.share * 100))}%;"></div>
                                         </div>
                                     </div>
-                                    <div class="task-pill">${Math.round(item.share * 100)}%</div>
+                                    <div class="tag task-pill">${Math.round(item.share * 100)}%</div>
                                 </div>`,
                                 )
                                 .join('')}
                         </div>`
-                            : `<div class="tasks-empty">当前没有带计划日期的未完成任务；如果录入了文字分类，可以直接用上方筛选器查看。</div>`
+                            : `<div class="empty tasks-empty">当前没有带计划日期的未完成任务；如果录入了文字分类，可以直接用上方筛选器查看。</div>`
                     }
-                    ${model.text_category_count ? `<div class="task-pill" style="margin-top:14px;">${model.text_category_count} 个文字分类可筛选</div>` : ''}
+                    ${model.text_category_count ? `<div class="tag task-pill" style="margin-top:14px;">${model.text_category_count} 个文字分类可筛选</div>` : ''}
                 </div>
             </div>
         </section>`;
@@ -390,7 +387,7 @@ function renderInsights(model) {
 function renderFilters() {
     const showCustomRange = _filters.plan === 'custom';
     return `
-        <section class="tasks-filter-bar">
+        <section class="panel tasks-filter-bar">
             <div class="tasks-filter-field">
                 <label for="tasks-filter-search">搜索</label>
                 <input id="tasks-filter-search" type="search" placeholder="标题、备注、分类" value="${escapeHtml(_filters.search)}" aria-label="搜索待办">
@@ -464,12 +461,12 @@ function renderSection(title, subtitle, tasks) {
                     <div class="tasks-section-title">${escapeHtml(title)}</div>
                     <div class="tasks-section-meta">${escapeHtml(subtitle)}</div>
                 </div>
-                <div class="tasks-section-count">${tasks.length} 项</div>
+                <div class="tag tasks-section-count">${tasks.length} 项</div>
             </div>
             ${
                 tasks.length
                     ? `<div class="tasks-task-list">${tasks.map(taskRowHTML).join('')}</div>`
-                    : `<div class="tasks-empty">当前没有内容。</div>`
+                    : `<div class="empty tasks-empty">当前没有内容。</div>`
             }
         </section>`;
 }
@@ -495,14 +492,14 @@ function boardCardHTML(task) {
     const pending      = _pendingTaskIds.has(task.id);
     const pendingAttrs = pending ? ' disabled aria-busy="true"' : '';
     return `
-        <div class="tasks-board-card" data-task-id="${taskId}" draggable="${!pending}">
+        <div class="card tasks-board-card" data-task-id="${taskId}" draggable="${!pending}">
             <button type="button" class="tasks-board-card-title" data-action="edit" data-id="${taskId}"${pendingAttrs}>${escapeHtml(task.title || '(无标题)')}</button>
             ${task.content ? `<p>${escapeHtml(task.content)}</p>` : ''}
             <div class="tasks-board-meta">
-                <span class="task-pill">${priorityFlag(priority)}${priority.label}</span>
-                ${planKey ? `<span class="task-pill">${formatPlanDate(planKey)}</span>` : ''}
-                ${textCategory ? `<span class="task-pill">${escapeHtml(textCategory)}</span>` : ''}
-                <span class="task-pill status" style="--task-pill-color:${status.tone};--task-pill-bg:${status.bg};">${status.label}</span>
+                <span class="tag task-pill">${priorityFlag(priority)}${priority.label}</span>
+                ${planKey ? `<span class="tag task-pill">${formatPlanDate(planKey)}</span>` : ''}
+                ${textCategory ? `<span class="tag task-pill">${escapeHtml(textCategory)}</span>` : ''}
+                <span class="tag task-pill status" style="--task-pill-color:${status.tone};--task-pill-bg:${status.bg};">${status.label}</span>
             </div>
         </div>`;
 }
@@ -517,19 +514,19 @@ function renderBoardView(model) {
             ${columns
                 .map(
                     (column) => `
-                <section class="tasks-board-col">
+                <section class="card tasks-board-col">
                     <div class="tasks-board-head">
                         <div class="tasks-board-title">
                             <span class="tasks-board-dot" style="background:${column.color};"></span>
                             ${column.label}
                         </div>
-                        <span class="tasks-board-count">${model.board_columns[column.key].length}</span>
+                        <span class="tag tasks-board-count">${model.board_columns[column.key].length}</span>
                     </div>
                     <div class="tasks-board-list" data-col="${column.key}">
                         ${
                             model.board_columns[column.key].length
                                 ? model.board_columns[column.key].map(boardCardHTML).join('')
-                                : `<div class="tasks-empty">暂无任务</div>`
+                                : `<div class="empty tasks-empty">暂无任务</div>`
                         }
                     </div>
                     ${column.key === 'open' ? `<div class="tasks-board-add"><button type="button" id="tasks-add-board">＋ 添加任务</button></div>` : ''}
@@ -543,13 +540,13 @@ function renderWorkspace(model) {
     const subtitle =
         _viewMode === 'list' ? '按计划日期和完成情况安排接下来要处理的事。' : '把未完成和已结束分成两栏快速浏览。';
     return `
-        <section class="tasks-workspace">
+        <section class="panel tasks-workspace">
             <div class="tasks-workspace-head">
                 <div>
                     <h3 class="tasks-workspace-title">${_viewMode === 'list' ? '执行列表' : '双栏总览'}</h3>
                     <p class="tasks-workspace-subtitle">${subtitle}</p>
                 </div>
-                <div class="task-pill">${model.match_count} 项匹配</div>
+                <div class="tag task-pill">${model.match_count} 项匹配</div>
             </div>
             <div class="tasks-content">
                 ${_viewMode === 'list' ? renderListView(model) : renderBoardView(model)}
@@ -561,14 +558,14 @@ function renderPage() {
     if (!_container) return;
 
     if (_loading && !_tasks) {
-        _container.innerHTML = `<div class="tasks-shell" aria-busy="true"><div class="tasks-empty" role="status" aria-live="polite">正在加载待办...</div></div>`;
+        _container.innerHTML = `<div class="page tasks-shell" aria-busy="true"><div class="empty tasks-empty" role="status" aria-live="polite">正在加载待办...</div></div>`;
         return;
     }
 
     if (_loadError && !_tasks) {
         _container.innerHTML = `
-            <div class="tasks-shell">
-                <div class="tasks-empty" role="alert">
+            <div class="page tasks-shell">
+                <div class="empty tasks-empty" role="alert">
                     <p>待办加载失败：${escapeHtml(_loadError)}</p>
                     <button type="button" class="btn btn-secondary" id="tasks-retry">重新加载</button>
                 </div>
@@ -581,11 +578,11 @@ function renderPage() {
     const model = deriveDisplayModel(tasks);
 
     _container.innerHTML = `
-        <div class="tasks-shell" aria-busy="${_loading}">
+        <div class="page tasks-shell" aria-busy="${_loading}">
             ${renderHero(model)}
             ${renderFilters()}
             ${renderWorkspace(model)}
-            <details class="pendo-analysis"><summary>查看待办分析</summary>${renderInsights(model)}</details>
+            <details class="panel pendo-analysis"><summary>查看待办分析</summary>${renderInsights(model)}</details>
         </div>
     `;
 

@@ -1,13 +1,4 @@
 /* 数据迁移的表单、预检结果和操作记录。 */
-.transfer-shell { width: 100%;
-    min-width: 0;
-    max-width: 1280px;
-    margin: 0 auto;
-    padding: 24px 24px 36px;
-    box-sizing: border-box; }
-@media (max-width: 720px) {
-    .transfer-shell { padding: 18px 14px 28px; }
-}
 .transfer-stack { display: flex; flex-direction: column; gap: 18px; }
 .transfer-tabs { display: inline-flex; gap: 8px; padding: 8px; background: var(--raise); border: 1px solid var(--line); }
 .transfer-tab { min-width: 110px; height: 42px; cursor: pointer; }
@@ -81,9 +72,6 @@
     .transfer-type-title { font-size: 13px; }
     .transfer-type-hint { margin-top: 4px; font-size: 11px; line-height: 1.4; }
 }
-.transfer-hero { display: block; }
-.transfer-parent { display: inline-block; padding-bottom: 6px; font: 15px/1.4 var(--pixel); color: var(--gold); }
-.transfer-parent:hover { text-decoration: underline; }
 .transfer-full-backup { margin-top: 14px; }
 .transfer-card fieldset { margin: 1rem 0; border: 1px solid var(--line); }
 .transfer-card label { margin-inline-end: .8rem; }

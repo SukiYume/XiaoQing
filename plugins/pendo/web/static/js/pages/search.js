@@ -3,7 +3,7 @@ import { showToast } from '../components/toast.js';
 import { renderPagination } from '../components/pagination.js';
 import { errorMessage, previewText } from '../utils/format.js';
 import { formatZonedDateTime } from '../utils/timezone.js';
-import { createLatestGate, escapeHtml, subscribeDataChanges } from '../utils/ui.js';
+import { createLatestGate, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 import { openEventDetail } from './events.js';
 import { openTaskModal } from './tasks.js';
 import { openDetailModal as openLedgerDetailModal } from './ledger.js';
@@ -167,7 +167,7 @@ function renderTabs() {
 function renderSuggestions() {
     return `<div class="search-chip-row" aria-label="搜索建议">${SUGGESTIONS.map(
         (item) => `
-        <button type="button" class="search-chip search-suggestion"
+        <button type="button" class="seg search-chip search-suggestion"
                 data-suggest-query="${escapeHtml(item.query)}" data-suggest-type="${escapeHtml(item.type)}" data-suggest-preset="${escapeHtml(item.preset || '')}">
             ${escapeHtml(item.label)}
         </button>
@@ -199,14 +199,14 @@ function renderSummary() {
     const visibleCount = _results.length;
     const summary      = _total > visibleCount ? `当前共命中 ${_total} 条，本页展示 ${visibleCount} 条` : `当前共命中 ${_total} 条`;
     return `
-        <section class="search-summary">
+        <section class="panel search-summary">
             <div>
                 <h3>检索结果</h3>
                 <p>“${escapeHtml(PRESET_LABELS[_preset] || _query)}”${summary}，本页覆盖 ${activeTypes.length} 个模块。</p>
             </div>
             <div class="search-query-meta">
-                ${_total > PAGE_SIZE ? `<span class="search-pill">第 ${_page} / ${Math.ceil(_total / PAGE_SIZE)} 页</span>` : ''}
-                ${activeTypes.map((type) => `<span class="search-pill"><span class="pixel-icon" data-module="${TYPE_CONFIG[type].module}" aria-hidden="true"></span>${TYPE_CONFIG[type].label} · ${counts[type]}</span>`).join('')}
+                ${_total > PAGE_SIZE ? `<span class="tag search-pill">第 ${_page} / ${Math.ceil(_total / PAGE_SIZE)} 页</span>` : ''}
+                ${activeTypes.map((type) => `<span class="tag search-pill"><span class="pixel-icon" data-module="${TYPE_CONFIG[type].module}" aria-hidden="true"></span>${TYPE_CONFIG[type].label} · ${counts[type]}</span>`).join('')}
             </div>
         </section>
     `;
@@ -218,7 +218,7 @@ function renderCard(item) {
     const preview  = itemPreview(item);
     const metadata = itemMeta(item);
     return `
-        <button class="search-card search-type-${item.type}" type="button"
+        <button class="card search-card search-type-${item.type}" type="button"
                 data-open-result="${escapeHtml(item.id)}" aria-label="${escapeHtml(`打开${cfg.label}：${title}`)}">
             <span class="search-card-icon pixel-icon" data-module="${cfg.module}" aria-hidden="true"></span>
             <span class="search-card-body">
@@ -236,17 +236,17 @@ function renderCard(item) {
 
 function renderResults() {
     if (_loading)
-        return '<div class="search-empty" role="status"><span class="search-empty-icon pixel-icon" data-icon="hourglass" aria-hidden="true"></span><div>正在搜索...</div></div>';
+        return '<div class="empty search-empty" role="status"><span class="search-empty-icon pixel-icon" data-icon="hourglass" aria-hidden="true"></span><div>正在搜索...</div></div>';
     if (!_query.trim() && !_preset) {
-        return `<div class="search-empty"><span class="search-empty-icon pixel-icon" data-icon="search" aria-hidden="true"></span><div>输入关键词开始检索，也可以直接点上面的建议。</div></div>`;
+        return `<div class="empty search-empty"><span class="search-empty-icon pixel-icon" data-icon="search" aria-hidden="true"></span><div>输入关键词开始检索，也可以直接点上面的建议。</div></div>`;
     }
     if (_hasSearched && !_results.length) {
-        return `<div class="search-empty"><span class="search-empty-icon pixel-icon" data-icon="compass" aria-hidden="true"></span><div>没有找到结果。试试换关键词、切类型，或先清空主题切片。</div></div>`;
+        return `<div class="empty search-empty"><span class="search-empty-icon pixel-icon" data-icon="compass" aria-hidden="true"></span><div>没有找到结果。试试换关键词、切类型，或先清空主题切片。</div></div>`;
     }
     return `<div class="search-results-stack">${groupedResults()
         .map(
             (group) => `
-        <section class="search-group">
+        <section class="panel search-group">
             <div class="search-group-head">
                 <div class="search-group-title"><span class="pixel-icon" data-module="${TYPE_CONFIG[group.type].module}" aria-hidden="true"></span>${TYPE_CONFIG[group.type].label}</div>
                 <span class="search-group-count">${group.items.length}</span>
@@ -262,29 +262,22 @@ function renderPage() {
     const typeCounts  = resultCounts();
     const activeTypes = TYPE_ORDER.filter((type) => typeCounts[type]);
     _container.innerHTML = `
-        <div class="search-shell">
-            <section class="search-hero pendo-page-header">
-                <div>
-                    <span class="eyebrow"><i></i>SEARCH</span>
-                    <h2>搜索</h2>
-                    <p>在日程、待办、记账、笔记和日记中统一搜索。</p>
-                    <div class="search-hero-tags">
-                        <span class="search-hero-tag">${_activeType ? TYPE_CONFIG[_activeType].label : '全部类型'}</span>
-                        <span class="search-hero-tag">${escapeHtml(_activeCategory || '全部主题')}</span>
-                        <span class="search-hero-tag">${_hasSearched ? `${_total} 条命中` : '等待检索'}</span>
-                    </div>
-                </div>
-                <div class="search-query-meta">
-                    ${activeTypes
-                        .slice(0, 3)
-                        .map(
-                            (type) => `<span class="search-pill">${TYPE_CONFIG[type].label} ${typeCounts[type]}</span>`,
-                        )
-                        .join('')}
-                </div>
-            </section>
+        <div class="page search-shell">
+            ${pageHeader({
+                eyebrow: 'SEARCH',
+                title: '搜索',
+                subtitle: '在日程、待办、记账、笔记和日记中统一搜索。',
+                tags: `
+                    <span class="tag">${_activeType ? TYPE_CONFIG[_activeType].label : '全部类型'}</span>
+                    <span class="tag">${escapeHtml(_activeCategory || '全部主题')}</span>
+                    <span class="tag">${_hasSearched ? `${_total} 条命中` : '等待检索'}</span>`,
+                actions: activeTypes
+                    .slice(0, 3)
+                    .map((type) => `<span class="tag">${TYPE_CONFIG[type].label} ${typeCounts[type]}</span>`)
+                    .join(''),
+            })}
 
-            <section class="search-query-bar">
+            <section class="panel search-query-bar">
                 <div class="search-input-wrap">
                     <span class="search-input-icon" aria-hidden="true">
                         <svg viewBox="0 0 20 20" fill="none" focusable="false">
@@ -295,8 +288,8 @@ function renderPage() {
                     <input id="search-input" class="search-input" type="text" autocomplete="off" placeholder="搜索标题、内容、标签、地点、备注、天气..." value="${escapeHtml(_query)}" aria-label="全局搜索关键词">
                 </div>
                 <div class="search-query-meta">
-                    <span class="search-pill">Enter 立即搜索</span>
-                    <span class="search-pill">Esc 清空</span>
+                    <span class="tag search-pill">Enter 立即搜索</span>
+                    <span class="tag search-pill">Esc 清空</span>
                 </div>
             </section>
 

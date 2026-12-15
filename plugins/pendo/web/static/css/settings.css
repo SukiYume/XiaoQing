@@ -2,7 +2,6 @@
 
 /* 页面骨架与头部 */
 .settings-stack { display: flex; flex-direction: column; gap: 18px; }
-.settings-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: center; }
 
 /* 摘要与内容布局 */
 .settings-layout { display: grid; grid-template-columns: minmax(0, 1.06fr) minmax(280px, 0.94fr); gap: 16px; }
@@ -38,13 +37,6 @@
 .settings-toggle-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 14px; }
 .settings-toggle-title { font-size: 14px; font-weight: 760; color: var(--cream); }
 .settings-toggle-desc { margin-top: 4px; font-size: 12px; line-height: 1.6; color: var(--muted); }
-.settings-switch { position: relative; width: 46px; height: 28px; cursor: pointer; }
-.settings-switch input { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-.settings-slider { position: absolute; inset: 0; background: var(--line); cursor: pointer; transition: .2s ease; }
-.settings-slider::before { content: ''; position: absolute; width: 22px; height: 22px; left: 3px; top: 3px; background: var(--raise); transition: .2s ease; }
-.settings-switch input:focus-visible + .settings-slider { outline: 3px solid var(--mint-line); outline-offset: 3px; }
-.settings-switch input:checked + .settings-slider { background: var(--mint); }
-.settings-switch input:checked + .settings-slider::before { transform: translateX(18px); }
 
 /* 迁移、登录与保存区域 */
 .settings-callout-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: center; margin-top: 16px; padding: 16px; }
@@ -64,7 +56,6 @@
 }
 
 @media (max-width: 720px) {
-    .settings-hero { grid-template-columns: 1fr; }
     .settings-form-grid { grid-template-columns: 1fr; }
     .settings-callout-card { grid-template-columns: 1fr; }
 }

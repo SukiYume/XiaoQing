@@ -1,4 +1,5 @@
-/* 各网页共用的字体、颜色、基础元素和按钮。页面自己的样式表只写布局。 */
+/* 各网页共用的字体、颜色、基础元素、按钮和页面组件（页面骨架、页头、面板、卡片、标签、分段按钮、空状态、开关）。
+   页面自己的样式表只写布局。 */
 
 @font-face {
     font-family: 'Fusion Pixel';
@@ -193,4 +194,117 @@ p { line-height: 1.6; }
     height: 28px;
     padding: 0 10px;
     font-size: 14px;
+}
+
+/* 页面骨架：内容最宽 1280px。嵌在其他页面框架里的页面用同一个容器，左右和上边对齐。 */
+.page {
+    width: 100%;
+    min-width: 0;
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 26px 24px 36px;
+}
+
+/* 页头：左边是眉题、标题、一句说明和标签，右边放操作。 */
+.page-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 12px 20px;
+    align-items: center;
+    margin-bottom: 18px;
+    padding: 4px 0 16px;
+    border-bottom: 1px solid var(--line);
+}
+
+.page-header h2 { margin-top: 6px; font-size: 34px; line-height: 1.2; }
+.page-header p { margin-top: 6px; font-size: 14px; color: var(--muted); }
+.page-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.page-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
+
+/* 窗口面板承载一组内容；面板里的小卡片、读数卡和大号数字。 */
+.panel {
+    background: var(--panel);
+    border: 2px solid var(--line);
+    box-shadow: var(--shadow-hard);
+}
+
+.panel > p { margin-top: 6px; font-size: 13px; line-height: 1.7; color: var(--muted); }
+
+.card {
+    background: var(--raise);
+    border: 1px solid var(--line);
+}
+
+.tile {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-top: 3px solid var(--module, var(--gold));
+}
+
+.readout {
+    font-family: var(--pixel);
+    font-weight: 400;
+    color: var(--cream);
+}
+
+/* 标签：只读的小块说明文字。 */
+.tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 8px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--muted);
+    background: var(--sunken);
+    border: 1px solid var(--line);
+}
+
+/* 分段切换与筛选按钮：金色表示当前选择。 */
+.seg {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 4px 12px;
+    font: 16px/1.3 var(--pixel);
+    color: var(--muted);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    white-space: nowrap;
+}
+
+.seg:hover { background: var(--hover); color: var(--cream); }
+
+.seg:is(.active, .is-active, [aria-pressed='true'], [aria-selected='true']) {
+    background: var(--gold);
+    color: var(--ink);
+    border-color: #141522;
+    box-shadow: inset 0 -3px var(--gold-deep);
+}
+
+/* 空状态。 */
+.empty {
+    padding: 24px 16px;
+    text-align: center;
+    color: var(--muted);
+    background: var(--sunken);
+    border: 1px dashed var(--field-edge);
+}
+
+/* 开关：label.switch 包住隐藏的复选框和滑块。 */
+.switch { position: relative; flex: none; width: 46px; height: 28px; cursor: pointer; }
+.switch input { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.switch-slider { position: absolute; inset: 0; background: var(--line); transition: background-color var(--transition); }
+.switch-slider::before { content: ''; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; background: var(--raise); transition: transform var(--transition); }
+.switch input:focus-visible + .switch-slider { outline: 3px solid var(--mint-line); outline-offset: 3px; }
+.switch input:checked + .switch-slider { background: var(--mint); }
+.switch input:checked + .switch-slider::before { transform: translateX(18px); }
+
+@media (max-width: 720px) {
+    .page { padding: 20px 16px 30px; }
+    .page-header { grid-template-columns: 1fr; }
+    .page-header h2 { font-size: 28px; }
+    .page-actions { justify-content: flex-start; }
 }

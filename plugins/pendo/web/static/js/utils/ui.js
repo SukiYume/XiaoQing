@@ -66,3 +66,17 @@ export function bindEnterAction(element, action) {
         }
     };
 }
+
+/** 页头：眉题、标题和一句说明，标签排在说明下面，右边放操作。各段内容由调用方转义。 */
+export function pageHeader({ eyebrow, title, subtitle = '', tags = '', actions = '' }) {
+    return `
+        <header class="page-header">
+            <div>
+                <span class="eyebrow"><i></i>${eyebrow}</span>
+                <h2>${title}</h2>
+                ${subtitle ? `<p>${subtitle}</p>` : ''}
+                ${tags ? `<div class="page-tags">${tags}</div>` : ''}
+            </div>
+            ${actions ? `<div class="page-actions">${actions}</div>` : ''}
+        </header>`;
+}

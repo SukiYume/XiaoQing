@@ -104,7 +104,7 @@ function panel(title, description, body) {
 
 function card(title, detail, actions = '') {
     return `
-        <div class="card">
+        <div class="card item">
             <div>
                 <strong class="multiline">${escapeHtml(title)}</strong>
                 ${detail ? `<small class="multiline">${escapeHtml(detail)}</small>` : ''}
@@ -118,7 +118,7 @@ function button(action, id, label, tone) {
 }
 
 function listOf(cards, emptyText) {
-    return cards.join('') || `<p>${emptyText}</p>`;
+    return cards.join('') || `<p class="empty">${emptyText}</p>`;
 }
 
 function agentPanels(agent) {
@@ -164,14 +164,17 @@ function ledgerPanel(ledger) {
     ));
     const state = `${ledger.enabled ? '已开启' : '已关闭'}${ledger.default ? ' · 跟随默认设置' : ''}`;
     return panel('主动素材账本', '小青会从收集的素材里挑选合适的话题，主动和你聊。', `
-        <label class="card switch">
-            <span><strong>收集主动素材</strong><small>${state}</small></span>
-            <input type="checkbox" role="switch" ${ledger.enabled ? 'checked' : ''} ${busy ? 'disabled' : ''}>
-        </label>
+        <div class="card item">
+            <div><strong>收集主动素材</strong><small>${state}</small></div>
+            <label class="switch">
+                <input type="checkbox" role="switch" aria-label="收集主动素材" ${ledger.enabled ? 'checked' : ''} ${busy ? 'disabled' : ''}>
+                <span class="switch-slider" aria-hidden="true"></span>
+            </label>
+        </div>
         <h4>还没说的（${offers.length} 条）</h4>
         ${listOf(offers, '现在没有。')}
         <h4>说过的各类素材</h4>
-        ${outcomes.length ? `<ul>${outcomes.join('')}</ul>` : '<p>还没有。</p>'}`);
+        ${outcomes.length ? `<ul class="facts">${outcomes.join('')}</ul>` : '<p class="empty">还没有。</p>'}`);
 }
 
 function memoryPanel(memory) {
@@ -179,25 +182,27 @@ function memoryPanel(memory) {
     const { brief, sections = [], updated_at: updatedAt } = memory.page || {};
     const parts = sections.map((section) => `
         <h4>${escapeHtml(section.title)}</h4>
-        <ul>${section.items.map((item) => `
+        <ul class="facts">${section.items.map((item) => `
             <li>${escapeHtml(item.text)}<small>${escapeHtml(item.source)}${item.confirmed_at ? ` · 最近印证 ${when(item.confirmed_at)}` : ''}</small></li>`).join('')}
         </ul>`);
     return panel(
         '她眼里的你',
         '画像随记忆整理更新。每条标出来源与最近印证时间，近期安排读取你当前的 Pendo 记录。',
-        (updatedAt ? `<p>画像更新于 ${when(updatedAt)}</p>` : '')
-            + (brief ? `<p class="multiline">${escapeHtml(brief)}</p>` : '')
+        (updatedAt ? `<p class="note">画像更新于 ${when(updatedAt)}</p>` : '')
+            + (brief ? `<p class="note multiline">${escapeHtml(brief)}</p>` : '')
             + listOf(parts, '还没有。'),
     );
 }
 
 function render() {
     page.innerHTML = `
-        <div class="page-head">
-            <span class="eyebrow"><i></i>XIAOQING</span>
-            <h2>小青</h2>
-            <p>她替你办的事、等你点头的事、你的主动素材账本和她记着的关于你的事。</p>
-        </div>
+        <header class="page-header">
+            <div>
+                <span class="eyebrow"><i></i>XIAOQING</span>
+                <h2>小青</h2>
+                <p>她替你办的事、等你点头的事、你的主动素材账本和她记着的关于你的事。</p>
+            </div>
+        </header>
         <div class="columns">
             <div>${agentPanels(overview.agent)}</div>
             <div>${ledgerPanel(overview.ledger)}${memoryPanel(overview.memory)}</div>
@@ -209,7 +214,7 @@ function render() {
 }
 
 async function load() {
-    if (!overview) page.innerHTML = '<p>正在加载…</p>';
+    if (!overview) page.innerHTML = '<p class="empty">正在加载…</p>';
     try {
         overview = await request('api/overview');
         render();

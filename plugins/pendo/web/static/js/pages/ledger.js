@@ -20,14 +20,7 @@ import {
 } from '../utils/format.js';
 import { derivePresetRange, fetchItemRangeBounds } from '../utils/date_ranges.js';
 import { todayInUserTimeZone } from '../utils/timezone.js';
-import {
-    bindEnterAction,
-    bindFormSubmit,
-    createLatestGate,
-    emitDataChanged,
-    escapeHtml,
-    subscribeDataChanges,
-} from '../utils/ui.js';
+import { bindEnterAction, bindFormSubmit, createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
 // ── 常量与字段配置 ───────────────────────────────────────────────────────────
 
@@ -229,10 +222,10 @@ function renderSummaryCards() {
             ${cards
                 .map(
                     ([kind, label, amount, amountClass]) => `
-            <div class="ledger-summary-card ${kind}">
+            <div class="tile ledger-summary-card ${kind}">
                 <span class="ledger-summary-icon" aria-hidden="true"><span class="pixel-icon" data-icon="${kind}"></span></span>
                 <div class="ledger-summary-label">${label}</div>
-                <div class="ledger-summary-value ${amountClass}">${formatAmount(amount)}</div>
+                <div class="readout ledger-summary-value ${amountClass}">${formatAmount(amount)}</div>
             </div>`,
                 )
                 .join('')}
@@ -408,14 +401,14 @@ function renderListToolbar() {
                 <span>${sortHint}</span>
             </div>
             <div class="ledger-sort-toggle" role="group" aria-label="记账排序">
-                <button class="ledger-sort-btn${_sortMode === 'date' ? ' is-active' : ''}" id="ledger-sort-date" type="button" aria-pressed="${_sortMode === 'date'}">按时间</button>
-                <button class="ledger-sort-btn${_sortMode === 'amount' ? ' is-active' : ''}" id="ledger-sort-amount" type="button" aria-pressed="${_sortMode === 'amount'}">按金额</button>
+                <button class="seg ledger-sort-btn${_sortMode === 'date' ? ' is-active' : ''}" id="ledger-sort-date" type="button" aria-pressed="${_sortMode === 'date'}">按时间</button>
+                <button class="seg ledger-sort-btn${_sortMode === 'amount' ? ' is-active' : ''}" id="ledger-sort-amount" type="button" aria-pressed="${_sortMode === 'amount'}">按金额</button>
             </div>
         </div>`;
 }
 
 function renderList(items) {
-    if (items.length === 0) return '<div class="ledger-empty">暂无记录</div>';
+    if (items.length === 0) return '<div class="empty ledger-empty">暂无记录</div>';
     if (_sortMode === 'amount') {
         return items.map(renderItemRow).join('');
     }
@@ -436,33 +429,29 @@ function renderPage() {
     captureQuickAddDraft();
 
     _container.innerHTML = `
-        <div class="ledger-page">
-            <section class="ledger-hero pendo-page-header">
-                <div>
-                    <span class="eyebrow"><i></i>LEDGER</span>
-                    <h2>账本</h2>
-                    <p>${DATE_FILTER_LABELS[_dateFilter]} · ${_total} 条账目 · ${escapeHtml(_currency)}</p>
-                </div>
-                <div class="ledger-page-header">
-                    <button type="button" class="btn btn-primary" id="ledger-add-top">＋ 记一笔</button>
-                </div>
-            </section>
+        <div class="page ledger-page">
+            ${pageHeader({
+                eyebrow: 'LEDGER',
+                title: '记账',
+                subtitle: `${DATE_FILTER_LABELS[_dateFilter]} · ${_total} 条账目 · ${escapeHtml(_currency)}`,
+                actions: '<button type="button" class="btn btn-primary" id="ledger-add-top">＋ 记一笔</button>',
+            })}
             <div class="ledger-section-stack">
-                <details class="pendo-analysis" id="ledger-analysis" open>
+                <details class="panel pendo-analysis" id="ledger-analysis" open>
                     <summary>收支分析</summary>
                     <div class="ledger-analysis-body">${renderSummaryCards()}${renderLedgerInsightsPanel(_insightsData)}</div>
                 </details>
                 <section class="ledger-controls-grid">
-                    <section class="ledger-panel ledger-filter-panel">
+                    <section class="panel ledger-panel ledger-filter-panel">
                         <div class="ledger-panel-head"><h3>查询</h3></div>
                         <div class="ledger-panel-body">${renderFilterBar()}</div>
                     </section>
-                    <details class="ledger-panel" id="ledger-compose" open>
+                    <details class="panel ledger-panel" id="ledger-compose" open>
                         <summary class="ledger-compose-toggle">记一笔</summary>
                         <div class="ledger-panel-body">${renderQuickAdd()}</div>
                     </details>
                 </section>
-                <div class="ledger-records-card">
+                <div class="panel ledger-records-card">
                     ${renderListToolbar()}
                     <div id="ledger-list">${renderList(_items)}</div>
                     <div id="ledger-pagination" class="ledger-pagination"></div>

@@ -1,8 +1,6 @@
 /* 待办页的布局与专属组件。 */
 
 /* 页面头部与视图切换。 */
-.tasks-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: center; margin-bottom: 18px; }
-.tasks-hero-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
 .tasks-view-toggle { display: inline-flex; gap: 4px; padding: 4px; background: var(--raise); border: 1px solid var(--line); }
 .tasks-toggle-btn { cursor: pointer; transition: all 0.16s ease; }
 /* 概览指标与计划分布。 */
@@ -113,8 +111,6 @@
 }
 
 @media (max-width: 720px) {
-    .tasks-hero { grid-template-columns: 1fr; }
-    .tasks-hero-actions { justify-content: flex-start; }
     .tasks-layout { gap: 14px; }
     .tasks-stat-grid { grid-template-columns: 1fr; }
     .tasks-filter-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }

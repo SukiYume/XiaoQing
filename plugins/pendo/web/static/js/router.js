@@ -42,7 +42,7 @@ function destroyLifecycle(lifecycle) {
 async function loadRoute({ path, params }, navigationId) {
     const loader = routes.get(path);
     if (!loader) {
-        contentEl.innerHTML = '<div class="empty-state"><p>页面不存在</p></div>';
+        contentEl.innerHTML = '<div class="empty empty-state"><p>页面不存在</p></div>';
         return;
     }
 
@@ -76,7 +76,7 @@ async function loadRoute({ path, params }, navigationId) {
         console.error('Pendo Web 页面加载失败:', cause);
         if (currentLifecycle === lifecycle) currentLifecycle = null;
         destroyLifecycle(lifecycle);
-        contentEl.innerHTML = `<div class="error-state"><p>加载失败：${escapeHtml(errorMessage(cause))}</p><button type="button" class="btn btn-primary" id="route-retry">重新加载</button></div>`;
+        contentEl.innerHTML = `<div class="empty error-state"><p>加载失败：${escapeHtml(errorMessage(cause))}</p><button type="button" class="btn btn-primary" id="route-retry">重新加载</button></div>`;
         const retry = contentEl.querySelector?.('#route-retry');
         if (retry) retry.onclick = queueCurrentRoute;
     }
@@ -90,7 +90,7 @@ function queueCurrentRoute() {
     const previous   = currentLifecycle;
     currentLifecycle = null;
     destroyLifecycle(previous);
-    contentEl.innerHTML = '<div class="empty-state"><p>加载中…</p></div>';
+    contentEl.innerHTML = '<div class="empty empty-state"><p>加载中…</p></div>';
 
     return loadRoute(route, navigationId);
 }

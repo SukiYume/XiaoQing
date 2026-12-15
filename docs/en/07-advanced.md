@@ -183,7 +183,7 @@ Declare the pages in `plugin.json`. See [web fields](03-plugin-development.md#we
 {"web": {"app": "create_web", "path": "/notes", "title": "便签"}}
 ```
 
-Pages with a `path` and `title` live in the login site. A page with a `port` is public: it listens on its own port and needs no login. Pendo lists the other login pages at the end of its sidebar's workspace group and opens them in a frame inside its content area. Login pages can be framed only by pages from the same origin. A page that finds itself in a frame (`window.self !== window.top`) can hide its own navigation. Public pages have their own port, so they can be deployed on a different domain from the login pages. See [Web service](06-configuration.md#web-service) for the reason.
+Pages with a `path` and `title` live in the login site. A page with a `port` is public: it listens on its own port and needs no login. Pendo lists the other login pages at the end of its sidebar's workspace group and opens them in a frame inside its content area. Login pages can be framed only by pages from the same origin. The frame fills Pendo's content area. A page that finds itself in a frame (`window.self !== window.top`) hides its own navigation and adds the padding of Pendo's content area (24px, 16px on narrow screens), so it lines up with Pendo's pages. Public pages have their own port, so they can be deployed on a different domain from the login pages. See [Web service](06-configuration.md#web-service) for the reason.
 
 Core calls the function named by `app` (`create_web(context)` here) once, after all plugins have loaded. It returns an ASGI app, such as Starlette or FastAPI. When XiaoQing stops, the pages stop before the plugins. If the function raises an exception, Core logs it and only this page is unavailable. Pages run on the bot's event loop. Write slow synchronous work as a plain function endpoint, which the framework runs in a thread, or use `run_sync`.
 
@@ -223,7 +223,7 @@ Two points matter for page code: `account` is the account used to log in, so sto
 
 Write requests from a logged-in browser must send `csrf_token` in the `X-CSRF-Token` header. Core checks it before the request reaches the plugin and returns 403 if it is wrong. A plugin command sends the login code privately. See [`capabilities.web`](05-api-reference.md#web).
 
-Use relative addresses in pages, such as `api/notes` and `../session`, so they also work under a reverse proxy's subpath. Every site has a shared pixel font and `theme.css` under `shared/`, with colors, base elements, and buttons. See the [API reference](05-api-reference.md#web-interface-coresdkweb) for everything in `core.sdk.web`.
+Use relative addresses in pages, such as `api/notes` and `../session`, so they also work under a reverse proxy's subpath. Every site has a shared pixel font and `theme.css` under `shared/`: colors, base elements and buttons, plus the page container `.page`, page header `.page-header`, panel `.panel`, card `.card`, readout tile `.tile`, tag `.tag`, segmented button `.seg`, empty state `.empty` and switch `.switch`. All login pages use this set so they look the same. See the [API reference](05-api-reference.md#web-interface-coresdkweb) for everything in `core.sdk.web`.
 
 For complete examples, see `plugins/xiaoqing_companion/website.py` and the [Pendo architecture (Chinese)](../../plugins/pendo/ARCHITECTURE.md).
 

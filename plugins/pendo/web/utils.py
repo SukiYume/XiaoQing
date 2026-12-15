@@ -11,7 +11,7 @@ from fastapi import HTTPException
 
 from ..models.item import Item, ItemType
 from ..utils.identifiers import public_id
-from ..utils.time_utils import now_in_timezone, parse_strict_day
+from ..utils.time_utils import months_in_range, now_in_timezone, parse_strict_day
 from ..utils.validators import LEDGER_TRANSACTION_TYPES, ledger_amount_filter_to_cents
 
 if TYPE_CHECKING:
@@ -218,6 +218,37 @@ def bucket_granularity(start: date, end: date) -> BucketGranularity:
     if days > 62:
         return "month"
     return "week" if days > 7 else "day"
+
+
+def bucket_key(day: date, granularity: BucketGranularity) -> str:
+    """日期所在的桶键：日期本身、所在周的周一、年月或年份。"""
+
+    if granularity == "year":
+        return str(day.year)
+    if granularity == "month":
+        return day.strftime("%Y-%m")
+    if granularity == "week":
+        return (day - timedelta(days=day.weekday())).isoformat()
+    return day.isoformat()
+
+
+def bucket_slots(
+    start_day: date, end_day: date, granularity: BucketGranularity
+) -> list[tuple[str, str]]:
+    """闭区间内的全部桶（桶键，标签）；没有数据的桶也在，图表的时间轴连续。"""
+
+    if granularity == "year":
+        return [(str(year), str(year)) for year in range(start_day.year, end_day.year + 1)]
+    if granularity == "month":
+        return [(cursor.strftime("%Y-%m"),) * 2 for cursor in months_in_range(start_day, end_day)]
+
+    first = start_day - timedelta(days=start_day.weekday()) if granularity == "week" else start_day
+    step  = 7 if granularity == "week" else 1
+    slots = []
+    for offset in range(0, (end_day - first).days + 1, step):
+        cursor = first + timedelta(days=offset)
+        slots.append((cursor.isoformat(), f"{cursor.month}/{cursor.day}"))
+    return slots
 
 
 def resolve_today(db: Database, owner_id: str, today: str | None = None) -> date:

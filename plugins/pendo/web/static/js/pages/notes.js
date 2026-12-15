@@ -20,7 +20,7 @@ import {
 } from '../utils/format.js';
 import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
 import { formatZonedDateTime, formatZonedMonthDay, todayInUserTimeZone } from '../utils/timezone.js';
-import { bindEnterAction, createLatestGate, emitDataChanged, escapeHtml, subscribeDataChanges } from '../utils/ui.js';
+import { bindEnterAction, createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
 const PAGE_SIZE       = 18;
 const RANGE_LABELS    = new Map(RANGE_PRESET_OPTIONS.map(({ key, label }) => [key, label]));
@@ -292,16 +292,12 @@ async function fetchNotes(page, range) {
 function renderHero() {
     const summary = _overview?.summary || {};
     return `
-        <section class="notes-hero pendo-page-header">
-            <div>
-                <span class="eyebrow"><i></i>NOTEBOOK</span>
-                <h2>笔记</h2>
-                <p>${escapeHtml(rangeLabel())} ${summary.total_count || 0} 条笔记，集中整理灵感、摘录和草稿。</p>
-            </div>
-            <div class="notes-hero-actions">
-                <button class="btn btn-primary" id="notes-add-top" type="button">＋ 新建笔记</button>
-            </div>
-        </section>
+        ${pageHeader({
+            eyebrow: 'NOTEBOOK',
+            title: '笔记',
+            subtitle: `${escapeHtml(rangeLabel())} ${summary.total_count || 0} 条笔记，集中整理灵感、摘录和草稿。`,
+            actions: '<button class="btn btn-primary" id="notes-add-top" type="button">＋ 新建笔记</button>',
+        })}
     `;
 }
 
@@ -310,24 +306,24 @@ function renderSummary() {
     const taggedRate = Math.round((summary.tagged_rate || 0) * 100);
     return `
         <section class="notes-summary-grid">
-            <div class="notes-summary-card">
+            <div class="tile notes-summary-card">
                 <div class="notes-summary-label">${escapeHtml(rangeLabel())}笔记数</div>
-                <div class="notes-summary-value">${summary.total_count || 0}</div>
+                <div class="readout notes-summary-value">${summary.total_count || 0}</div>
                 <div class="notes-summary-meta">当前时间范围内的累计条目</div>
             </div>
-            <div class="notes-summary-card">
+            <div class="tile notes-summary-card">
                 <div class="notes-summary-label">近 7 天新增</div>
-                <div class="notes-summary-value">${summary.week_new_count || 0}</div>
+                <div class="readout notes-summary-value">${summary.week_new_count || 0}</div>
                 <div class="notes-summary-meta">以当前范围结束日为参照计算</div>
             </div>
-            <div class="notes-summary-card">
+            <div class="tile notes-summary-card">
                 <div class="notes-summary-label">平均字数</div>
-                <div class="notes-summary-value">${Math.round(summary.average_length || 0)}</div>
+                <div class="readout notes-summary-value">${Math.round(summary.average_length || 0)}</div>
                 <div class="notes-summary-meta">${escapeHtml(rangeLabel())}内笔记概况</div>
             </div>
-            <div class="notes-summary-card">
+            <div class="tile notes-summary-card">
                 <div class="notes-summary-label">已打标签</div>
-                <div class="notes-summary-value">${taggedRate}%</div>
+                <div class="readout notes-summary-value">${taggedRate}%</div>
                 <div class="notes-summary-meta">${escapeHtml(rangeLabel())}内便于后续回看与筛选</div>
             </div>
         </section>
@@ -338,11 +334,11 @@ function renderRangeControls() {
     const showCustom = _filters.range === 'custom';
     const rangeText  = `${_activeRange.start} → ${_activeRange.end}`;
     return `
-        <section class="notes-range-panel">
+        <section class="panel notes-range-panel">
             <div class="notes-range-row">
                 ${RANGE_PRESET_OPTIONS.map(
                     (item) => `
-                    <button class="notes-range-btn ${_filters.range === item.key ? 'active' : ''}" type="button"
+                    <button class="seg notes-range-btn ${_filters.range === item.key ? 'active' : ''}" type="button"
                             data-range="${escapeHtml(item.key)}" aria-pressed="${_filters.range === item.key}">
                         ${escapeHtml(item.label)}
                     </button>
@@ -371,7 +367,7 @@ function renderCadencePanel() {
     const maxCount    = Math.max(1, ...cadence.map((item) => item.count || 0));
     const granularity = _overview?.cadence_granularity || 'day';
     return `
-        <section class="notes-panel notes-cadence-panel">
+        <section class="panel notes-panel notes-cadence-panel">
             <div class="notes-panel-head">
                 <div>
                     <h3>书写节奏</h3>
@@ -404,19 +400,19 @@ function renderCategoryPanel() {
     const categories = _overview?.categories || [];
     if (!categories.length) {
         return `
-            <section class="notes-panel">
+            <section class="panel notes-panel">
                 <div class="notes-panel-head">
                     <div>
                         <h3>分类分布</h3>
                         <p>写下笔记后，这里会显示分类分布。</p>
                     </div>
                 </div>
-                <div class="notes-panel-body"><div class="notes-empty">当前没有笔记分类数据。</div></div>
+                <div class="notes-panel-body"><div class="empty notes-empty">当前没有笔记分类数据。</div></div>
             </section>
         `;
     }
     return `
-        <section class="notes-panel">
+        <section class="panel notes-panel">
             <div class="notes-panel-head">
                 <div>
                     <h3>分类分布</h3>
@@ -440,7 +436,7 @@ function renderCategoryPanel() {
                                          role="img" aria-label="${escapeHtml(`${item.category}：${percent}%`)}"></div>
                                 </div>
                             </div>
-                            <div class="note-tag">${percent}%</div>
+                            <div class="tag note-tag">${percent}%</div>
                         </div>`;
                         })
                         .join('')}
@@ -454,19 +450,19 @@ function renderTagPanel() {
     const tags = _overview?.hot_tags || [];
     if (!tags.length) {
         return `
-            <section class="notes-panel">
+            <section class="panel notes-panel">
                 <div class="notes-panel-head">
                     <div>
                         <h3>热门标签</h3>
                         <p>添加标签后，这里会显示常用主题。</p>
                     </div>
                 </div>
-                <div class="notes-panel-body"><div class="notes-empty">当前还没有标签数据。</div></div>
+                <div class="notes-panel-body"><div class="empty notes-empty">当前还没有标签数据。</div></div>
             </section>
         `;
     }
     return `
-        <section class="notes-panel">
+        <section class="panel notes-panel">
             <div class="notes-panel-head">
                 <div>
                     <h3>热门标签</h3>
@@ -478,7 +474,7 @@ function renderTagPanel() {
                     ${tags
                         .map(
                             (item) => `
-                        <button class="notes-tag-chip" data-tag="${escapeHtml(item.tag)}" type="button">
+                        <button class="tag notes-tag-chip" data-tag="${escapeHtml(item.tag)}" type="button">
                             <span>#${escapeHtml(item.tag)}</span>
                             <span>${item.count}</span>
                         </button>`,
@@ -492,7 +488,7 @@ function renderTagPanel() {
 
 function renderFilters() {
     return `
-        <section class="notes-filter-bar">
+        <section class="panel notes-filter-bar">
             <div class="notes-filter-field">
                 <label for="notes-filter-keyword">关键词</label>
                 <input id="notes-filter-keyword" type="search" placeholder="搜索标题、正文、分类或标签" value="${escapeHtml(_filters.keyword)}">
@@ -510,10 +506,10 @@ function renderFilters() {
 }
 
 function renderNoteTags(tags, limit) {
-    if (!tags.length) return '<span class="note-tag note-tag-muted">未打标签</span>';
+    if (!tags.length) return '<span class="tag note-tag note-tag-muted">未打标签</span>';
     return tags
         .slice(0, limit)
-        .map((tag) => `<span class="note-tag">#${escapeHtml(tag)}</span>`)
+        .map((tag) => `<span class="tag note-tag">#${escapeHtml(tag)}</span>`)
         .join('');
 }
 
@@ -535,13 +531,13 @@ function renderSpotlight(note) {
                 <span class="notes-spotlight-tags">${renderNoteTags(tags, 5)}</span>
             </span>
             <span class="notes-spotlight-side">
-                <span class="notes-spotlight-stat">
+                <span class="card notes-spotlight-stat">
                     <span class="notes-spotlight-stat-label">更新日期</span>
-                    <span class="notes-spotlight-stat-value">${escapeHtml(formatZonedMonthDay(note.updated_at || note.created_at))}</span>
+                    <span class="readout notes-spotlight-stat-value">${escapeHtml(formatZonedMonthDay(note.updated_at || note.created_at))}</span>
                 </span>
-                <span class="notes-spotlight-stat">
+                <span class="card notes-spotlight-stat">
                     <span class="notes-spotlight-stat-label">内容长度</span>
-                    <span class="notes-spotlight-stat-value">${noteWordCount(note)} 字</span>
+                    <span class="readout notes-spotlight-stat-value">${noteWordCount(note)} 字</span>
                 </span>
             </span>
         </button>
@@ -585,7 +581,7 @@ function renderNoteRow(note, index) {
 
 function renderWorkspaceCollection() {
     if (!_items.length) {
-        return `<div class="notes-empty writing-empty">
+        return `<div class="empty notes-empty writing-empty">
             <img src="assets/note-library.webp" width="448" height="252" loading="lazy" alt="" />
             <div class="writing-prompt"><strong>小青的摘录夹</strong><p>${_filters.keyword || _filters.tag || _filters.category
                 ? '当前筛选下有 0 条笔记。可以重置筛选，看看其他笔记。'
@@ -599,13 +595,13 @@ function renderWorkspaceCollection() {
             ${
                 rest.length
                     ? `
-                <div class="notes-list-shell">
+                <div class="card notes-list-shell">
                     <div class="notes-list-head">
                         <div>
                             <h4 class="notes-list-title">继续浏览</h4>
                             <p class="notes-list-subtitle">按更新时间查看其余笔记。</p>
                         </div>
-                        <div class="note-tag">${rest.length} 条</div>
+                        <div class="tag note-tag">${rest.length} 条</div>
                     </div>
                     <div class="notes-list">${rest.map((note, index) => renderNoteRow(note, index + (_page - 1) * PAGE_SIZE + 1)).join('')}</div>
                 </div>`
@@ -618,13 +614,13 @@ function renderWorkspaceCollection() {
 function renderWorkspace() {
     const subtitle = _page === 1 ? '先看最新更新，再快速扫读其余笔记。' : '当前页继续按更新时间浏览笔记。';
     return `
-        <section class="notes-workspace">
+        <section class="panel notes-workspace">
             <div class="notes-workspace-head">
                 <div>
                     <h3 class="notes-workspace-title">最近笔记</h3>
                     <p class="notes-workspace-subtitle">${subtitle}</p>
                 </div>
-                <div class="note-tag">${_total} 条匹配</div>
+                <div class="tag note-tag">${_total} 条匹配</div>
             </div>
             <div class="notes-workspace-body">
                 ${renderWorkspaceCollection()}
@@ -639,21 +635,21 @@ function renderPage() {
 
     if (_loading && !_overview) {
         _container.innerHTML = `
-            <div class="notes-shell" aria-busy="true">
-                <div class="notes-empty" role="status">正在加载笔记空间...</div>
+            <div class="page notes-shell" aria-busy="true">
+                <div class="empty notes-empty" role="status">正在加载笔记空间...</div>
             </div>
         `;
         return;
     }
 
     _container.innerHTML = `
-        <div class="notes-shell">
+        <div class="page notes-shell">
             ${renderHero()}
             <div class="notes-stack">
                 ${renderRangeControls()}
                 ${renderFilters()}
                 ${renderWorkspace()}
-                <details class="pendo-analysis"><summary>查看笔记分析</summary>
+                <details class="panel pendo-analysis"><summary>查看笔记分析</summary>
                 ${renderSummary()}
                 <section class="notes-layout">
                     <div class="notes-layout-main">
@@ -752,7 +748,7 @@ export function openNoteViewModal(note) {
     const bodyHTML = `
         <div class="note-view-meta">
             <span class="note-card-category">${escapeHtml(note.category || '未分类')}</span>
-            ${tags.map((tag) => `<span class="note-tag">#${escapeHtml(tag)}</span>`).join('')}
+            ${tags.map((tag) => `<span class="tag note-tag">#${escapeHtml(tag)}</span>`).join('')}
             <span class="note-view-secondary">更新于 ${escapeHtml(formatZonedDateTime(note.updated_at || note.created_at))}</span>
         </div>
         <div class="note-view-content">${renderMarkdown(note.content)}</div>

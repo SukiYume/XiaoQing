@@ -183,7 +183,7 @@ CHIME 和地震快讯各自创建 `Fanout(filename, commit)`，每个实例拥�
 {"web": {"app": "create_web", "path": "/notes", "title": "便签"}}
 ```
 
-写 `path` 和 `title` 的页面挂在登录站点里，写 `port` 的公开页面单独监听一个端口，不用登录。Pendo 把其他登录页面排在侧栏工作区的末尾，放进自己内容区的框架里打开。登录页面只允许同一来源的页面这样嵌入，页面发现自己在框架里（`window.self !== window.top`）时，可以藏起自己的导航。公开页面使用自己的端口，部署时可以和登录页面放在不同的域名下，原因见[网页服务](06-configuration.md#网页服务)。
+写 `path` 和 `title` 的页面挂在登录站点里，写 `port` 的公开页面单独监听一个端口，不用登录。Pendo 把其他登录页面排在侧栏工作区的末尾，放进自己内容区的框架里打开。登录页面只允许同一来源的页面这样嵌入，框架铺满 Pendo 的内容区，页面发现自己在框架里（`window.self !== window.top`）时，藏起自己的导航，并留出 Pendo 内容区的边距（24px，窄屏 16px），和 Pendo 的页面对齐。公开页面使用自己的端口，部署时可以和登录页面放在不同的域名下，原因见[网页服务](06-configuration.md#网页服务)。
 
 `app` 指向的函数（这里是 `create_web(context)`）在所有插件加载完以后调用一次，返回 Starlette、FastAPI 等 ASGI 应用。关闭小青时网页先停、插件后停。它抛出异常时记录日志，只有这个页面打不开。页面和机器人在同一个事件循环里运行，耗时的同步工作写成普通函数的接口（框架会放进线程），或者用 `run_sync`。
 
@@ -223,7 +223,7 @@ async def my_notes(request):
 
 登录的人发来的写请求要在 `X-CSRF-Token` 头里带上 `csrf_token`，Core 在请求到达插件之前检查，不对就返回 403。登录码由插件的命令私聊发给用户，见 [`capabilities.web`](05-api-reference.md#web)。
 
-页面地址都写成相对地址，例如 `api/notes`、`../session`，放在反向代理的子路径下也能用。每个站点的 `shared/` 下有共用的像素字体和 `theme.css`（颜色、基础元素和按钮）。`core.sdk.web` 的完整接口见 [API 参考](05-api-reference.md#网页接口coresdkweb)。
+页面地址都写成相对地址，例如 `api/notes`、`../session`，放在反向代理的子路径下也能用。每个站点的 `shared/` 下有共用的像素字体和 `theme.css`：颜色、基础元素、按钮，以及页面骨架 `.page`、页头 `.page-header`、面板 `.panel`、卡片 `.card`、读数卡 `.tile`、标签 `.tag`、分段按钮 `.seg`、空状态 `.empty` 和开关 `.switch`。登录页面都用这一套，样子才一致。`core.sdk.web` 的完整接口见 [API 参考](05-api-reference.md#网页接口coresdkweb)。
 
 完整例子见 `plugins/xiaoqing_companion/website.py` 和 [Pendo 架构说明](../plugins/pendo/ARCHITECTURE.md)。
 

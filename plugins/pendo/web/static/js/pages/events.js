@@ -13,7 +13,7 @@ import {
     todayInUserTimeZone,
     zonedInstantEpoch,
 } from '../utils/timezone.js';
-import { bindEnterAction, bindFormSubmit, createLatestGate, emitDataChanged, escapeHtml, subscribeDataChanges } from '../utils/ui.js';
+import { bindEnterAction, bindFormSubmit, createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
 const WEEKDAYS = Object.freeze(['周一', '周二', '周三', '周四', '周五', '周六', '周日']);
 
@@ -186,21 +186,18 @@ function renderHero() {
     const summary = _state.overview?.summary || {};
     const range   = currentRange();
     return `
-        <section class="events-hero pendo-page-header">
-            <div>
-                <span class="eyebrow"><i></i>SCHEDULE</span>
-                <h2>日程</h2>
-                <p>${_state.viewMode === 'calendar' ? `查看 ${range.start} 到 ${range.end} 的月度安排。` : '按时间顺序浏览当前范围内的日程。'}</p>
-            </div>
-            <div class="events-hero-actions">
+        ${pageHeader({
+            eyebrow: 'SCHEDULE',
+            title: '日程',
+            subtitle: _state.viewMode === 'calendar' ? `查看 ${range.start} 到 ${range.end} 的月度安排。` : '按时间顺序浏览当前范围内的日程。',
+            actions: `
                 <div class="events-view-toggle" role="group" aria-label="日程视图">
-                    <button type="button" class="events-toggle-btn ${_state.viewMode === 'calendar' ? 'active' : ''}" data-view-mode="calendar" aria-pressed="${_state.viewMode === 'calendar'}">月历</button>
-                    <button type="button" class="events-toggle-btn ${_state.viewMode === 'timeline' ? 'active' : ''}" data-view-mode="timeline" aria-pressed="${_state.viewMode === 'timeline'}">时间线</button>
+                    <button type="button" class="seg events-toggle-btn ${_state.viewMode === 'calendar' ? 'active' : ''}" data-view-mode="calendar" aria-pressed="${_state.viewMode === 'calendar'}">月历</button>
+                    <button type="button" class="seg events-toggle-btn ${_state.viewMode === 'timeline' ? 'active' : ''}" data-view-mode="timeline" aria-pressed="${_state.viewMode === 'timeline'}">时间线</button>
                 </div>
-                ${summary.event_count ? `<span class="events-summary-chip">${summary.event_count} 条日程</span>` : ''}
-                <button type="button" class="btn btn-primary" id="events-add-top">＋ 新建日程</button>
-            </div>
-        </section>`;
+                ${summary.event_count ? `<span class="tag">${summary.event_count} 条日程</span>` : ''}
+                <button type="button" class="btn btn-primary" id="events-add-top">＋ 新建日程</button>`,
+        })}`;
 }
 
 function renderFilters() {
@@ -224,7 +221,7 @@ function renderFilters() {
         { value: 'none', label: '无提醒' },
     ];
     return `
-        <section class="events-filters">
+        <section class="panel events-filters">
             <div class="events-filter-field">
                 <label for="events-filter-keyword">搜索</label>
                 <input id="events-filter-keyword" type="search" placeholder="标题、地点、备注、节点名称" value="${escapeHtml(filters.keyword)}" aria-label="搜索日程">
@@ -279,7 +276,7 @@ function renderCalendarPanel() {
     }
 
     return `
-        <section class="events-panel">
+        <section class="panel events-panel">
             <div class="events-panel-header">
                 <div>
                     <h3 class="events-panel-title">${formatMonthLabel(_state.monthCursor)}</h3>
@@ -292,9 +289,9 @@ function renderCalendarPanel() {
             </div>
             <div class="events-panel-body">
                 <div class="events-summary-chips">
-                    <span class="events-summary-chip">${overview.summary.event_count} 条日程</span>
-                    <span class="events-summary-chip">${overview.summary.multi_node_count} 条多节点</span>
-                    <span class="events-summary-chip">${overview.summary.reminder_count} 个提醒</span>
+                    <span class="tag events-summary-chip">${overview.summary.event_count} 条日程</span>
+                    <span class="tag events-summary-chip">${overview.summary.multi_node_count} 条多节点</span>
+                    <span class="tag events-summary-chip">${overview.summary.reminder_count} 个提醒</span>
                 </div>
                 <div class="events-calendar-shell">
                     <div class="events-calendar-weekdays">
@@ -303,19 +300,19 @@ function renderCalendarPanel() {
                     <div class="events-calendar-grid">${cells.join('')}</div>
                 </div>
             </div>
+        </section>`;
+}
+
 /** 日程集合按类型的叫法：整体、其中每一条、详情里列出的同组日程。 */
 const COLLECTION_WORDS = Object.freeze({
     multi_node: { name: '多节点日程', children: '节点', series: '全部节点' },
     recurring: { name: '重复日程', children: '各次日程', series: '同系列后续实例' },
 });
 
-        </section>`;
-}
-
 function kindPill(kind) {
-    if (kind === 'multi_node') return '<span class="events-pill kind-multi-node">多节点</span>';
-    if (kind === 'recurring') return '<span class="events-pill kind-recurring">重复实例</span>';
-    return '<span class="events-pill kind-single">单次事件</span>';
+    if (kind === 'multi_node') return '<span class="tag events-pill kind-multi-node">多节点</span>';
+    if (kind === 'recurring') return '<span class="tag events-pill kind-recurring">重复实例</span>';
+    return '<span class="tag events-pill kind-single">单次事件</span>';
 }
 
 function detailActionNoun(event) {
@@ -353,14 +350,14 @@ function renderTimelineEntries(items, events) {
                 <article class="events-timeline-item">
                     <div class="events-timeline-time">${escapeHtml(item.time_label || '全天')}</div>
                     <div class="events-timeline-track"><span class="events-timeline-dot ${dotKind}"></span></div>
-                    <button type="button" class="events-timeline-card" data-event-id="${escapeHtml(eventId)}" aria-label="查看日程：${escapeHtml(title)}">
+                    <button type="button" class="card events-timeline-card" data-event-id="${escapeHtml(eventId)}" aria-label="查看日程：${escapeHtml(title)}">
                         <span class="events-timeline-title">${escapeHtml(title)}</span>
                         <span class="events-timeline-subtitle">${escapeHtml(item.subtitle)}</span>
                         <span class="events-timeline-meta">
                             ${kindPill(event.kind)}
-                            ${event.category ? `<span class="events-pill">${escapeHtml(event.category)}</span>` : ''}
-                            ${item.location ? `<span class="events-pill"><span class="pixel-icon" data-icon="pin" aria-hidden="true"></span>${escapeHtml(item.location)}</span>` : ''}
-                            ${reminderTotal ? `<span class="events-pill"><span class="pixel-icon" data-icon="bell" aria-hidden="true"></span>${reminderTotal} 个提醒</span>` : ''}
+                            ${event.category ? `<span class="tag events-pill">${escapeHtml(event.category)}</span>` : ''}
+                            ${item.location ? `<span class="tag events-pill"><span class="pixel-icon" data-icon="pin" aria-hidden="true"></span>${escapeHtml(item.location)}</span>` : ''}
+                            ${reminderTotal ? `<span class="tag events-pill"><span class="pixel-icon" data-icon="bell" aria-hidden="true"></span>${reminderTotal} 个提醒</span>` : ''}
                         </span>
                     </button>
                     <button type="button" class="btn btn-secondary btn-sm" data-open-detail="${escapeHtml(eventId)}">详情</button>
@@ -372,7 +369,7 @@ function renderTimelineEntries(items, events) {
 function renderTimelineItems(items) {
     if (!items.length) {
         return `
-            <div class="events-empty">
+            <div class="empty events-empty">
                 <strong>这一天没有日程</strong>
                 <p>可以直接新建一条，或者切到别的日期继续查看。</p>
             </div>`;
@@ -401,7 +398,7 @@ function renderTimelinePage() {
     const events       = eventsById();
     const timelineDays = _state.overview.timeline_days;
     return `
-        <section class="events-panel">
+        <section class="panel events-panel">
             <div class="events-panel-header">
                 <div>
                     <h3 class="events-panel-title">时间线列表</h3>
@@ -410,7 +407,7 @@ function renderTimelinePage() {
                 <div class="events-timeline-tools">
                     <div class="events-timeline-toolbar">
                         <div class="events-list-range" role="group" aria-label="时间范围">
-                            ${RANGE_PRESET_OPTIONS.map((option) => `<button type="button" class="events-range-btn ${_state.listRange === option.key ? 'active' : ''}" data-list-range="${option.key}" aria-pressed="${_state.listRange === option.key}">${option.label}</button>`).join('')}
+                            ${RANGE_PRESET_OPTIONS.map((option) => `<button type="button" class="seg events-range-btn ${_state.listRange === option.key ? 'active' : ''}" data-list-range="${option.key}" aria-pressed="${_state.listRange === option.key}">${option.label}</button>`).join('')}
                         </div>
                     </div>
                     ${
@@ -420,7 +417,7 @@ function renderTimelinePage() {
                             <input class="events-inline-date" id="events-custom-start" type="text" inputmode="numeric" placeholder="YYYY-MM-DD" value="${escapeHtml(_state.customStart)}" aria-label="自定义开始日期">
                             <span class="events-inline-separator">至</span>
                             <input class="events-inline-date" id="events-custom-end" type="text" inputmode="numeric" placeholder="YYYY-MM-DD" value="${escapeHtml(_state.customEnd)}" aria-label="自定义结束日期">
-                            <button type="button" class="events-range-btn" id="events-custom-apply">应用</button>
+                            <button type="button" class="seg events-range-btn" id="events-custom-apply">应用</button>
                         </div>`
                             : ''
                     }
@@ -446,7 +443,7 @@ function renderTimelinePage() {
                     </div>
                 `
                         : `
-                    <div class="events-empty events-timeline-empty">
+                    <div class="empty events-empty events-timeline-empty">
                         <strong>当前筛选下没有日程</strong>
                         <p>可以放宽筛选条件，或者直接新建一条新的日程。</p>
                     </div>
@@ -458,9 +455,9 @@ function renderTimelinePage() {
 
 function renderLoading() {
     return `
-        <div class="events-panel">
+        <div class="panel events-panel">
             <div class="events-panel-body">
-                <div class="events-empty">
+                <div class="empty events-empty">
                     <strong>加载中</strong>
                     <p>正在加载当前日程和提醒。</p>
                 </div>
@@ -479,7 +476,7 @@ function renderCalendarPage() {
 function renderPage() {
     if (!_container) return;
     _container.innerHTML = `
-        <div class="events-page">
+        <div class="page events-page">
             ${renderHero()}
             ${renderFilters()}
             ${_state.loading || !_state.overview ? renderLoading() : _state.viewMode === 'calendar' ? renderCalendarPage() : renderTimelinePage()}
@@ -598,8 +595,8 @@ function editorModalHTML(existing = null, prefillDate = '', userTimeZone) {
                         : `<div class="events-editor-field full">
                     <label>事件模式</label>
                     <div class="events-editor-mode" id="events-editor-mode">
-                        <button type="button" class="active" data-editor-mode="single" aria-pressed="true">单次事件</button>
-                        <button type="button" data-editor-mode="multi_node" aria-pressed="false">多节点事件</button>
+                        <button type="button" class="seg active" data-editor-mode="single" aria-pressed="true">单次事件</button>
+                        <button type="button" class="seg" data-editor-mode="multi_node" aria-pressed="false">多节点事件</button>
                     </div>
                 </div>`
                 }
@@ -898,9 +895,9 @@ function renderCollectionDetailBody({ collection, children }) {
         <div class="events-detail-shell">
             <section class="events-detail-summary">
                 <div class="events-detail-meta">
-                    <span class="events-pill kind-multi-node">多节点</span>
-                    ${collection.category ? `<span class="events-pill">${escapeHtml(collection.category)}</span>` : ''}
-                    ${collection.location ? `<span class="events-pill"><span class="pixel-icon" data-icon="pin" aria-hidden="true"></span>${escapeHtml(collection.location)}</span>` : ''}
+                    ${kindPill(collection.kind)}
+                    ${collection.category ? `<span class="tag events-pill">${escapeHtml(collection.category)}</span>` : ''}
+                    ${collection.location ? `<span class="tag events-pill"><span class="pixel-icon" data-icon="pin" aria-hidden="true"></span>${escapeHtml(collection.location)}</span>` : ''}
                 </div>
                 <h3 class="events-detail-title">${escapeHtml(collection.title || '(无标题)')}</h3>
                 ${collection.notes ? `<div class="events-detail-notes">${escapeHtml(collection.notes)}</div>` : ''}
@@ -964,15 +961,15 @@ function renderDetailBody({ event, series }) {
             <section class="events-detail-summary">
                 <div class="events-detail-meta">
                     ${kindPill(event.kind)}
-                    ${event.category ? `<span class="events-pill">${escapeHtml(event.category)}</span>` : ''}
-                    ${event.location ? `<span class="events-pill"><span class="pixel-icon" data-icon="pin" aria-hidden="true"></span>${escapeHtml(event.location)}</span>` : ''}
+                    ${event.category ? `<span class="tag events-pill">${escapeHtml(event.category)}</span>` : ''}
+                    ${event.location ? `<span class="tag events-pill"><span class="pixel-icon" data-icon="pin" aria-hidden="true"></span>${escapeHtml(event.location)}</span>` : ''}
                 </div>
                 ${collection ? `<div class="events-detail-collection">${escapeHtml(collection.title || COLLECTION_WORDS[collection.kind].name)}</div>` : ''}
                 <h3 class="events-detail-title">${escapeHtml(event.title || '(无标题)')}</h3>
                 <div class="events-detail-time">${escapeHtml(formatEventDateTime(event.start_time))}${event.end_time ? ` - ${escapeHtml(formatEventDateTime(event.end_time))}` : ''}</div>
                 ${event.notes ? `<div class="events-detail-notes">${escapeHtml(event.notes)}</div>` : ''}
             </section>
-            <section class="events-detail-block">
+            <section class="card events-detail-block">
                 <h4>提醒</h4>
                 ${
                     reminders.length
@@ -1003,7 +1000,7 @@ function renderDetailBody({ event, series }) {
                             })
                             .join('')}
                     </div>`
-                        : '<div class="events-detail-empty">当前没有提醒。</div>'
+                        : '<div class="empty events-detail-empty">当前没有提醒。</div>'
                 }
             </section>
             ${
@@ -1017,10 +1014,10 @@ function renderDetailBody({ event, series }) {
                                 (item) => `
                             <div class="events-detail-row">
                                 <div>
-                                ${item.current ? '<span class="tag events-pill">当前</span>' : `<button type="button" class="btn btn-secondary btn-sm" data-open-detail="${escapeHtml(item.id)}">详情</button>`}
                                     <div class="events-detail-row-title">${escapeHtml(item.title || '(无标题)')}</div>
                                     <div class="events-detail-row-meta">${escapeHtml(formatEventDateTime(item.start_time))}</div>
                                 </div>
+                                ${item.current ? '<span class="tag events-pill">当前</span>' : `<button type="button" class="btn btn-secondary btn-sm" data-open-detail="${escapeHtml(item.id)}">详情</button>`}
                             </div>
                         `,
                             )
@@ -1032,7 +1029,7 @@ function renderDetailBody({ event, series }) {
             ${
                 collection
                     ? `
-                <section class="events-detail-block">
+                <section class="card events-detail-block">
                     <h4>整体</h4>
                     <button type="button" class="btn btn-secondary btn-sm" data-open-collection="${escapeHtml(collection.id)}">管理“${escapeHtml(collection.title || COLLECTION_WORDS[collection.kind].name)}”</button>
                 </section>`
@@ -1122,13 +1119,13 @@ export async function openEventDetail(eventId) {
 
             const trigger = clickEvent.target.closest('[data-open-collection]');
             if (trigger?.dataset.openCollection) {
+                closeModal(content);
+                await openCollectionDetail(trigger.dataset.openCollection);
+            }
             const sibling = clickEvent.target.closest('[data-open-detail]');
             if (sibling?.dataset.openDetail) {
                 closeModal(content);
                 await openEventDetail(sibling.dataset.openDetail);
-            }
-                closeModal(content);
-                await openCollectionDetail(trigger.dataset.openCollection);
             }
         });
     } catch (err) {

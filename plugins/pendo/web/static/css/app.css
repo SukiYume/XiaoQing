@@ -1,4 +1,5 @@
-/* 各页面共用这里的布局、面板与状态样式。颜色、字体、基础元素和按钮来自 shared/theme.css。 */
+/* Pendo 的外壳（侧栏、顶栏、模态框、表单、登录）和各页共用的状态样式。颜色、字体、按钮、页头、面板、卡片、
+   标签、分段按钮、空状态和开关来自 shared/theme.css。 */
 
 /* ============================================================
    1. 设计令牌
@@ -138,11 +139,13 @@ body.modal-open {
     min-width: 0;
 }
 
-/* 其他登录页面的框架占满内容区可见的高度，页面在框架里自己滚动。 */
+/* 其他登录页面的框架铺满内容区，滚动条贴着窗口右边；框架里的页面自己补上内容区的边距。 */
+.content:has(> .route-page > .site-frame) { padding: 0; }
+
 .site-frame {
     display: block;
     width: 100%;
-    height: calc(100dvh - var(--header-height) - 48px);
+    height: calc(100dvh - var(--header-height));
     border: 0;
 }
 
@@ -644,142 +647,14 @@ select {
 .priority-5 { color: var(--faint); }
 
 /* ============================================================
-   9. 页面标题
+   9. 标签图标、路由状态、空白页与分析区
    ============================================================ */
-.pendo-page-header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 12px 20px;
-    padding: 4px 0 16px;
-    margin: 0 0 18px;
-    border-bottom: 1px solid var(--line);
-}
-
-.pendo-page-header h2 {
-    margin: 6px 0 0;
-    font-size: 34px;
-    line-height: 1.2;
-}
-
-.pendo-page-header p {
-    margin: 6px 0 0;
-    font-size: 14px;
-    color: var(--muted);
-}
-
-/* ============================================================
-   10. 面板、读数与标签
-   ============================================================ */
-/* 窗口面板：页面上承载一组内容的主容器。 */
-:is(.dashboard-panel, .events-filters, .events-panel, .tasks-filter-bar, .tasks-workspace, .tasks-panel,
-    .ledger-panel, .ledger-records-card, .notes-range-panel, .notes-filter-bar, .notes-workspace,
-    .notes-panel, .diary-workspace, .diary-panel, .search-query-bar, .search-summary, .search-group,
-    .stats-card, .settings-panel, .transfer-card, .transfer-sidecard, .pendo-analysis) {
-    background: var(--panel);
-    border: 2px solid var(--line);
-    box-shadow: var(--shadow-hard);
-}
-
-/* 面板内的小卡片。 */
-:is(.dashboard-event-card, .dashboard-finance-metric, .dashboard-chart-card, .dashboard-ledger-item,
-    .dashboard-task-section, .dashboard-task-item, .dashboard-diary-stat, .events-timeline-card,
-    .events-detail-block, .tasks-board-col, .tasks-board-card,
-    .ledger-insight-card, .ledger-pulse-metric, .ledger-hotspot-row, .notes-list-shell,
-    .notes-spotlight-stat, .diary-recent-item, .diary-stream-item, .search-card,
-    .settings-callout-card, .settings-toggle-row, .settings-transfer-card,
-    .transfer-type-card, .transfer-list-row, .transfer-summary-card) {
-    background: var(--raise);
-    border: 1px solid var(--line);
-}
-
-/* 读数卡：一个标签配一个大号像素数字，顶边是所属模块的色标。 */
-:is(.dashboard-summary-card, .diary-summary-card, .ledger-summary-card,
-    .notes-summary-card, .tasks-stat-card) {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-top: 3px solid var(--module, var(--gold));
-}
-
-/* 列表里带元素名的项包进 :where()，整条规则保持单个类的优先级，页面里按收支、正负着色的类才能盖过米色。 */
-:is(.dashboard-summary-value, .diary-summary-value, .ledger-summary-value,
-    .notes-summary-value, .tasks-stat-value, .transfer-summary-value, .dashboard-finance-value,
-    .notes-spotlight-stat-value, .ledger-pulse-metric :where(strong),
-    .ledger-ring-center-value, .dashboard-diary-stat :where(strong)) {
-    font-family: var(--pixel);
-    font-weight: 400;
-    color: var(--cream);
-}
-
-/* 标签：只读的小块说明文字。 */
-:is(.dashboard-hero-tag, .dashboard-meta-pill, .dashboard-summary-pill, .dashboard-task-count,
-    .diary-hero-tag, .diary-hero-note, .diary-view-chip, .events-summary-chip, .events-pill,
-    .notes-tag-chip, .note-tag, .search-hero-tag, .search-pill, .task-pill,
-    .tasks-section-count, .tasks-board-count) {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 1px 8px;
-    font-size: 12px;
-    line-height: 1.6;
-    color: var(--muted);
-    background: var(--sunken);
-    border: 1px solid var(--line);
-}
-
-:is(.dashboard-hero-tag, .dashboard-meta-pill, .dashboard-summary-pill, .dashboard-task-count,
-    .diary-hero-tag, .diary-hero-note, .diary-view-chip, .events-summary-chip, .events-pill,
-    .notes-tag-chip, .note-tag, .search-hero-tag, .search-pill, .task-pill,
-    .tasks-section-count, .tasks-board-count) .pixel-icon {
+.tag .pixel-icon {
     width: 12px;
     height: 12px;
 }
 
-/* 分段切换与筛选按钮：金色表示当前选择。 */
-:is(.events-toggle-btn, .events-range-btn, .tasks-toggle-btn, .ledger-sort-btn, .notes-range-btn,
-    .search-tab, .search-chip, .stats-range-btn, .transfer-tab, .transfer-pill,
-    .events-editor-mode button) {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    min-height: 34px;
-    padding: 4px 12px;
-    font: 16px/1.3 var(--pixel);
-    color: var(--muted);
-    background: var(--panel);
-    border: 1px solid var(--line);
-    white-space: nowrap;
-}
-
-:is(.events-toggle-btn, .events-range-btn, .tasks-toggle-btn, .ledger-sort-btn, .notes-range-btn,
-    .search-tab, .search-chip, .stats-range-btn, .transfer-tab, .transfer-pill,
-    .events-editor-mode button):hover {
-    background: var(--hover);
-    color: var(--cream);
-}
-
-:is(.events-toggle-btn, .events-range-btn, .tasks-toggle-btn, .ledger-sort-btn, .notes-range-btn,
-    .search-tab, .search-chip, .stats-range-btn, .transfer-tab, .transfer-pill,
-    .events-editor-mode button):is(.active, .is-active, [aria-pressed='true'], [aria-selected='true']) {
-    background: var(--gold);
-    color: var(--ink);
-    border-color: #141522;
-    box-shadow: inset 0 -3px var(--gold-deep);
-}
-
-/* 空状态。 */
-:is(.empty-state, .error-state, .dashboard-empty, .dashboard-ledger-empty, .events-empty,
-    .events-timeline-empty, .events-detail-empty, .tasks-empty, .ledger-empty, .ledger-insight-empty,
-    .notes-empty, .diary-empty-card, .search-empty, .transfer-empty) {
-    padding: 24px 16px;
-    text-align: center;
-    color: var(--muted);
-    background: var(--sunken);
-    border: 1px dashed var(--field-edge);
-}
-
+/* 路由的加载、出错状态。 */
 .empty-state,
 .error-state {
     display: flex;
@@ -835,8 +710,83 @@ select {
 .pendo-analysis[open] > summary { margin-bottom: 14px; }
 
 /* ============================================================
-   11. 图表
+   10. 图表
    ============================================================ */
+/* js/components/charts.js 的图：HTML 坐标轴配拉伸的 SVG，--series 是系列色，数值文字一律用文字色。 */
+.chart { margin-top: 14px; }
+
+.chart-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 10px; font-size: 12px; color: var(--muted); }
+.chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.chart-legend i { width: 10px; height: 10px; background: var(--series); }
+.chart-legend i.is-marker { height: 3px; }
+
+/* 时间走势：左边纵轴，右边是图，下面一行横轴 */
+.chart-body { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 150px 22px; column-gap: 8px; }
+.chart-y { position: relative; min-width: 36px; }
+.chart-y span { position: absolute; right: 0; transform: translateY(-50%); font-size: 11px; color: var(--faint); white-space: nowrap; }
+.chart-plot { position: relative; }
+.chart-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.chart-grid { stroke: var(--line); stroke-width: 1; stroke-dasharray: 3 5; vector-effect: non-scaling-stroke; }
+.chart-line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.chart-area { fill: color-mix(in srgb, var(--series) 16%, transparent); }
+.chart-dot { position: absolute; width: 7px; height: 7px; transform: translate(-50%, -50%); background: var(--panel); border: 2px solid var(--series); }
+.chart-hit { position: absolute; top: 0; bottom: 0; }
+.chart-hit:hover { background: color-mix(in srgb, var(--cream) 8%, transparent); box-shadow: inset 0 -2px var(--frame); }
+.chart-x { position: relative; }
+.chart-x span { position: absolute; top: 6px; transform: translateX(-50%); font-size: 11px; color: var(--faint); white-space: nowrap; }
+.chart-x span:first-child { transform: none; }
+.chart-x span:last-child { transform: translateX(-100%); }
+
+/* 柱状：一组一列，柱子从底部长起，最高的一根标数值 */
+.chart-bars { display: grid; grid-template-columns: repeat(var(--groups), minmax(0, 1fr)); gap: 6px; height: 150px; }
+.chart-group { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 6px; min-width: 0; }
+.chart-group:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--cream) 6%, transparent); }
+.chart-stage { position: relative; display: flex; align-items: flex-end; justify-content: center; gap: 2px; }
+.chart-bar { flex: 1 1 0; max-width: 22px; background: var(--series); }
+.chart-marker { position: absolute; right: 12%; left: 12%; height: 3px; background: var(--series); }
+.chart-peak { position: absolute; left: 50%; transform: translate(-50%, -4px); font: 400 13px/1 var(--pixel); color: var(--cream); white-space: nowrap; }
+.chart-label { font-size: 11px; color: var(--faint); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 排行条 */
+.chart-rank { display: grid; gap: 10px; margin-top: 14px; }
+.chart-rank li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; font-size: 13px; }
+.chart-rank-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chart-rank-value { color: var(--cream); }
+.chart-rank-value small { margin-left: 6px; font-size: 11px; color: var(--faint); }
+.chart-track { grid-column: 1 / -1; height: 6px; background: #30314a; }
+.chart-track i { display: block; height: 100%; background: var(--series); }
+
+/* 热力格 */
+.chart-heat { display: grid; grid-template-columns: auto repeat(var(--columns), minmax(0, 1fr)); gap: 3px; font-size: 11px; color: var(--faint); }
+.chart-heat-col { text-align: center; }
+.chart-heat-row { align-self: center; padding-right: 6px; }
+.chart-heat i { aspect-ratio: 1.5; background: color-mix(in srgb, var(--series) var(--level), var(--sunken)); }
+
+/* 全年日历：一列一周 */
+.chart-year { overflow-x: auto; }
+.chart-year-grid { display: grid; grid-template-columns: 18px repeat(53, 11px); grid-template-rows: 16px repeat(7, 11px); gap: 3px; width: max-content; font-size: 11px; color: var(--faint); }
+.chart-year-grid > span { grid-row: 1; white-space: nowrap; }
+.chart-year-grid > .chart-year-weekday { grid-column: 1; line-height: 11px; }
+.chart-year i { width: 11px; height: 11px; }
+.chart-year .level-0 { background: var(--sunken); box-shadow: inset 0 0 0 1px var(--line); }
+.chart-year .level-1 { background: color-mix(in srgb, var(--series) 28%, var(--sunken)); }
+.chart-year .level-2 { background: color-mix(in srgb, var(--series) 50%, var(--sunken)); }
+.chart-year .level-3 { background: color-mix(in srgb, var(--series) 74%, var(--sunken)); }
+.chart-year .level-4 { background: var(--series); }
+.chart-year-scale { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-top: 10px; font-size: 11px; color: var(--faint); }
+
+/* 分段条：几部分占总数的比例 */
+.chart-stack-bar { display: flex; gap: 2px; height: 14px; }
+.chart-stack-bar i { min-width: 3px; background: var(--series); }
+.chart-stack-legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+.chart-stack-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.chart-stack-legend i { width: 10px; height: 10px; background: var(--series); }
+.chart-stack-legend b { font: 400 14px/1 var(--pixel); color: var(--cream); }
+
+/* 悬停提示 */
+.chart-tip { position: fixed; z-index: 500; max-width: 260px; padding: 8px 10px; font-size: 12px; line-height: 1.6; white-space: pre-line; color: var(--text); background: var(--raise); border: 2px solid var(--frame); box-shadow: var(--shadow-hard-sm); pointer-events: none; }
+.chart-tip[hidden] { display: none; }
+
 /* 轨道与填充：进度条、排行条和对比条共用。 */
 :is(.ledger-hotspot-track,
     .notes-category-track, .tasks-category-track, .diary-mood-track) {
@@ -850,7 +800,7 @@ select {
 }
 
 /* ============================================================
-   12. 模态框
+   11. 模态框
    ============================================================ */
 .modal-overlay {
     position: fixed;
@@ -957,7 +907,7 @@ select {
 }
 
 /* ============================================================
-   13. 全局提示
+   12. 全局提示
    ============================================================ */
 .toast-container {
     position: fixed;
@@ -1017,7 +967,7 @@ select {
 .toast-warning { border-left-color: var(--color-warning); }
 
 /* ============================================================
-   14. 登录界面
+   13. 登录界面
    ============================================================ */
 .login-screen {
     position: fixed;
@@ -1031,19 +981,6 @@ select {
     overflow-x: hidden;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
-}
-
-:is(.diary-shell, .ledger-page, .notes-shell, .search-shell, .settings-shell, .stats-shell, .tasks-shell) {
-    width: 100%;
-    min-width: 0;
-    max-width: 1280px;
-    margin: 0 auto;
-    padding: 26px 24px 36px;
-    box-sizing: border-box;
-}
-
-@media (max-width: 720px) {
-    :is(.diary-shell, .ledger-page, .notes-shell, .search-shell, .settings-shell, .stats-shell, .tasks-shell) { padding: 20px 16px 30px; }
 }
 
 .login-shell {
@@ -1201,7 +1138,7 @@ select {
 .login-clear-btn { border-color: var(--line); }
 
 /* ============================================================
-   15. 分页
+   14. 分页
    ============================================================ */
 .pagination {
     display: flex;
@@ -1246,7 +1183,7 @@ select {
 }
 
 /* ============================================================
-   16. 回到顶部与会话恢复
+   15. 回到顶部与会话恢复
    ============================================================ */
 #back-to-top {
     position: fixed;
@@ -1303,7 +1240,7 @@ body.modal-open #back-to-top {
 .session-recovery .session-recovery-error { margin: 8px 0 0; }
 
 /* ============================================================
-   17. 响应式布局
+   16. 响应式布局
    ============================================================ */
 @media (max-width: 1024px) {
     .sidebar { width: 64px; }
@@ -1345,7 +1282,6 @@ body.modal-open #back-to-top {
         padding: 16px calc(16px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom))
             calc(16px + env(safe-area-inset-left));
     }
-    .site-frame { height: calc(100dvh - var(--header-height) - 40px - env(safe-area-inset-bottom)); }
     .header {
         padding: 0 calc(14px + env(safe-area-inset-right)) 0 calc(14px + env(safe-area-inset-left));
         gap: 10px;
@@ -1354,8 +1290,6 @@ body.modal-open #back-to-top {
     .header-search-toggle { display: inline-flex; }
     .header-search { display: none; }
     .header-actions { gap: 6px; }
-    .pendo-page-header { align-items: flex-start; }
-    .pendo-page-header h2 { font-size: 28px; }
 
     .modal-overlay { align-items: flex-end; padding: 0; }
     .modal-content {

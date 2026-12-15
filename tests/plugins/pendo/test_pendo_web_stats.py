@@ -129,19 +129,21 @@ def test_event_stats_counts_graph_leaves_and_uses_trimmed_collection_category(db
             event_collection_kind = "multi_node",
         )
 
-    data = stats_api.event_stats(range_str="2026-03-01..2026-03-31", owner_id=owner_id, db=db)[
+    data = stats_api.stats_overview(range_str="2026-03-01..2026-03-31", owner_id=owner_id, db=db)[
         "data"
-    ]
+    ]["events"]
 
     assert data["total"] == 2
-    assert data["by_category"] == [{"category": "学术", "count": 2}]
+    assert data["categories"] == [{"name": "学术", "value": 2}]
 
 
 def test_stats_range_requires_paired_explicit_bounds(db):
     """显式开始和结束日期不能只给一端。"""
 
     with api_client(db, "u", stats_api.router) as client:
-        response = client.get("/stats/ledger", params={"range": "all", "start_date": "2026-01-01"})
+        response = client.get(
+            "/stats/overview", params={"range": "all", "start_date": "2026-01-01"}
+        )
 
     assert response.status_code == 422
     assert "同时提供" in response.text
@@ -211,15 +213,18 @@ def test_five_summaries_apply_owner_and_local_dates(db):
             db.insert_item({"owner_id": user, "type": kind, "title": "合成条目", **fields})
     with api_client(db, owner, stats_api.router) as client:
         period = {"range": f"{day}..{day}"}
-        assert client.get("/stats/tasks", params=period).json()["data"] == {
-            "created_count"  : 1,
-            "completed_count": 1,
-            "cancelled_count": 1,
-        }
-        assert client.get("/stats/events", params=period).json()["data"]["total"] == 1
-        ledger = client.get("/stats/ledger", params={**period, "currency": "USD"}).json()["data"]
-        assert ledger["by_currency"]["USD"]["balance"] == 25.5
-        assert ledger["by_currency"]["CNY"]["balance"] == -6
+        overview = client.get("/stats/overview", params={**period, "currency": "USD"}).json()[
+            "data"
+        ]
+        assert overview["tasks"]["totals"] == {"created": 1, "done": 1, "cancelled": 1, "open": 0}
+        assert overview["events"]["total"] == 1
+        assert overview["currencies"] == ["CNY", "USD"]
+        assert overview["ledger"]["totals"]["balance"] == 25.5
+        cny = client.get("/stats/overview", params=period).json()["data"]["ledger"]["totals"]
+        assert cny["balance"] == -6
+        activity = {row[0]: row[1:] for row in overview["activity"]["days"]}
+        assert overview["activity"]["kinds"] == ["event", "task", "ledger", "note", "diary"]
+        assert activity[day] == [1, 1, 2, 1, 1]
         for kind, field in (("notes", "total_count"), ("diary", "entry_count")):
             path   = f"/stats/{kind}/overview"
             bounds = {"start_date": day, "end_date": day}
@@ -227,7 +232,7 @@ def test_five_summaries_apply_owner_and_local_dates(db):
             full = client.get(path, params=bounds).json()["data"]
             assert compact == {"summary": full["summary"]}
             assert compact["summary"][field] == 1
-        assert client.get("/stats/events", params={"range": "invalid"}).status_code == 422
+        assert client.get("/stats/overview", params={"range": "invalid"}).status_code == 422
 
 
 def test_settings_http_rejects_unknown_fields_and_returns_defaults(client, web):

@@ -3,7 +3,7 @@ import { showToast } from '../components/toast.js';
 import { navigate } from '../router.js';
 import { errorMessage } from '../utils/format.js';
 import { setUserTimeZone } from '../utils/timezone.js';
-import { createLatestGate, escapeHtml } from '../utils/ui.js';
+import { createLatestGate, escapeHtml, pageHeader } from '../utils/ui.js';
 
 const DEFAULT_CATEGORY = '未分类';
 
@@ -24,14 +24,14 @@ function toggleRow(id, title, description, checked) {
     const safeId    = escapeHtml(id);
     const safeTitle = escapeHtml(title);
     return `
-        <div class="settings-toggle-row">
+        <div class="card settings-toggle-row">
             <div>
                 <div class="settings-toggle-title">${safeTitle}</div>
                 <div class="settings-toggle-desc">${escapeHtml(description)}</div>
             </div>
-            <label class="settings-switch">
+            <label class="switch">
                 <input type="checkbox" id="${safeId}" aria-label="${safeTitle}" ${checked ? 'checked' : ''}>
-                <span class="settings-slider" aria-hidden="true"></span>
+                <span class="switch-slider" aria-hidden="true"></span>
             </label>
         </div>
     `;
@@ -41,8 +41,8 @@ function renderPage() {
     if (!_container) return;
     if (!_settings) {
         _container.innerHTML = `
-            <div class="settings-shell" aria-busy="${_loadError ? 'false' : 'true'}">
-                <div class="settings-panel" role="status" aria-live="polite">
+            <div class="page settings-shell" aria-busy="${_loadError ? 'false' : 'true'}">
+                <div class="panel settings-panel" role="status" aria-live="polite">
                     <h3>${_loadError ? '设置加载失败' : '正在加载设置...'}</h3>
                     ${_loadError ? `<p>${escapeHtml(_loadError)}</p><button class="btn btn-primary" id="settings-retry" type="button">重新加载</button>` : ''}
                 </div>
@@ -59,20 +59,18 @@ function renderPage() {
 
     const toggles = _settings.settings_json;
     _container.innerHTML = `
-        <div class="settings-shell">
+        <div class="page settings-shell">
             <div class="settings-stack">
-                <section class="settings-hero pendo-page-header">
-                    <div>
-                        <span class="eyebrow"><i></i>SETTINGS</span>
-                        <h2>设置</h2>
-                        <p>管理时区、提醒和默认设置。</p>
-                    </div>
-                    <button type="button" class="btn btn-primary" id="btn-save-settings" ${_saving ? 'disabled aria-busy="true"' : ''}>${_saving ? '保存中...' : '保存设置'}</button>
-                </section>
+                ${pageHeader({
+                    eyebrow: 'SETTINGS',
+                    title: '设置',
+                    subtitle: '管理时区、提醒和默认设置。',
+                    actions: `<button type="button" class="btn btn-primary" id="btn-save-settings" ${_saving ? 'disabled aria-busy="true"' : ''}>${_saving ? '保存中...' : '保存设置'}</button>`,
+                })}
 
                 <section class="settings-layout">
                     <div class="settings-main-stack">
-                        <div class="settings-panel">
+                        <div class="panel settings-panel">
                             <h3>时间与默认项</h3>
                             <p>默认时区为 Asia/Shanghai。日程与提醒采用你保存的时区。</p>
                             <div class="settings-form-grid">
@@ -103,7 +101,7 @@ function renderPage() {
                             </div>
                         </div>
 
-                        <section class="settings-panel">
+                        <section class="panel settings-panel">
                             <h3>私有日历订阅</h3>
                             <p>在系统日历中订阅全部 Pendo 日程。持有链接的人可以读取这些日程。</p>
                             <div class="settings-calendar-status" id="calendar-status">${subscriptionStatus()}</div>
@@ -132,10 +130,10 @@ function renderPage() {
                             </details>
                         </section>
 
-                        <section class="settings-panel">
+                        <section class="panel settings-panel">
                             <h3>数据迁移</h3>
                             <p>导出完整备份，或从备份包导入历史记录。</p>
-                            <div class="settings-callout-card settings-transfer-card">
+                            <div class="card settings-callout-card settings-transfer-card">
                                 <div class="settings-callout-copy">
                                     <div class="settings-callout-title">打开数据迁移页</div>
                                     <div class="settings-callout-desc">查看导出范围、预检备份内容，并选择需要导入的数据类型。</div>
@@ -146,7 +144,7 @@ function renderPage() {
                     </div>
 
                     <div class="settings-side-stack">
-                        <section class="settings-panel">
+                        <section class="panel settings-panel">
                             <h3>功能开关</h3>
                             <p>调整后点击页面顶部的“保存设置”。</p>
                             <div class="settings-toggle-list">
@@ -155,10 +153,10 @@ function renderPage() {
                             </div>
                         </section>
 
-                        <section class="settings-panel">
+                        <section class="panel settings-panel">
                             <h3>登录与令牌</h3>
                             <p>需要重新登录时，可以从这里退出当前状态。</p>
-                            <div class="settings-callout-card">
+                            <div class="card settings-callout-card">
                                 <div class="settings-callout-copy">
                                     <div class="settings-callout-title">当前登录状态</div>
                                     <div class="settings-callout-desc">当前 Web 端已登录。如需重新生成令牌，请回到聊天里执行 <code>/pendo web token</code>。</div>
