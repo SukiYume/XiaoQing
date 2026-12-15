@@ -144,6 +144,8 @@ async def test_settlement_replay_and_forget_across_channels(temp_app_root):
             "onebot_ws_uri",
         ),
         ({"channels": {"bridge": {"type": "generic", "listen": "http://0.0.0.0:8833"}}}, "listen"),
+        # OneBot 只认 inbound_trusted_tls_proxy；写成另外两个通道的名字时直接报错。
+        ({"channels": {"qq": {"type": "onebot", "trusted_tls_proxy": True}}}, "trusted_tls_proxy"),
         (
             {
                 "channels": {

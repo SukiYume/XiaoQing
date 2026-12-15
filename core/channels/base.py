@@ -55,7 +55,6 @@ class ChannelRuntime:
 class ChannelConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     default_group_ids: list[int | str] | None = None
-    trusted_tls_proxy: bool                   = False
 
     @field_validator("default_group_ids")
     @classmethod

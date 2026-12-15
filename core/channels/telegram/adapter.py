@@ -119,7 +119,9 @@ class TelegramConfig(ChannelConfig):
     poll_timeout_seconds: int = Field(default=30, ge=1, le=300)
     api_base            : str | None = None
     proxy               : str | None = None
-    webhook_listen      : str | None = None
+    # 监听地址的校验要读它，所以写在 webhook_listen 前面。
+    trusted_tls_proxy: bool       = False
+    webhook_listen   : str | None = None
 
     @model_validator(mode="after")
     def check_webhook(self) -> TelegramConfig:

@@ -142,11 +142,25 @@ class TestStartupConfig:
                 "inbound_trusted_tls_proxy": True,
             }
         )
+        candidate["channels"]["bridge"] = {
+            "type"             : "generic",
+            "listen"           : "http://0.0.0.0:12010",
+            "trusted_tls_proxy": True,
+        }
+        candidate["channels"]["tg"] = {
+            "type"             : "telegram",
+            "mode"             : "webhook",
+            "webhook_listen"   : "http://0.0.0.0:12020",
+            "trusted_tls_proxy": True,
+        }
         config_manager.config_path.write_text(json.dumps(candidate), encoding="utf-8")
 
         config_manager = ConfigManager(config_manager.config_path, config_manager.secrets_path)
 
-        assert config_manager.config["channels"]["qq"]["inbound_trusted_tls_proxy"] is True
+        channels = config_manager.config["channels"]
+        assert channels["qq"]["inbound_trusted_tls_proxy"] is True
+        assert channels["bridge"]["trusted_tls_proxy"] is True
+        assert channels["tg"]["trusted_tls_proxy"] is True
 
     def test_packaged_config_loads_with_safe_defaults(self, tmp_path):
         example_path = REPOSITORY_ROOT / "config" / "config.json.example"

@@ -146,7 +146,6 @@ All three channel types share these fields. Put them in the channel entry:
 |---|---|---|---|
 | `type` | `"onebot"`, `"telegram"` or `"generic"` | Required | The channel protocol |
 | `default_group_ids` | (integer or string)[] | Empty | Target groups for `broadcast` / `targeted` schedules that do not set `group_ids`. Each item is a native group ID. OneBot requires positive integers. Other channels accept any nonempty string or integer of at most 105 UTF-8 bytes with no control characters |
-| `trusted_tls_proxy` | boolean | `false` | Confirms that a plaintext Telegram webhook or Generic listener on a non-loopback address is inside a controlled proxy network. See [Inbound network boundary](#inbound-network-boundary) before turning it on. OneBot uses its own `inbound_trusted_tls_proxy` |
 
 All channels share Core's admission queue, which two top-level fields control:
 
@@ -219,7 +218,7 @@ Set it up in this order:
 1. Set `inbound_http_base` to an `http://` address and `inbound_ws_uri` to a `ws://` address. Keep both on loopback. XiaoQing accepts only plaintext HTTP/WS.
 2. Use Nginx, Caddy, or another network layer to handle TLS, then forward HTTPS/WSS traffic to the addresses from step 1. External clients connect only to the proxy's HTTPS/WSS address.
 3. Restrict which sources can connect, both in the proxy and in the host firewall. If the proxy is on the same host, you are done.
-4. If the proxy must connect from another container or host, for example across a controlled container network, bind the listener to an address on that controlled network. Set `inbound_trusted_tls_proxy: true`, then configure the host firewall to allow only the proxy. A Telegram webhook and a Generic listener use `trusted_tls_proxy` with the same rules.
+4. If the proxy must connect from another container or host, for example across a controlled container network, bind the listener to an address on that controlled network. Set `inbound_trusted_tls_proxy: true`, then configure the host firewall to allow only the proxy. A Telegram webhook and a Generic listener use `trusted_tls_proxy` with the same rules. Writing `trusted_tls_proxy` in a OneBot channel fails config validation.
 
 If a listener address is not loopback and the matching option is off, validation fails.
 
@@ -237,6 +236,7 @@ The Telegram channel uses the Bot API. Its fields go in a channel entry whose `t
 | `api_base` | absolute URL | `https://api.telegram.org` | The Bot API server. It cannot contain a query string. `http://` is allowed only for a loopback address |
 | `proxy` | absolute URL | None | An HTTP or HTTPS proxy for Bot API requests |
 | `webhook_listen` | plaintext listener URL | None | Required in webhook mode, for example `http://127.0.0.1:12004`. The rules are the same as for `inbound_http_base`. It serves `POST /event` |
+| `trusted_tls_proxy` | boolean | `false` | Confirms that a `webhook_listen` on a non-loopback address is inside a controlled proxy network. See [Inbound network boundary](#inbound-network-boundary) before turning it on |
 
 In `secrets.json`, `channels.telegram` needs `bot_token`, which may contain only letters, digits, underscores, colons, and hyphens. Webhook mode also needs a nonempty `webhook_secret_token`. If a required secret is missing or malformed, the application does not start.
 
@@ -253,6 +253,7 @@ The Generic channel connects your own bridge program. Its fields go in a channel
 | Field | Type | Default and range | Description |
 |---|---|---|---|
 | `listen` | plaintext listener URL | Required | The listener address, such as `http://127.0.0.1:12003` in the sample. The rules are the same as for `inbound_http_base` |
+| `trusted_tls_proxy` | boolean | `false` | Confirms that a `listen` address that is not loopback is inside a controlled proxy network. See [Inbound network boundary](#inbound-network-boundary) before turning it on |
 | `action_url` | absolute URL | None | For HTTP-only delivery, XiaoQing `POST`s outgoing actions here. `http://` is allowed only for a loopback address |
 | `ack_timeout_seconds` | number | `10`, `0 < value <= 300` | How long to wait for the bridge's receipt. A late receipt leaves the result unknown |
 

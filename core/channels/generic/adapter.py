@@ -36,7 +36,9 @@ logger = logging.getLogger(__name__)
 
 
 class GenericConfig(ChannelConfig):
-    type               : Literal["generic"]
+    type: Literal["generic"]
+    # 监听地址的校验要读它，所以写在 listen 前面。
+    trusted_tls_proxy  : bool = False
     listen             : str
     action_url         : str | None = None
     ack_timeout_seconds: float = Field(default=10, gt=0, le=300)

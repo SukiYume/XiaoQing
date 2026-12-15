@@ -146,7 +146,6 @@ ConfigLoadError
 |---|---|---|---|
 | `type` | `"onebot"`、`"telegram"` 或 `"generic"` | 必填 | 通道协议 |
 | `default_group_ids` | (integer or string)[] | 空 | `broadcast` / `targeted` 定时任务没有指定 `group_ids` 时，发往这些群。每项是平台原始群号。OneBot 要求正整数，其他通道接受任意非空字符串或整数，UTF-8 不超过 105 字节且不含控制字符 |
-| `trusted_tls_proxy` | boolean | `false` | 确认 Telegram webhook 或 Generic 的非本机明文监听位于受控的代理网络里。开启条件见 [Inbound 网络边界](#inbound-网络边界)。OneBot 用自己的 `inbound_trusted_tls_proxy` |
 
 所有通道共用 Core 的入站队列，由顶层的两个字段控制：
 
@@ -219,7 +218,7 @@ flowchart LR
 1. 给 `inbound_http_base` 使用 `http://` 地址，给 `inbound_ws_uri` 使用 `ws://` 地址，并让它们监听 loopback。小青只处理明文 HTTP/WS。
 2. 用 Nginx、Caddy 或其他网络层处理 TLS，再把 HTTPS/WSS 流量转发到上一步的地址。外部客户端只连接代理的 HTTPS/WSS 地址。
 3. 在代理和主机防火墙上限制来源。代理在同一台主机时，到这里就完成了。
-4. 代理必须从另一个容器或主机连接时（例如受控的跨容器网络），让监听绑定那张受控网络的地址，设置 `inbound_trusted_tls_proxy: true`，再用主机防火墙只放行代理的来源。Telegram webhook 和 Generic 的监听用 `trusted_tls_proxy`，规则相同。
+4. 代理必须从另一个容器或主机连接时（例如受控的跨容器网络），让监听绑定那张受控网络的地址，设置 `inbound_trusted_tls_proxy: true`，再用主机防火墙只放行代理的来源。Telegram webhook 和 Generic 的监听用 `trusted_tls_proxy`，规则相同。OneBot 通道里写 `trusted_tls_proxy` 时配置校验不通过。
 
 监听地址不是 loopback 又没有开启对应的选项时，配置校验不通过。
 
@@ -237,6 +236,7 @@ Telegram 通道通过 Bot API 收发消息，字段写在 `type` 为 `telegram` 
 | `api_base` | absolute URL | `https://api.telegram.org` | Bot API 服务地址，不能带查询串。`http://` 只允许 loopback 地址 |
 | `proxy` | absolute URL | 无 | 访问 Bot API 的 HTTP 或 HTTPS 代理 |
 | `webhook_listen` | 明文监听 URL | 无 | Webhook 模式必填，例如 `http://127.0.0.1:12004`，规则同 `inbound_http_base`。监听 `POST /event` |
+| `trusted_tls_proxy` | boolean | `false` | 确认非本机的 `webhook_listen` 位于受控的代理网络里，开启条件见 [Inbound 网络边界](#inbound-网络边界) |
 
 `secrets.json` 的 `channels.telegram` 里 `bot_token` 必填，只能含字母、数字、下划线、冒号和连字符。Webhook 模式还要有非空的 `webhook_secret_token`。这些字段缺失或写错时，应用启动失败。
 
@@ -253,6 +253,7 @@ Generic 通道让你自己的 Bridge 程序接入。字段写在 `type` 为 `gen
 | 字段 | 类型 | 默认值与范围 | 说明 |
 |---|---|---|---|
 | `listen` | 明文监听 URL | 必填 | 监听地址，例如示例里的 `http://127.0.0.1:12003`，规则同 `inbound_http_base` |
+| `trusted_tls_proxy` | boolean | `false` | 确认非本机的 `listen` 位于受控的代理网络里，开启条件见 [Inbound 网络边界](#inbound-网络边界) |
 | `action_url` | absolute URL | 无 | 仅用 HTTP 收发时，小青把出站动作 `POST` 到这里。`http://` 只允许 loopback 地址 |
 | `ack_timeout_seconds` | number | `10`，`0 < value <= 300` | 等 Bridge 回执最多多少秒，超时按结果未知处理 |
 
