@@ -357,7 +357,7 @@ Pendo、“小青”页和小青观测站的网页都由 Core 提供。插件在
 | `web.port` | `12001`，`1..65535` | 需要登录的页面用的端口。Pendo 在 `/`，“小青”页在 `/xiaoqing/` |
 | `web.secure_cookie` | `false` | 是否给登录 Cookie 加上 Secure（浏览器只在安全连接中发送）。用 HTTPS 部署时设为 `true` |
 
-端口被占用时只有对应的网页打不开，聊天照常工作，原因写在日志的 `web.start_failed` 里。某个站点建不起来记 `web.site_failed`，两个站点声明了同一个路径记 `web.path_taken`，机器人照常运行。公开站点没写 `web_port` 时不启动，日志记 `web.port_missing`；端口超出 `1..65535` 或不是整数时记 `web.start_failed`。观测站的端口见 [XiaoQing Life 的配置字段](../plugins/xiaoqing_life/README.md#配置字段)。
+端口被占用时只有对应的网页打不开，聊天照常工作，原因写在日志的 `web.start_failed` 里。某个站点建不起来记 `web.site_failed`，两个站点声明了同一个路径记 `web.path_taken`，机器人照常运行。公开站点没写 `web_port` 或写成 `0` 时不启动，日志记 `web.port_missing`；其他超出 `1..65535` 或不是整数的值记 `web.start_failed`。观测站的端口见 [XiaoQing Life 的配置字段](../plugins/xiaoqing_life/README.md#配置字段)。
 
 > [!WARNING]
 > `web.host` 不是本机地址时，必须把 `web.secure_cookie` 设为 `true`，否则配置检查不通过，小青不会启动。局域网或公网访问要使用 TLS 反向代理，`secure_cookie` 本身不会为连接加密。
@@ -795,6 +795,7 @@ Core 使用这些顶层字段：
 | `plugins.twitter` | [Twitter 图片](../plugins/twitter/README.md#凭据配置) |
 | `plugins.signin.yingshijufeng` | [影视飓风远端签到](../plugins/signin/README.md#凭据配置) |
 | `plugins.ads_paper` | [ADS Paper](../plugins/ads_paper/README.md#配置与凭据) |
+| `plugins.adnmb.uuid` | [A 岛订阅种子](../plugins/adnmb/README.md#配置与数据) |
 
 另外 `plugins.minecraft.<配置名>` 是 RCON 密码，见 [Minecraft](../plugins/minecraft/README.md#配置)。`plugins.shell` 是命令启用列表，见 [Shell](../plugins/shell/README.md#命令启用与超时)。`plugins.codex` 与公开设置有同名字段时，Codex 使用 secrets 里的值，见 [Codex](../plugins/codex/README.md#基础配置)。QingSSH 的密码由管理员命令 `/ssh add` 写入自己的 secret 命名空间，见 [QingSSH](../plugins/qingssh/README.md#服务器配置)。
 

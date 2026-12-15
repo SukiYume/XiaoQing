@@ -357,7 +357,7 @@ Core serves the web pages of Pendo, the "小青" (XiaoQing) page, and the XiaoQi
 | `web.port` | `12001`, `1..65535` | Port for pages that need a login. Pendo is at `/` and the XiaoQing page is at `/xiaoqing/` |
 | `web.secure_cookie` | `false` | Whether to add Secure to the login cookie. This tells browsers to send it only over a secure connection. Set it to `true` when you deploy with HTTPS |
 
-If a port is in use, only the pages on it are unavailable and chat keeps working. The reason is logged as `web.start_failed`. A site that cannot be built logs `web.site_failed`, and two sites that declare the same path log `web.path_taken`. XiaoQing keeps running in each case. A public site without `web_port` does not start, and the log records `web.port_missing`; a port outside `1..65535` or not an integer logs `web.start_failed`. For the observatory's port, see [XiaoQing Life settings (Chinese)](../../plugins/xiaoqing_life/README.md#配置字段).
+If a port is in use, only the pages on it are unavailable and chat keeps working. The reason is logged as `web.start_failed`. A site that cannot be built logs `web.site_failed`, and two sites that declare the same path log `web.path_taken`. XiaoQing keeps running in each case. A public site without `web_port`, or with `0`, does not start, and the log records `web.port_missing`; any other value outside `1..65535` or not an integer logs `web.start_failed`. For the observatory's port, see [XiaoQing Life settings (Chinese)](../../plugins/xiaoqing_life/README.md#配置字段).
 
 > [!WARNING]
 > If `web.host` is not a loopback address, `web.secure_cookie` must be `true`. Otherwise the configuration is rejected and XiaoQing does not start. For access over a local network or the public internet, use a TLS reverse proxy. `secure_cookie` does not encrypt the connection.
@@ -795,6 +795,7 @@ The example secrets file includes these plugin fields. For what each field means
 | `plugins.twitter` | [Twitter images (Chinese)](../../plugins/twitter/README.md#凭据配置) |
 | `plugins.signin.yingshijufeng` | [Yingshijufeng remote sign-in (Chinese)](../../plugins/signin/README.md#凭据配置) |
 | `plugins.ads_paper` | [ADS Paper (Chinese)](../../plugins/ads_paper/README.md#配置与凭据) |
+| `plugins.adnmb.uuid` | [A-Island subscription seed (Chinese)](../../plugins/adnmb/README.md#配置与数据) |
 
 `plugins.minecraft.<profile>` holds the RCON passwords. See [Minecraft (Chinese)](../../plugins/minecraft/README.md#配置). `plugins.shell` holds the command allowlist. See [Shell (Chinese)](../../plugins/shell/README.md#命令启用与超时). If `plugins.codex` and the public settings have a field with the same name, Codex uses the value from secrets. See [Codex (Chinese)](../../plugins/codex/README.md#基础配置). The administrator command `/ssh add` saves QingSSH passwords in the plugin's own secret namespace. See [QingSSH (Chinese)](../../plugins/qingssh/README.md#服务器配置).
 

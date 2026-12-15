@@ -87,14 +87,6 @@ You don't need to write these dictionaries yourself. Pass the content to one of 
 
 `image()`, `emoji()`, and `audio()` convert local paths to `file://` URIs. `segments()` turns a string into one text segment and returns a list unchanged. `None` and other types become an empty list.
 
-`file_uri_to_path()` does the reverse and turns a `file://` URI from a message segment back into a local path:
-
-```text
-file_uri_to_path(value: str) -> Path | None
-```
-
-It accepts `file:///C:/x`, `file://C:/x`, `file://localhost/x`, and UNC paths. It returns `None` for other URI types.
-
 ```python
 from core.sdk.plugin_base import image, segments, text
 
@@ -107,6 +99,14 @@ reply = [
 # Wrap a plain text reply with segments()
 plain_reply = segments("完成")
 ```
+
+`file_uri_to_path()` does the reverse and turns a `file://` URI from a message segment back into a local path:
+
+```text
+file_uri_to_path(value: str) -> Path | None
+```
+
+It accepts `file:///C:/x`, `file://C:/x`, `file://localhost/x`, and UNC paths. It returns `None` for other URI types.
 
 `qr_image()` imports the QR-code library only when you call it. If the library is missing, it raises `ImportError`. Catch the error and show your own message.
 

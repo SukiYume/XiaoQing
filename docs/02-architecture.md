@@ -228,7 +228,7 @@ Router 根据各插件的 `plugin.json`（Manifest）建立只读命令目录，
 
 启动时，`PluginManager.load_all()` 按目录名顺序读取每个插件的 `plugin.json`，核对清单名与目录名、依赖和服务声明，导入入口模块，建出命令和服务。异步的 `init(context)` 在 30 秒内成功后，命令和服务才发布。某个插件加载失败只记入日志，不影响其余插件。更新插件代码、清单或资源后重启应用。
 
-`runtime/plugin_execution.py` 的 `PluginExecutionGate` 为每个插件设置并发与排队上限。`parallel` 插件按 `parallel_limit` 同时运行，`sequential` 插件每次运行一个入口。排队和执行共享一个截止时刻，队列满会立即拒绝。`sdk/execution.py` 提供共享线程池，同步函数通过 `run_sync()` 在线程中运行；调用被取消或超时后，它继续占用名额直到线程返回。关闭时，Core 先停止接纳新调用并收回命令和服务，取消在途调用并最多等待 `drain_timeout_seconds`，然后调用 `shutdown(context)`。字段和默认值见[插件执行配置](06-configuration.md#插件执行配置)，用户在调用被拒绝或超时时看到什么见[插件执行](08-message-flow.md#8-插件执行)。
+`runtime/plugin_execution.py` 的 `PluginExecutionGate` 为每个插件设置并发与排队上限。`parallel` 插件按 `parallel_limit` 同时运行，`sequential` 插件每次运行一个入口。排队和执行共享一个截止时刻，队列满会立即拒绝。`sdk/execution.py` 提供共享线程池，同步函数通过 `run_sync()` 在线程中运行；调用被取消或超时后，它继续占用名额直到线程返回。关闭时，Core 先停止接纳新调用并收回命令和服务，取消在途调用，所有插件一共最多等待 `drain_timeout_seconds`，然后调用 `shutdown(context)`。字段和默认值见[插件执行配置](06-configuration.md#插件执行配置)，用户在调用被拒绝或超时时看到什么见[插件执行](08-message-flow.md#8-插件执行)。
 
 ---
 

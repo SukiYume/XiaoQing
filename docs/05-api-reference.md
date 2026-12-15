@@ -87,14 +87,6 @@ Segments = list[dict[str, Any]]
 
 `image()`、`emoji()` 和 `audio()` 会把本地路径转换为 `file://` URI。`segments()` 把字符串变成一段文字，列表原样返回，`None` 和其他类型变成空列表。
 
-`file_uri_to_path()` 做相反的转换，把消息段里的 `file://` URI 还原成本地路径：
-
-```text
-file_uri_to_path(value: str) -> Path | None
-```
-
-它接受 `file:///C:/x`、`file://C:/x`、`file://localhost/x` 和 UNC。其他类型的 URI 返回 `None`。
-
 ```python
 from core.sdk.plugin_base import image, segments, text
 
@@ -107,6 +99,14 @@ reply = [
 # 单纯文字回复直接用 segments() 包装
 plain_reply = segments("完成")
 ```
+
+`file_uri_to_path()` 做相反的转换，把消息段里的 `file://` URI 还原成本地路径：
+
+```text
+file_uri_to_path(value: str) -> Path | None
+```
+
+它接受 `file:///C:/x`、`file://C:/x`、`file://localhost/x` 和 UNC。其他类型的 URI 返回 `None`。
 
 `qr_image()` 在你调用时才导入二维码库。没装这个库时会抛出 `ImportError`，你要接住它，换成插件自己的提示。
 
