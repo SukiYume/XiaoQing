@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
 from plugins.codex import artifacts as artifact_module
-from plugins.codex.artifacts import (
-    ArtifactCollectionResult,
-    ArtifactLimits,
-    collect_image_artifacts,
-)
+from plugins.codex.artifacts import ArtifactCollectionResult, collect_image_artifacts
+from plugins.codex.config import CodexPluginConfig, load_plugin_config
+from tests.helpers.settings_snapshot import settings_snapshot
+
+# 默认设置下的扫描和图片预算；个别测试用 replace() 收紧其中一项
+CONFIG = load_plugin_config(settings_snapshot(), data_dir=Path("plugin-data"))
 
 
 def _save_png(path: Path, *, size: tuple[int, int] = (8, 8), color: str = "red") -> None:
@@ -38,7 +40,7 @@ def _paths(base: Path) -> tuple[Path, Path, Path, Path]:
 def _collect(
     base: Path,
     *,
-    limits: ArtifactLimits            = ArtifactLimits(),
+    config: CodexPluginConfig         = CONFIG,
     final_text: str                   = "",
     referenced_paths: tuple[str, ...] = (),
 ) -> ArtifactCollectionResult:
@@ -50,7 +52,7 @@ def _collect(
         artifact_dir     = artifact_dir,
         session_dir      = session_dir,
         job_id           = 1,
-        limits           = limits,
+        config           = config,
     )
 
 
@@ -101,7 +103,7 @@ def test_enforces_pixel_and_frame_limits(tmp_path):
     _, _, pixel_artifacts, _ = _paths(pixel_base)
     _save_png(pixel_artifacts / "large.png", size=(20, 20))
 
-    pixel_result = _collect(pixel_base, limits=ArtifactLimits(max_pixels=399))
+    pixel_result = _collect(pixel_base, config=replace(CONFIG, max_image_pixels=399))
 
     assert len(pixel_result.artifacts) == 0
     assert pixel_result.reasons["pixel_limit"] == 1
@@ -110,7 +112,7 @@ def test_enforces_pixel_and_frame_limits(tmp_path):
     _, _, frame_artifacts, _ = _paths(frame_base)
     _save_gif(frame_artifacts / "animated.gif", frames=3)
 
-    frame_result = _collect(frame_base, limits=ArtifactLimits(max_frames=2))
+    frame_result = _collect(frame_base, config=replace(CONFIG, max_image_frames=2))
 
     assert len(frame_result.artifacts) == 0
     assert frame_result.reasons["frame_limit"] == 1
@@ -123,7 +125,7 @@ def test_enforces_single_and_total_byte_limits(tmp_path):
     _save_png(single_source, size=(16, 16))
 
     single_result = _collect(
-        single_base, limits=ArtifactLimits(max_single_bytes=single_source.stat().st_size - 1)
+        single_base, config=replace(CONFIG, max_image_bytes=single_source.stat().st_size - 1)
     )
 
     assert len(single_result.artifacts) == 0
@@ -136,7 +138,9 @@ def test_enforces_single_and_total_byte_limits(tmp_path):
     _save_png(first, size=(16, 16), color="red")
     _save_png(second, size=(16, 16), color="blue")
 
-    total_result = _collect(total_base, limits=ArtifactLimits(max_total_bytes=first.stat().st_size))
+    total_result = _collect(
+        total_base, config=replace(CONFIG, max_image_total_bytes=first.stat().st_size)
+    )
 
     assert len(total_result.artifacts) == 1
     assert total_result.dropped_count == 1
@@ -149,7 +153,7 @@ def test_scan_entry_and_depth_limits_are_bounded_and_reported(tmp_path):
     _save_png(entry_artifacts / "a.png")
     _save_png(entry_artifacts / "b.png")
 
-    entry_result = _collect(entry_base, limits=ArtifactLimits(scan_max_entries=1))
+    entry_result = _collect(entry_base, config=replace(CONFIG, artifact_scan_max_entries=1))
 
     assert len(entry_result.artifacts) <= 1
     assert entry_result.scan_truncated is True
@@ -159,7 +163,7 @@ def test_scan_entry_and_depth_limits_are_bounded_and_reported(tmp_path):
     _, _, depth_artifacts, _ = _paths(depth_base)
     _save_png(depth_artifacts / "nested" / "inside.png")
 
-    depth_result = _collect(depth_base, limits=ArtifactLimits(scan_max_depth=0))
+    depth_result = _collect(depth_base, config=replace(CONFIG, artifact_scan_max_depth=0))
 
     assert len(depth_result.artifacts) == 0
     assert depth_result.scan_truncated is True

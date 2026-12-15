@@ -37,7 +37,7 @@ from core.shared.constants import now_in_configured_timezone
 from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent, log_scope
 
-from .artifacts import ArtifactLimits, CodexImageArtifact, collect_image_artifacts
+from .artifacts import CodexImageArtifact, collect_image_artifacts
 from .config import LABEL_PATTERN, CodexPluginConfig, load_plugin_config
 from .paths import CwdError, normalize_cwd
 from .runner import CodexRunner, CodexRunResult
@@ -193,18 +193,6 @@ class CodexQueueManager:
 
     def _conversation_path(self, label: str) -> Path:
         return self._session_dir(label) / "conversation.jsonl"
-
-    def _artifact_limits(self) -> ArtifactLimits:
-        config = self.config
-        return ArtifactLimits(
-            scan_max_entries = config.artifact_scan_max_entries,
-            scan_max_depth   = config.artifact_scan_max_depth,
-            max_artifacts    = config.max_image_artifacts,
-            max_single_bytes = config.max_image_bytes,
-            max_total_bytes  = config.max_image_total_bytes,
-            max_pixels       = config.max_image_pixels,
-            max_frames       = config.max_image_frames,
-        )
 
     def _disk_usage_bytes(self, *, max_bytes: int | None = None) -> int:
         total = 0
@@ -681,7 +669,7 @@ class CodexQueueManager:
                     artifact_dir     = artifact_dir,
                     session_dir      = self._session_dir(label),
                     job_id           = job.job_id,
-                    limits           = self._artifact_limits(),
+                    config           = self.config,
                 )
                 job.image_artifacts         = collection.artifacts
                 job.artifact_dropped_count  = collection.dropped_count

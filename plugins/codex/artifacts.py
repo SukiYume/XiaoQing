@@ -22,6 +22,8 @@ from core.shared.image_validation import (
 )
 from core.shared.text import has_control_characters
 
+from .config import CodexPluginConfig
+
 IMAGE_EXTENSIONS          = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 MARKDOWN_IMAGE_RE         = re.compile(r"!\[[^\]]*\]\(([^)\n]+)\)")
 IMAGE_LINE_RE             = re.compile(r"(?im)^\s*(?:图片|image|img|artifact)\s*[:：]\s*(.+?)\s*$")
@@ -37,19 +39,6 @@ class CodexImageArtifact:
     absolute_path: str
     source       : str
     original_path: str
-
-
-@dataclass(frozen=True)
-class ArtifactLimits:
-    """单次制品收集的硬预算。``scan_max_depth=0`` 只扫描制品根目录中的文件，不向下递归。"""
-
-    scan_max_entries: int = 512
-    scan_max_depth  : int = 8
-    max_artifacts   : int = 16
-    max_single_bytes: int = 16 * 1024 * 1024
-    max_total_bytes : int = 64 * 1024 * 1024
-    max_pixels      : int = 40_000_000
-    max_frames      : int = 120
 
 
 @dataclass
@@ -123,7 +112,7 @@ def _resolve_image_path(raw_value: str, *, cwd: Path, artifact_dir: Path) -> Pat
 
 
 def _artifact_images(
-    artifact_dir: Path, limits: ArtifactLimits, reasons: Counter[str]
+    artifact_dir: Path, config: CodexPluginConfig, reasons: Counter[str]
 ) -> list[Path]:
     """按条目数和深度预算扫描本任务目录，不跟随任何链接。"""
 
@@ -141,7 +130,7 @@ def _artifact_images(
         try:
             with os.scandir(directory) as entries:
                 for entry in entries:
-                    if scanned >= limits.scan_max_entries:
+                    if scanned >= config.artifact_scan_max_entries:
                         reasons["scan_max_entries"] += 1
                         return sorted(paths, key=lambda item: str(item).casefold())
                     scanned += 1
@@ -150,7 +139,7 @@ def _artifact_images(
                         if is_image:
                             reasons["symlink"] += 1
                     elif entry.is_dir(follow_symlinks=False):
-                        if depth >= limits.scan_max_depth:
+                        if depth >= config.artifact_scan_max_depth:
                             reasons["scan_max_depth"] += 1
                         else:
                             directories.append((Path(entry.path), depth + 1))
@@ -199,15 +188,15 @@ def _safe_open_source(source_path: Path) -> tuple[int, os.stat_result]:
     return source_fd, opened
 
 
-def _check_copy_budget(size: int, *, committed_bytes: int, limits: ArtifactLimits) -> None:
-    if size > limits.max_single_bytes:
+def _check_copy_budget(size: int, *, committed_bytes: int, config: CodexPluginConfig) -> None:
+    if size > config.max_image_bytes:
         raise _ArtifactRejected("single_bytes_limit")
-    if committed_bytes + size > limits.max_total_bytes:
+    if committed_bytes + size > config.max_image_total_bytes:
         raise _ArtifactRejected("total_bytes_limit")
 
 
 def _copy_validated_image(
-    source_path: Path, destination: Path, *, limits: ArtifactLimits, committed_bytes: int
+    source_path: Path, destination: Path, *, config: CodexPluginConfig, committed_bytes: int
 ) -> int:
     """复制并校验一张图片，返回字节数；不合格时抛出 ``_ArtifactRejected``。"""
 
@@ -215,7 +204,7 @@ def _copy_validated_image(
     temp_fd  : int | None  = None
     temp_path: Path | None = None
     try:
-        _check_copy_budget(initial.st_size, committed_bytes=committed_bytes, limits=limits)
+        _check_copy_budget(initial.st_size, committed_bytes=committed_bytes, config=config)
         temp_fd, raw_temp_path = tempfile.mkstemp(
             prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
         )
@@ -223,16 +212,16 @@ def _copy_validated_image(
         copied_bytes = 0
         while chunk := os.read(source_fd, COPY_CHUNK_BYTES):
             copied_bytes += len(chunk)
-            _check_copy_budget(copied_bytes, committed_bytes=committed_bytes, limits=limits)
+            _check_copy_budget(copied_bytes, committed_bytes=committed_bytes, config=config)
             os.write(temp_fd, chunk)
         try:
             validate_image_fd(
                 temp_fd,
                 expected_suffix = source_path.suffix.lower(),
                 limits          = ImageValidationLimits(
-                    max_bytes  = limits.max_single_bytes,
-                    max_pixels = limits.max_pixels,
-                    max_frames = limits.max_frames,
+                    max_bytes  = config.max_image_bytes,
+                    max_pixels = config.max_image_pixels,
+                    max_frames = config.max_image_frames,
                 ),
             )
         except ImageValidationError as exc:
@@ -261,14 +250,14 @@ def _copy_validated_image(
 def collect_image_artifacts(
     final_text: str,
     *,
-    referenced_paths: Sequence[str] = (),
+    referenced_paths: Sequence[str],
     cwd: Path,
     artifact_dir: Path,
     session_dir: Path,
     job_id: int,
-    limits: ArtifactLimits,
+    config: CodexPluginConfig,
 ) -> ArtifactCollectionResult:
-    """收集显式引用或本任务目录中的图片，复制到会话的 ``images`` 归档目录。"""
+    """收集显式引用或本任务目录中的图片，按 ``config`` 里的扫描和图片预算复制到会话的 ``images`` 归档目录。"""
 
     archive_dir = session_dir / "images"
     archive_dir.mkdir(parents=True, exist_ok=True)
@@ -287,7 +276,7 @@ def collect_image_artifacts(
         if resolved is not None and _path_key(resolved) not in seen:
             seen.add(_path_key(resolved))
             candidates.append((resolved, "reference", _clean_path_text(raw_value)))
-    for path in _artifact_images(artifact_dir, limits, reasons):
+    for path in _artifact_images(artifact_dir, config, reasons):
         if _path_key(path) not in seen:
             seen.add(_path_key(path))
             candidates.append((path, "artifact", str(path)))
@@ -295,7 +284,7 @@ def collect_image_artifacts(
     artifacts: list[CodexImageArtifact] = []
     committed_bytes                     = 0
     for source_path, source, original_path in candidates:
-        if len(artifacts) >= limits.max_artifacts:
+        if len(artifacts) >= config.max_image_artifacts:
             reasons["artifact_count_limit"] += 1
             continue
 
@@ -308,7 +297,7 @@ def collect_image_artifacts(
         destination = archive_dir / name
         try:
             committed_bytes += _copy_validated_image(
-                source_path, destination, limits=limits, committed_bytes=committed_bytes
+                source_path, destination, config=config, committed_bytes=committed_bytes
             )
         except _ArtifactRejected as exc:
             reasons[exc.reason] += 1
