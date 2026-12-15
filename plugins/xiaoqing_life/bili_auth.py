@@ -131,9 +131,6 @@ class BiliCredential:
         document = self._document()
         return build_cookie_header(document["cookies"]) if document else ""
 
-    def usable(self) -> bool:
-        return bool(self.cookie_header())
-
     def info(self) -> dict[str, Any]:
         """账号名、保存时间、发起人 ID；不含任何 Cookie 值。"""
 

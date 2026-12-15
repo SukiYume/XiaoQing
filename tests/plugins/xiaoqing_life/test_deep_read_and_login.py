@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import random
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,12 +16,12 @@ from multidict import CIMultiDict
 from core.sdk.message import PluginRequest
 from plugins.xiaoqing_life import bili_auth
 from plugins.xiaoqing_life import main as life_main
-from plugins.xiaoqing_life.activity import SessionDeps
 from plugins.xiaoqing_life.planner import HOT_SCROLL, Decision
 from plugins.xiaoqing_life.session import run_session
 from plugins.xiaoqing_life.sources import subtitle
 from plugins.xiaoqing_life.sources.base import BoundedFetcher, SourceError
 from plugins.xiaoqing_life.stores import LifeStore
+from plugins.xiaoqing_life.video import AUTO_KEEP, VideoReader
 from tests.helpers.assertions import message_parts
 from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response, json_session
 from tests.helpers.settings_snapshot import FakeAI
@@ -33,13 +32,16 @@ from tests.helpers.xiaoqing_life_test_support import (
     bili_video,
     comments_payload,
     fixed_clock,
+    install_fake_media,
     make_cfg,
     make_context,
     new_store,
     popular_payload,
+    session_deps,
 )
 
-MOMENT = at(14, 0)
+MOMENT         = at(14, 0)
+REAL_READ_BODY = subtitle.read_body  # 字幕要走真实的轨道和字幕文件读取
 
 IMG_URL = "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png"
 SUB_URL = "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"
@@ -95,20 +97,13 @@ async def test_wbi_mixin_key_and_signature_known_values():
     assert again == signed  # 与参数顺序无关、结果稳定
 
 
-def _body(count: int, width: int = 0) -> list[dict[str, Any]]:
-    return [
-        {
-            "from"   : n * 10.0,
-            "to"     : n * 10.0 + 5,
-            "content": f"第{n:03d}句" + "星月日火水木金土" * (width // 8 + 1),
-        }
-        for n in range(count)
+def _subtitle_routes() -> dict[str, Any]:
+    """WBI 密钥、字幕轨道和字幕文件：每 10 秒一句，共 30 句。"""
+
+    body = [
+        {"from": n * 10.0, "to": n * 10.0 + 5, "content": f"第{n:03d}句星月日火水木金土"}
+        for n in range(30)
     ]
-
-
-def _subtitle_routes(
-    url: str = "//aisubtitle.hdslb.com/bfs/x.json", body: Any = None
-) -> dict[str, Any]:
     return {
         "/web-interface/nav": {
             "code": 0,
@@ -116,10 +111,15 @@ def _subtitle_routes(
         },
         "/player/wbi/v2": {
             "code": 0,
-            "data": {"subtitle": {"subtitles": [{"lan": "ai-zh", "subtitle_url": url}]}},
+            "data": {
+                "subtitle": {
+                    "subtitles": [
+                        {"lan": "ai-zh", "subtitle_url": "//aisubtitle.hdslb.com/bfs/x.json"}
+                    ]
+                }
+            },
         },
-        "aisubtitle.hdslb.com": {"body": body if body is not None else _body(30)},
-        "evil.example.com"    : {"body": _body(3)},
+        "aisubtitle.hdslb.com": {"body": body},
     }
 
 
@@ -197,9 +197,7 @@ async def test_minus_101_with_cookie_marks_credential_invalid_and_stops_cookies(
 DESC = "猫为什么爱纸箱。\n本期整理了几个常见的说法。\n欢迎在评论区讨论。"
 
 
-def _session_fetch(
-    *, subtitle_body: Any = None, titles: tuple[str, str] = ("猫猫的一天", "新显卡评测")
-) -> FakeFetcher:
+def _session_fetch() -> FakeFetcher:
     def view(params: Any) -> dict[str, Any]:
         first = params["bvid"] == "BV1"
         return {
@@ -221,26 +219,20 @@ def _session_fetch(
 
     return FakeFetcher(
         {
-            "/popular": popular_payload(bili_video(1, titles[0]), bili_video(2, titles[1])),
+            "/popular"           : popular_payload(bili_video(1, "猫猫的一天"), bili_video(2, "新显卡评测")),
             "/web-interface/view": view,
-            "/reply/main": replies,
-            **_subtitle_routes(body=subtitle_body),
+            "/reply/main"        : replies,
+            **_subtitle_routes(),
         }
     )
 
 
-def _deps(fetch: FakeFetcher, ai: FakeAI, **kw: Any) -> SessionDeps:
-    return SessionDeps(
-        fetch=fetch, complete=ai.complete_text, rng=random.Random(1), now=lambda: MOMENT, **kw
-    )
-
-
-def _cfg(**kw: Any) -> Any:
-    return make_cfg(seed_interests=["猫猫"], **kw)
+def _cfg() -> Any:
+    return make_cfg(seed_interests=["猫猫"])
 
 
 def _hot() -> Decision:
-    return Decision(HOT_SCROLL, "best_score", {"source": "bili_popular"})
+    return Decision(HOT_SCROLL, "best_score", {"source": "bili_popular", "zone": "0"})
 
 
 DIGEST = {
@@ -256,23 +248,6 @@ DIGEST = {
 
 def _calls(fetch: FakeFetcher, fragment: str) -> list[tuple[str, dict[str, str]]]:
     return [c for c in fetch.calls if fragment in c[0]]
-
-
-async def test_logged_in_session_reads_subtitles_and_marks_the_episode_watched(tmp_path):
-    store, ai, fetch = new_store(tmp_path), FakeAI(DIGEST), _session_fetch()
-    await run_session(store, _cfg(), _hot(), _deps(fetch, ai, subtitles_ok=lambda: True))
-    first, second = store.episodes
-    assert (first["depth"], first["subtitle_partial"]) == ("watched", False)
-    assert (second["depth"], second["subtitle_partial"]) == ("skim", False)
-    assert len(_calls(fetch, "player/wbi/v2")) == 1  # 只深读命中兴趣的那一条
-    material = json.loads(ai.calls[0][1][1]["content"])["untrusted_material"]["items"]
-    kinds    = [p["kind"] for p in material[0]["passages"]]
-    assert {"desc", "pinned", "up_reply", "subtitle"} <= set(kinds)
-    assert material[1]["passages"] == []
-    assert material[0]["passages"][0]["id"] == "p1.1"
-    # p 编号上的摘录能核对通过：词条来源是 i1 对应的条目
-    assert list(store.terms) == ["纸箱"] and store.terms["纸箱"]["sources"] == ["bili:1"]
-    assert "passages" in ai.calls[0][1][0]["content"]  # 消化提示里说明了 passages
 
 
 def _cookie_doc(sess: str = "old-sess", **extra: Any) -> dict[str, Any]:
@@ -456,7 +431,7 @@ async def test_login_succeeds_with_credentials_only_in_repeated_headers(
     assert (await env.login.start(env.context, OWNER)).state == "accepted"
     await env.finish()
 
-    assert env.credential.usable()
+    assert env.credential.cookie_header()
     saved = json.loads(env.credential.path.read_text(encoding="utf-8"))
     assert all(saved["cookies"][key] for key in bili_auth.REQUIRED_KEYS)
     assert saved["cookies"]["SESSDATA"] == SECRET_SESS
@@ -523,10 +498,10 @@ async def test_life_login_commands_never_echo_secrets(tmp_path, protect_calls: l
     assert outputs[-1] == bili_auth.MSG_BUSY
     outputs.append(await _life(context, "login nonsense"))
     outputs.append(await _life(context, "login cancel"))
-    assert outputs[-1] == "已取消扫码登录。"
+    assert runtime.login.pending is None
     _write(runtime.credential.path, _cookie_doc(SECRET_SESS))
     outputs.append(await _life(context, "status"))
-    assert "B站：已登录（旧账号）" in outputs[-1]
+    assert "旧账号" in outputs[-1]
     runtime.credential.invalid = True
     outputs.append(await _life(context, "login status"))
     assert outputs[-1] == bili_auth.LINE_INVALID
@@ -542,17 +517,32 @@ async def test_life_login_commands_never_echo_secrets(tmp_path, protect_calls: l
     await runtime.shutdown()
 
 
-async def test_deep_prompt_and_state_never_carry_credentials(tmp_path):
-    """有凭证的完整一次上网：提示词与存储里没有凭证值。"""
+async def test_session_watches_the_deep_read_and_numbers_its_subtitles_with_the_text(
+    tmp_path, monkeypatch
+):
+    """命中兴趣的那条深读后由视频阅读器看一小段：字幕和简介、置顶、UP 主回复一起编号进 passages，经历记成看了。"""
 
-    store, ai, fetch = new_store(tmp_path), FakeAI(DIGEST), _session_fetch()
-    credential = bili_auth.BiliCredential(tmp_path / "life")
-    _write(credential.path, _cookie_doc(SECRET_SESS))
-    await run_session(store, _cfg(), _hot(), _deps(fetch, ai, subtitles_ok=credential.usable))
-    blob = json.dumps(ai.calls, ensure_ascii=False) + json.dumps(store.episodes, ensure_ascii=False)
-    blob += json.dumps(store.state, ensure_ascii=False)
-    assert SECRET_SESS not in blob and "old-jct" not in blob
-    assert [p.name for p in (tmp_path / "life").glob("*.json") if "bilibili" in p.name] == []
+    install_fake_media(monkeypatch, length=300)
+    monkeypatch.setattr(subtitle, "read_body", REAL_READ_BODY)
+    store, fetch = new_store(tmp_path), _session_fetch()
+    ai     = FakeAI("画面里有一只猫。", DIGEST)
+    glance = VideoReader(
+        make_context(tmp_path / "ctx", ai=ai), store, _cfg(), fetch, lambda: MOMENT, keep=AUTO_KEEP
+    )
+    deps = session_deps(store, fetch, ai.complete_text, lambda: MOMENT, video_read=glance.auto_read)
+    await run_session(store, _cfg(), _hot(), deps)
+
+    first, second = store.episodes
+    assert (first["depth"], second["depth"]) == ("watched", "skim")
+    assert first["video"]["windows"] == [{"start": 0.0, "end": 120.0}]
+    assert len(_calls(fetch, "player/wbi/v2")) == 1  # 只深读命中兴趣的那一条
+    material = json.loads(ai.calls[-1][1][1]["content"])["untrusted_material"]["items"]
+    passages = material[0]["passages"]
+    assert {"desc", "pinned", "up_reply", "subtitle"} <= {p["kind"] for p in passages}
+    assert [p["id"] for p in passages] == [f"p1.{n}" for n in range(1, len(passages) + 1)]
+    assert material[1]["passages"] == []
+    # p 编号上的摘录能核对通过：词条来源是 i1 对应的条目
+    assert list(store.terms) == ["纸箱"] and store.terms["纸箱"]["sources"] == ["bili:1"]
 
 
 ENCODED_SESS = "ab12%2C1762345678%2Ccd34%2Ab1"

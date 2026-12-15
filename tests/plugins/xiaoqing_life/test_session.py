@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import random
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +26,7 @@ from tests.helpers.xiaoqing_life_test_support import (
     make_cfg,
     new_store,
     popular_payload,
+    session_deps,
     thread_row,
 )
 from tests.helpers.xiaoqing_life_test_support import life_store as life_store
@@ -75,7 +75,6 @@ DIGEST = {
         "done_when" : "知道猫爱钻纸箱的原因",
         "kind"      : "fact",
         "next_query": "猫 纸箱 原因",
-        "note"      : "",
         "refs"      : ["i1"],
     },
 }
@@ -97,24 +96,17 @@ def _fetch(**extra: Any) -> FakeFetcher:
     return FakeFetcher(routes)
 
 
-def _deps(fetch: FakeFetcher, ai: FakeAI, **kw: Any) -> SessionDeps:
-    return SessionDeps(
-        fetch    = fetch,
-        complete = ai.complete_text,
-        rng      = random.Random(1),
-        now      = lambda: MOMENT,
-        persona  = "你是小青。",
-        **kw,
-    )
+def _deps(store: LifeStore, fetch: FakeFetcher, ai: FakeAI) -> SessionDeps:
+    return session_deps(store, fetch, ai.complete_text, lambda: MOMENT, persona="你是小青。")
 
 
 def _hot() -> Decision:
-    return Decision(HOT_SCROLL, "best_score", {"source": "bili_popular"})
+    return Decision(HOT_SCROLL, "best_score", {"source": "bili_popular", "zone": "0"})
 
 
 async def test_successful_session_lands_everything_with_evidence(tmp_path):
     store, ai = new_store(tmp_path), FakeAI(DIGEST)
-    outcome = await run_session(store, make_cfg(), _hot(), _deps(_fetch(), ai))
+    outcome = await run_session(store, make_cfg(), _hot(), _deps(store, _fetch(), ai))
 
     assert (outcome.status, outcome.episodes, outcome.terms) == ("ok", 2, 1)
     assert len(ai.calls) == 1 and ai.calls[0][0] == "reasoning"
@@ -150,8 +142,8 @@ async def test_successful_session_lands_everything_with_evidence(tmp_path):
 
 async def test_second_run_with_only_seen_items_makes_no_model_call(tmp_path):
     store, ai = new_store(tmp_path), FakeAI(DIGEST)
-    await run_session(store, make_cfg(), _hot(), _deps(_fetch(), ai))
-    outcome = await run_session(store, make_cfg(), _hot(), _deps(_fetch(), ai))
+    await run_session(store, make_cfg(), _hot(), _deps(store, _fetch(), ai))
+    outcome = await run_session(store, make_cfg(), _hot(), _deps(store, _fetch(), ai))
     assert outcome.reason == "all_seen" and len(ai.calls) == 1
     assert len(store.episodes) == 2 and store.state["llm_calls_today"] == 1
 
@@ -178,7 +170,7 @@ async def test_hot_scroll_falls_back_to_the_next_enabled_source(tmp_path):
             },
         }
     )
-    outcome = await run_session(store, make_cfg(), _hot(), _deps(fetch, ai))
+    outcome = await run_session(store, make_cfg(), _hot(), _deps(store, fetch, ai))
     assert outcome.status == "ok" and outcome.items == 1
     assert set(store.seen) == {"zhihu_hot:5"}
     assert blocked not in str(ai.calls)
@@ -187,7 +179,7 @@ async def test_hot_scroll_falls_back_to_the_next_enabled_source(tmp_path):
 @pytest.mark.parametrize("reply", [RuntimeError("boom"), "不是 json", ""])
 async def test_model_failure_or_garbage_yields_no_learning_but_burns_budget(tmp_path, reply: Any):
     store, ai = new_store(tmp_path), FakeAI(reply)
-    outcome = await run_session(store, make_cfg(), _hot(), _deps(_fetch(), ai))
+    outcome = await run_session(store, make_cfg(), _hot(), _deps(store, _fetch(), ai))
     assert outcome.status == "failed"
     assert (
         store.episodes == []
@@ -202,7 +194,7 @@ async def test_model_failure_or_garbage_yields_no_learning_but_burns_budget(tmp_
 async def test_exhausted_daily_model_budget_makes_no_call(tmp_path):
     store, ai = new_store(tmp_path), FakeAI(DIGEST)
     outcome = await run_session(
-        store, make_cfg(max_llm_calls_per_day=0), _hot(), _deps(_fetch(), ai)
+        store, make_cfg(max_llm_calls_per_day=0), _hot(), _deps(store, _fetch(), ai)
     )
     assert outcome.status == "skipped" and ai.calls == [] and store.episodes == []
 
@@ -244,13 +236,12 @@ async def test_research_reading_becomes_a_cited_finding_in_the_evening_dossier(t
         ],
         "findings": [{"text": "纸箱让猫有安全感", "quote": "猫咪为什么爱钻纸箱", "refs": ["i1"]}],
         "status"  : "progress",
-        "next"    : {"action": "stop"},
     }
     fetch = FakeFetcher(
         {**_search(_video(7, "猫咪为什么爱钻纸箱")), "/reply/main": comments_payload()}
     )
     await run_session(
-        store, make_cfg(thread_max_steps=3), _continue(), _deps(fetch, FakeAI(digest))
+        store, make_cfg(thread_max_steps=3), _continue(), _deps(store, fetch, FakeAI(digest))
     )
     thread = store.threads[0]
     assert thread["steps"] == 3 and thread["status"] == "reviewing"
@@ -319,7 +310,7 @@ async def test_research_reading_becomes_a_cited_finding_in_the_evening_dossier(t
         reopened,
         make_cfg(),
         Decision(WORK_ON, "整理手记", {"work_id": work["id"]}),
-        _deps(_fetch(), editor),
+        _deps(reopened, _fetch(), editor),
     )
     (saved,) = new_store(tmp_path).works
     assert [entry["text"] for entry in saved["entries"]] == ["纸箱给猫咪安全感"]
@@ -338,7 +329,7 @@ async def test_term_lookup_verifies_slang_and_settles_the_queue(store):
     ai       = FakeAI()
     decision = Decision(TERM_LOOKUP, "best_score", {"terms": ["哈基米", "普通词", "超时词"]})
     outcome  = await run_session(
-        store, make_cfg(), decision, _deps(FakeFetcher({"Baike": baike}), ai)
+        store, make_cfg(), decision, _deps(store, FakeFetcher({"Baike": baike}), ai)
     )
     assert outcome.terms == 1 and ai.calls == []  # 查词不调模型
     entry = store.terms["哈基米"]
@@ -358,16 +349,16 @@ async def test_logs_never_contain_external_text(tmp_path, caplog):
     digest = {"looked_at": [{"item": "i1", "reaction": f"想法{canary}", "feeling": "like"}]}
     store, ai = new_store(tmp_path), FakeAI(digest, RuntimeError(canary))
     with caplog.at_level("DEBUG"):
-        await run_session(store, make_cfg(), _hot(), _deps(fetch, ai))
+        await run_session(store, make_cfg(), _hot(), _deps(store, fetch, ai))
         down = FakeFetcher({"/popular": SourceError(canary, "Timeout")})
-        await run_session(store, make_cfg(), _hot(), _deps(down, ai))
+        await run_session(store, make_cfg(), _hot(), _deps(store, down, ai))
         failed = FakeFetcher(
             {
                 "/popular"   : popular_payload(bili_video(2, "另一个")),
                 "/reply/main": comments_payload(),
             }
         )
-        await run_session(store, make_cfg(), _hot(), _deps(failed, ai))
+        await run_session(store, make_cfg(), _hot(), _deps(store, failed, ai))
     assert caplog.records
     assert all(canary not in record.getMessage() for record in caplog.records)
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import random
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -13,7 +12,6 @@ import pytest
 
 from core.shared.bounded_http import UnsafeUrlError
 from plugins.xiaoqing_life import memes, planner, wind_down
-from plugins.xiaoqing_life.activity import SessionDeps
 from plugins.xiaoqing_life.session import run_session
 from plugins.xiaoqing_life.sources.base import SourceComment, SourceItem
 from plugins.xiaoqing_life.stores import LifeStore
@@ -29,6 +27,7 @@ from tests.helpers.xiaoqing_life_test_support import (
     make_cfg,
     new_store,
     popular_payload,
+    session_deps,
     thread_row,
 )
 from tests.helpers.xiaoqing_life_test_support import life_store as life_store
@@ -63,12 +62,10 @@ async def test_session_watches_clicked_videos_and_tells_her_the_dense_moment(sto
     }
     fetch = FakeFetcher(routes)
 
-    ai   = FakeAI({"looked_at": [{"item": "i1", "reaction": "不错", "feeling": "like"}]})
-    deps = SessionDeps(
-        fetch=fetch, complete=ai.complete_text, rng=random.Random(1), now=lambda: MOMENT
-    )
+    ai       = FakeAI({"looked_at": [{"item": "i1", "reaction": "不错", "feeling": "like"}]})
+    decision = planner.Decision("hot_scroll", "s", {"source": "bili_popular", "zone": "0"})
     await run_session(
-        store, make_cfg(), planner.Decision("hot_scroll", "s", {"source": "bili_popular"}), deps
+        store, make_cfg(), decision, session_deps(store, fetch, ai.complete_text, lambda: MOMENT)
     )
     episode = store.episodes[0]
     assert episode["uploader"] == "UP主甲"

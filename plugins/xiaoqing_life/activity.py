@@ -66,18 +66,17 @@ class SessionDeps:
     complete    : Complete
     rng         : random.Random
     now         : Callable[[], datetime]
-    persona     : str  = ""
-    reasoning_ok: bool = True
+    persona     : str
+    reasoning_ok: bool
     # 她此刻的作息活动文字（"上课" "睡觉"），进入消化提示让感想贴合当下状态。
-    activity_text: str = ""
-    # 梗图用：下载并校验图片、视觉判定；缺省时不收梗图。
-    download: Download | None                                         = None
-    vision  : Callable[[list[dict[str, Any]]], Awaitable[str]] | None = None
-    # 文字深读读字幕前检查 B站 凭证；``video_read`` 是自动上网点开时看一小段，``watch_reader`` 是朋友
-    # 请她看时用的阅读器（给睡前整理留的预算更少）。两者自行取字幕、在缺字幕时转写语音。
-    subtitles_ok: Callable[[], bool]                                   = lambda: False
-    video_read  : Callable[[SourceItem], Awaitable[SourceItem]] | None = None
-    watch_reader: VideoReader | None                                   = None
+    activity_text: str
+    # 梗图用：下载并校验图片、视觉判定；没开梗图或没配视觉模型时为 None，不收梗图。
+    download: Download | None
+    vision  : Callable[[list[dict[str, Any]]], Awaitable[str]] | None
+    # ``video_read`` 是自动上网点开时看一小段，``watch_reader`` 是朋友请她看时用的阅读器（给睡前整理
+    # 留的预算更少）。两者自行取字幕、在缺字幕时转写语音。
+    video_read  : Callable[[SourceItem], Awaitable[SourceItem]]
+    watch_reader: VideoReader
 
 
 @dataclass(slots=True)

@@ -213,7 +213,6 @@ async def _browse(
         fresh,
         fetching.interest_topics(store, cfg, span[0]),
         novel_text = fetching.recent_text(store, span[0]) if decision.choice == HOT_SCROLL else "",
-        subtitles  = cfg.source_on("bili_subtitles") and deps.subtitles_ok(),
         video_read = deps.video_read,
     )
     result, reason = await _digest(

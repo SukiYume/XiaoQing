@@ -43,7 +43,7 @@ async def gather(cfg: LifeConfig, deps: SessionDeps, link: str) -> SourceItem:
     item    = await media.resolve(deps.fetch, media.parse_request(link), blocked)
     item    = await watch.watch(deps.fetch, item, 1, blocked)
     item, page = await fetching.with_comments(cfg, deps.fetch, item, 1, size=COMMENTS_FETCH)
-    return await deep.deep_read(deps.fetch, item, 1, blocked, subtitles=False, reply_page=page)
+    return deep.deep_read(item, 1, blocked, page)
 
 
 async def digest_watch(
@@ -189,13 +189,12 @@ async def run(
         await store.mutate(lambda s: _finish(s, request_id, earlier["id"], decision, real))
         return SessionOutcome("ok", "watched_before", items=1)
     # 按看视频那份预算剩下的挑几段看；一段也看不起时只凭简介、弹幕和评论区
-    reader = deps.watch_reader
-    width  = float(cfg.watch_window_seconds)
-    count  = min(cfg.watch_windows, reader.affordable(width)) if reader is not None else 0
-    if reader is not None and count >= 1:
+    width = float(cfg.watch_window_seconds)
+    count = min(cfg.watch_windows, deps.watch_reader.affordable(width))
+    if count >= 1:
         marks   = [*comment_times(item), *item.peaks]
         windows = plan_windows(float(item.duration_s), marks, count, width)
-        item = await reader.read(item, windows, frames=WATCH_FRAMES)
+        item = await deps.watch_reader.read(item, windows, frames=WATCH_FRAMES)
     # 整理并提交
     result, reason = await digest_watch(store, cfg, deps, item, day, counter=WATCH_CALLS)
     if result is None:

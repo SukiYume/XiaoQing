@@ -1,24 +1,18 @@
-"""深读：把“扫了一眼”的 B 站条目读深一点——简介全文、UP 主置顶 / 回复、字幕。
+"""深读：把“扫了一眼”的 B 站条目读深一点——简介全文、UP 主置顶 / 回复；字幕、画面和语音由
+``video.VideoReader`` 读。
 
-读到多少说多少：有字幕段的条目是“跟着字幕看了”（``subtitle_partial`` 记是否节选），有其他
-段的是“认真读了”，什么都没有就还是“扫了一眼”。任何一步失败只是少一块，不抛错。
+读到多少说多少（``depth_of``）：取得视频内容或字幕的条目是“看了”，只有文字段的是“认真读了”，什么都
+没有就还是“扫了一眼”。
 """
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any
 
-from core.shared.log import LogEvent
-
 from ..safety import is_blocked
-from . import subtitle
-from .base import Fetcher, SourceError, SourceItem, SourcePassage, as_dict, as_list, segment_text
-from .bilibili import bvid_of
-
-log = logging.getLogger(__name__)
+from .base import SourceItem, SourcePassage, as_dict, as_list, segment_text
 
 MAX_DESC_CHARS    = 800
 MAX_DESC_SEGMENTS = 4
@@ -90,19 +84,10 @@ def up_reply_passages(page: dict[str, Any], blocked: Iterable[str]) -> list[Sour
     return found
 
 
-async def deep_read(
-    fetch: Fetcher,
-    item: SourceItem,
-    index: int,
-    blocked: Iterable[str],
-    *,
-    subtitles: bool,
-    reply_page: dict[str, Any] | None = None,
+def deep_read(
+    item: SourceItem, index: int, blocked: Iterable[str], reply_page: dict[str, Any] | None
 ) -> SourceItem:
-    """补 ``passages``。``reply_page`` 是已取到的热评接口 ``data``（没有就不读置顶 / UP 主回复）。
-
-    除字幕（``nav``、``player/wbi/v2`` 与字幕文件）外不发新请求。
-    """
+    """补 ``passages``：简介全文，以及 ``reply_page``（已取到的热评接口 ``data``，没有就不读）里的 UP 主置顶和回复。"""
 
     blocked = tuple(blocked)
     # 简介全文是 ``watch`` 留下的原始 desc。
@@ -112,18 +97,5 @@ async def deep_read(
     if reply_page:
         found += pinned_passages(reply_page, blocked)
         found += up_reply_passages(reply_page, blocked)
-    partial = False
-    bvid    = bvid_of(item)
-    if subtitles and bvid and item.cid:
-        try:
-            body = await subtitle.read_body(fetch, bvid, item.cid)
-            lines, partial = subtitle.split_subtitle(body, blocked)
-            found += lines
-        except SourceError as exc:
-            log.warning(LogEvent("source.failed", source="bili_subtitle", reason_code=exc.reason))
     kept = [p for p in found if not is_blocked(p.text, blocked)]
-    return replace(
-        item,
-        passages         = assign_refs(kept, index),
-        subtitle_partial = partial and any(p.kind == "subtitle" for p in kept),
-    )
+    return replace(item, passages=assign_refs(kept, index))

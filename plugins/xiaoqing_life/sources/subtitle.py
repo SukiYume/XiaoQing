@@ -1,6 +1,7 @@
-"""B 站字幕：WBI 签名的 player 接口 → 字幕轨道 → hdslb 字幕文件 → 清洗切段。
+"""B 站字幕：WBI 签名的 player 接口 → 字幕轨道 → hdslb 字幕文件里的原始时间行（``read_body``），以及
+把逐句字幕并成可引用的段（``pack_lines``）。
 
-只在已登录且凭证有效时由深读调用。WBI 签名只用于字幕这一个接口，不给其他接口加签名。
+由 ``video.VideoReader`` 调用。WBI 签名只用于字幕这一个接口，不给其他接口加签名。
 字幕文件走 ``get_public_json``：只允许 https 的 ``hdslb.com`` 子域，不带 Cookie。
 """
 
@@ -8,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import math
 import re
 import time
 from collections.abc import Iterable
@@ -18,7 +18,6 @@ from urllib.parse import quote, urlsplit
 
 from core.shared.log import LogEvent
 
-from ..safety import clean_text, is_blocked
 from .base import (
     PASSAGE_CHARS,
     Fetcher,
@@ -40,11 +39,8 @@ MIXIN = (
     37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
     22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
 )  # fmt: skip
-WBI_TTL_SECONDS  = 3600
-FULL_CHARS       = 1200
-PARTIAL_SEGMENTS = 6
-LINE_CHARS       = 80
-_STRIP_RE        = re.compile(r"[!'()*]")
+WBI_TTL_SECONDS = 3600
+_STRIP_RE       = re.compile(r"[!'()*]")
 
 # (过期时间, mixin key)；进程内缓存 1 小时。
 _wbi_cache: tuple[float, str] | None = None
@@ -116,23 +112,6 @@ def format_at(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{sec:02d}" if hours else f"{minutes}:{sec:02d}"
 
 
-def _lines(body: Any, blocked: tuple[str, ...]) -> list[tuple[float, str]]:
-    """逐行清洗、去屏蔽词和空行。"""
-
-    rows: list[tuple[float, str]] = []
-    for raw in as_list(body):
-        row  = as_dict(raw)
-        text = clean_text(row.get("content"), LINE_CHARS)
-        if not text or is_blocked(text, blocked):
-            continue
-        try:
-            start = float(row.get("from") or 0)
-        except (TypeError, ValueError, OverflowError):
-            start = 0.0
-        rows.append((start if math.isfinite(start) else 0.0, text))
-    return rows
-
-
 def _pack(rows: list[tuple[float, str]], start: int) -> tuple[str, float, int]:
     """从 ``start`` 起把连续行并到 ≤200 字；返回（文本, 起始秒, 用掉的行数）。"""
 
@@ -161,24 +140,8 @@ def pack_lines(rows: list[tuple[float, str]]) -> list[SourcePassage]:
     return out
 
 
-def split_subtitle(body: Any, blocked: Iterable[str]) -> tuple[list[SourcePassage], bool]:
-    """总长 ≤1200 字全部给出；否则全片均匀取 6 个起点、各收集连续行到 ≤200 字（节选）。"""
-
-    rows = _lines(body, tuple(blocked))
-    if not rows:
-        return [], False
-    if sum(len(text) for _, text in rows) <= FULL_CHARS:
-        return pack_lines(rows), False
-    out: list[SourcePassage] = []
-    for n in range(PARTIAL_SEGMENTS):
-        index = n * len(rows) // PARTIAL_SEGMENTS
-        text, begin, _ = _pack(rows, index)
-        out.append(SourcePassage("", "subtitle", text, format_at(begin)))
-    return out, True
-
-
 async def read_body(fetch: Fetcher, bvid: str, cid: int) -> list[Any]:
-    """返回有界字幕文档的原始时间行，供全文节选和指定视频区间共同使用。
+    """返回有界字幕文档的原始时间行，由视频阅读按区间筛选。
 
     没有字幕轨道时返回空列表，网络或结构问题抛 ``SourceError``。
     """

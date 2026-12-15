@@ -180,7 +180,6 @@ async def _material(
         deps.fetch,
         fresh,
         fetching.interest_topics(store, cfg, now),
-        subtitles  = cfg.source_on("bili_subtitles") and deps.subtitles_ok(),
         need_hit   = False,
         video_read = deps.video_read,
     )

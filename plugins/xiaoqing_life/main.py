@@ -145,7 +145,6 @@ def _deps(context: Any, runtime: LifeRuntime, cfg: LifeConfig) -> SessionDeps:
         activity_text = presence.activity,
         download      = memes_mod.download_image if can_see else None,
         vision        = vision if can_see else None,
-        subtitles_ok  = runtime.credential.usable,
         video_read    = glance.auto_read,
         watch_reader=VideoReader(context, runtime.store, cfg, fetch, clock, counter=WATCH_CALLS),
     )

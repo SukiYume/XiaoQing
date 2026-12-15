@@ -89,14 +89,9 @@ async def gather(
 ) -> tuple[list[SourceItem], int]:
     if decision.choice == HOT_SCROLL:
         return await hot_items(
-            cfg,
-            fetch,
-            decision.params.get("source") or "bili_popular",
-            outcomes,
-            unhealthy,
-            zone=decision.params.get("zone") or "0",
+            cfg, fetch, decision.params["source"], outcomes, unhealthy, zone=decision.params["zone"]
         )
-    items, failures = await search_items(cfg, fetch, decision.params.get("query") or "", outcomes)
+    items, failures = await search_items(cfg, fetch, decision.params["query"], outcomes)
     if not items and failures and cfg.source_on("bili_popular"):
         fallback, more = await hot_items(cfg, fetch, "bili_popular", outcomes, unhealthy)
         return fallback, failures + more
@@ -180,14 +175,13 @@ async def open_items(
     topics: list[str],
     novel_text: str = "",
     *,
-    subtitles: bool                                                  = False,
-    need_hit: bool                                                   = True,
-    video_read: Callable[[SourceItem], Awaitable[SourceItem]] | None = None,
+    need_hit: bool = True,
+    video_read: Callable[[SourceItem], Awaitable[SourceItem]],
 ) -> list[SourceItem]:
     """点开预选的条目：前 ``max_watch_per_session`` 个取详情 / 标签 / 弹幕，再取热评。
 
     被看了的条目里，预打分最高且命中兴趣的 ``max_deep_reads_per_session`` 条再深读（简介全文、
-    UP 主置顶 / 回复，以及视频阅读器提供的字幕、画面和音频）。
+    UP 主置顶 / 回复），并由 ``video_read`` 看一小段（字幕、画面和语音）。
     """
 
     result = list(items)
@@ -207,17 +201,9 @@ async def open_items(
             cfg, fetch, item, position, size=20 if index in deeper else 10
         )
         if index in deeper:
-            item = await deep.deep_read(
-                fetch,
-                item,
-                position,
-                cfg.blocked_keywords,
-                subtitles  = subtitles and video_read is None,
-                reply_page = page,
-            )
-            if video_read:
-                item = await video_read(item)
-                item = replace(item, passages=deep.assign_refs(item.passages, position))
+            item = deep.deep_read(item, position, cfg.blocked_keywords, page)
+            item = await video_read(item)
+            item = replace(item, passages=deep.assign_refs(item.passages, position))
         result[index] = item
     return result
 

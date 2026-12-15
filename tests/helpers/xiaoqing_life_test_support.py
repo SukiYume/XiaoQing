@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from datetime import datetime
@@ -13,12 +14,14 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from core.sdk.interfaces import PluginCapabilities
+from plugins.xiaoqing_life.activity import SessionDeps
 from plugins.xiaoqing_life.config import LifeConfig, parse_life_config
 from plugins.xiaoqing_life.sources import subtitle
 from plugins.xiaoqing_life.sources import video as media
-from plugins.xiaoqing_life.sources.base import SourceError
-from plugins.xiaoqing_life.stores import LifeStore
+from plugins.xiaoqing_life.sources.base import SourceError, SourceItem
+from plugins.xiaoqing_life.stores import WATCH_CALLS, LifeStore
 from plugins.xiaoqing_life.threads import open_thread
+from plugins.xiaoqing_life.video import VideoReader
 from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import FakeAI, plugin_test_context
 
@@ -108,6 +111,37 @@ class FakeFetcher:
     ) -> bytes:
         value = await self.get_json(url, params=params, referer=referer)
         return value if isinstance(value, bytes) else str(value).encode("utf-8")
+
+
+async def skip_video(item: SourceItem) -> SourceItem:
+    """点开的视频不看（不读字幕、不截图、不转写）。"""
+
+    return item
+
+
+def session_deps(
+    store: LifeStore, fetch: Any, complete: Any, now: Callable[[], datetime], **fields: Any
+) -> SessionDeps:
+    """一次上网的依赖（生产里由 ``main`` 按配置拼好）；``fields`` 覆盖其中任意一项。
+
+    默认点开的视频不看、梗图不收；朋友请她看视频的阅读器不连模型，这里的用例不走那条路。
+    """
+
+    values: dict[str, Any] = {
+        "fetch"        : fetch,
+        "complete"     : complete,
+        "rng"          : random.Random(1),
+        "now"          : now,
+        "persona"      : "",
+        "reasoning_ok" : True,
+        "activity_text": "",
+        "download"     : None,
+        "vision"       : None,
+        "video_read"   : skip_video,
+        "watch_reader" : VideoReader(None, store, LifeConfig(), fetch, now, counter=WATCH_CALLS),
+        **fields,
+    }
+    return SessionDeps(**values)
 
 
 def bili_video(aid: int, title: str, **extra: Any) -> dict[str, Any]:
