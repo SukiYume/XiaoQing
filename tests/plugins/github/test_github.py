@@ -108,7 +108,6 @@ async def test_handle_routes_complete_range_argument(
         ("yearly", "未知时间范围"),
         ("daily extra", "用法"),
         ('"unfinished', "引号"),
-        ("daily\n", "控制字符"),
         ("x" * 65, "不能超过"),
     ],
 )

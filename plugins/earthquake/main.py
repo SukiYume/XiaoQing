@@ -204,8 +204,6 @@ def _parse_action(context: PluginContextProtocol, args: str) -> Literal["help", 
 
     if len(args) > MAX_ARGUMENT_CHARS:
         raise EarthquakeCommandError(f"命令参数不能超过 {MAX_ARGUMENT_CHARS} 个字符")
-    if has_control_characters(args, include_c1=True):
-        raise EarthquakeCommandError("命令参数不能包含控制字符")
     subcommand, rest = resolve_context_subcommand(context, "earthquake.earthquake", args)
     if subcommand == "help":
         return "help"

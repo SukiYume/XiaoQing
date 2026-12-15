@@ -112,7 +112,6 @@ async def test_navigation_command_can_be_sent_back_as_is(args: str, context):
         ("-p ２ galaxy", "ASCII 整数"),
         ('"galaxy', "引号没有闭合"),
         ("help extra", "不接受额外参数"),
-        ("galaxy\nstar", "控制字符"),
         ("a" * (dict_main.MAX_QUERY_CHARS + 1), "查询词不能超过"),
         ("a" * (dict_main.MAX_ARGUMENT_CHARS + 1), "命令参数不能超过"),
     ],

@@ -364,7 +364,6 @@ async def test_handle_routes_help_latest_and_default(context, monkeypatch):
         ("unknown", "用法"),
         ("latest extra", "用法"),
         ("help extra", "用法"),
-        ("latest\n", "控制字符"),
     ],
 )
 async def test_handle_rejects_invalid_commands_without_fetching(

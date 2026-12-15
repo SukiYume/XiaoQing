@@ -67,9 +67,6 @@ async def test_handle_help_and_validation_errors():
             PluginRequest(command="alpha", args="x" * (wolframalpha.MAX_QUERY_LENGTH + 1)), context
         )
     )
-    assert "控制字符" in str(
-        await wolframalpha.handle(PluginRequest(command="alpha", args="bad\x00query"), context)
-    )
     assert "未配置有效 appid" in str(
         await wolframalpha.handle(PluginRequest(command="alpha", args="1+1"), _context(""))
     )

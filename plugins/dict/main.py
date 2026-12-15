@@ -15,7 +15,6 @@ from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, run_sync, segments
 from core.sdk.router import CommandCatalogNode, get_context_command_root
 from core.shared.log import LogEvent
-from core.shared.text import has_control_characters
 
 logger = logging.getLogger(__name__)
 
@@ -73,15 +72,13 @@ class DictionaryRequest:
 
 
 def _clean_query(value: str) -> str:
-    """规范化用户查询，同时阻止巨型或不可显示的扫描请求。"""
+    """规范化用户查询，同时阻止巨型扫描请求。"""
 
     cleaned = value.strip()
     if not cleaned:
         raise ValueError("请提供要查询的词汇")
     if len(cleaned) > MAX_QUERY_CHARS:
         raise ValueError(f"查询词不能超过 {MAX_QUERY_CHARS} 个字符")
-    if has_control_characters(cleaned):
-        raise ValueError("查询词不能包含控制字符")
     return cleaned
 
 
@@ -90,8 +87,6 @@ def _parse_request(args: str, root: CommandCatalogNode | None) -> DictionaryRequ
 
     if len(args) > MAX_ARGUMENT_CHARS:
         raise ValueError(f"命令参数不能超过 {MAX_ARGUMENT_CHARS} 个字符")
-    if has_control_characters(args):
-        raise ValueError("命令参数不能包含控制字符")
     try:
         tokens = tokenize(args, strict=True)
     except ValueError as exc:

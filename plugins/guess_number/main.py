@@ -85,8 +85,6 @@ def _parse_request(args: str, root: CommandCatalogNode | None) -> CommandRequest
 
     if len(args) > MAX_COMMAND_CHARS:
         raise GuessNumberCommandError(f"命令参数不能超过 {MAX_COMMAND_CHARS} 个字符")
-    if has_control_characters(args, include_c1=True):
-        raise GuessNumberCommandError("命令参数不能包含控制字符")
     try:
         tokens = tokenize(args, strict=True)
     except ValueError as exc:

@@ -38,7 +38,7 @@ from core.shared.bounded_http import (
     validated_proxy_url,
 )
 from core.shared.constants import MAX_MESSAGE_TEXT_LENGTH, now_in_configured_timezone
-from core.shared.text import bounded_external_text, has_control_characters
+from core.shared.text import bounded_external_text
 
 TimeRange      = Literal["daily", "weekly", "monthly"]
 RepositoryData = dict[str, str]
@@ -110,8 +110,6 @@ def _parse_action(
 
     if len(args) > MAX_ARGUMENT_CHARS:
         raise GitHubCommandError(f"命令参数不能超过 {MAX_ARGUMENT_CHARS} 个字符")
-    if has_control_characters(args, include_c1=True):
-        raise GitHubCommandError("命令参数不能包含控制字符")
     try:
         tokens = tokenize(args, strict=True)
     except ValueError as exc:

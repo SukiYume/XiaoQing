@@ -31,7 +31,6 @@ from core.shared.bounded_http import (
     validate_bounded_xml,
 )
 from core.shared.log import LogEvent
-from core.shared.text import has_control_characters
 
 QueryMode = Literal["simple", "step", "complete"]
 
@@ -277,8 +276,6 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return segments("请输入问题\n输入 /alpha help 查看帮助")
     if len(question) > MAX_QUERY_LENGTH:
         return segments(f"❌ 查询过长，最多 {MAX_QUERY_LENGTH} 字符")
-    if has_control_characters(question):
-        return segments("❌ 查询包含不支持的控制字符")
 
     appid = _get_appid(context)
     if not appid:
