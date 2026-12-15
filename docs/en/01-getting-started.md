@@ -46,10 +46,11 @@ The installation worked if the last command finishes without an error. Run the r
 | `plugins` | Common plugin dependencies (`requests`, `beautifulsoup4`, `numpy`, `matplotlib`) |
 | `web` | Installs nothing extra. The web dependencies are part of the core dependencies |
 | `jupyter` | Jupyter execution kernel (`jupyter-client`, `ipykernel`) |
-| `astro` | Astronomy tool plugins (`astropy`, `scipy`) |
+| `astro` | Astronomy tool plugins (`astropy`, `scipy`, and `requests` for SIMBAD lookups) |
 | `ssh` | SSH remote control plugin (`paramiko`) |
 | `xiaoai` | Mi Home and XiaoAi speaker bridge (`miservice`, `qrcode[pil]`) |
-| `ml` / `arxiv-ml` | Local model inference and training dependencies for `arxiv_filter` (`torch`, `transformers`, and related packages) |
+| `ml` | Basic machine-learning packages (`torch`, `transformers`, `pandas`, `feedparser`); on their own they are not enough for `arxiv_filter` inference |
+| `arxiv-ml` | Every dependency for local model inference and training in `arxiv_filter` |
 | `all` | All runtime extras (excludes development and testing tools) |
 | `dev` | Development, testing, type-checking, and packaging tools (`pytest`, `ruff`, `mypy`, `build`, and related packages) |
 
@@ -121,12 +122,12 @@ The two addresses work in opposite directions, so they're easy to mix up:
 > [!WARNING]
 > `channels.qq.default_group_ids` in the example contains the placeholder `123456789`. Scheduled tasks without their own groups send to these groups. Before you start XiaoQing, replace the placeholder with your group IDs or use an empty list (`[]`).
 
-The example also has two settings that affect the messages XiaoQing sends on her own. Keep both as empty lists (`[]`) for your first setup. They use a *ledger*, a separate list for each person or group of things XiaoQing might bring up:
+The example also has a few settings that affect the messages XiaoQing sends on her own. Keep them all as empty lists (`[]`) for your first setup. They use a *ledger*, a separate list for each person or group of things XiaoQing might bring up:
 
 - `plugins.xiaoqing_companion.default_on` lists people and groups whose ledgers are on by default. XiaoQing can start private chats with people whose ledgers are on.
-- `plugins.arxiv_filter.offer_scopes` lists extra ledgers that receive each day's filtered papers.
+- `plugins.arxiv_filter.offer_scopes`, `plugins.apod.offer_scopes`, `plugins.github.offer_scopes` and `plugins.twitter.offer_scopes` list extra ledgers that receive the papers, astronomy pictures, projects and images these plugins find.
 
-Both lists take scope keys. See [Address format](06-configuration.md#address-format) to generate one. You can also leave them empty for good and let each person turn on their own ledger by sending `/companion on` in a private chat.
+These lists take scope keys. See [Address format](06-configuration.md#address-format) to generate one. You can also leave them empty for good and let each person turn on their own ledger by sending `/companion on` in a private chat.
 
 ### Secret configuration
 
@@ -214,7 +215,7 @@ Two tokens protect the two directions:
 
 XiaoQing makes two kinds of requests to OneBot: HTTP actions, which ask OneBot to do something such as send a message, and the active WebSocket connection. Both use `channels.qq.onebot_token` in `config/secrets.json`, whichever connection method you choose. If OneBot has Bearer authentication turned on, enter its token here. If not, leave this value as an empty string.
 
-When `secrets.json` is valid, an empty string means both sides have agreed to connect without a token. If the file is damaged or can't be read, XiaoQing doesn't switch to an anonymous connection. She stops using both the active WebSocket and HTTP actions.
+When `secrets.json` is valid, an empty string means both sides have agreed to connect without a token. If the file is missing, damaged, or can't be read, XiaoQing doesn't switch to an anonymous connection. She stops using both the active WebSocket and HTTP actions.
 
 ### Passive inbound
 
@@ -339,7 +340,7 @@ flowchart LR
 
 The monitor runs in the background and restarts the Bot if it exits. It finds Python through the current `PATH` and reads the NapCat account and optional MKL threading setting from `config/config.json`. By default, it looks for NapCat at `NapCat.Shell\NapCatWinBootMain.exe` next to the XiaoQing directory.
 
-The Bot's standard output goes to `logs/bot-monitor.log`, and its standard error goes to `logs/bot-monitor-error.log`. In production, set `"console": false` under `logging`. Once XiaoQing has read the configuration, she writes logs only to `logs/xiaoqing.log`. The other two files still contain:
+The Bot's standard output goes to `logs/bot-monitor.log`, and its standard error goes to `logs/bot-monitor-error.log`. In production, set `"console": false` under `logging`, so that once XiaoQing has read the configuration, she writes logs only to `logs/xiaoqing.log`. The other two files still contain:
 
 - Messages written to the console before the configuration is read. Look in `bot-monitor.log` if `config.json` is invalid or XiaoQing can't create the log directory.
 - Anything printed directly to standard output or standard error.
@@ -453,7 +454,7 @@ If `/echo hello` gets no reply, follow the message from OneBot back to QQ:
 
 ### Port binding errors
 
-1. Check `onebot_http_base`, `onebot_ws_uri`, `inbound_http_base`, and `web.port`.
+1. Check the OneBot addresses `onebot_http_base` and `onebot_ws_uri`, and the addresses XiaoQing listens on: `inbound_http_base`, `inbound_ws_uri`, `web.port`, `plugins.<plugin>.web_port` of a public site such as the observatory, `listen` of a Generic channel, and `webhook_listen` of Telegram. A web port that is already in use leaves the bot running and logs `web.start_failed`; a public site without a port logs `web.port_missing`.
 2. Make sure only one service uses each listening address.
 3. Change the configuration as needed, then restart XiaoQing.
 

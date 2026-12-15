@@ -46,10 +46,11 @@ python -m pip install -r requirements.txt
 | `plugins` | 插件常用依赖（`requests`、`beautifulsoup4`、`numpy`、`matplotlib`） |
 | `web` | 不额外安装东西，网页依赖已包含在核心依赖里 |
 | `jupyter` | Jupyter 执行内核（`jupyter-client`、`ipykernel`） |
-| `astro` | 天文工具插件（`astropy`、`scipy`） |
+| `astro` | 天文工具插件（`astropy`、`scipy`，以及查 SIMBAD 用的 `requests`） |
 | `ssh` | SSH 远程控制插件（`paramiko`） |
 | `xiaoai` | 米家与小爱音箱桥接（`miservice`、`qrcode[pil]`） |
-| `ml` / `arxiv-ml` | `arxiv_filter` 本地模型推理与训练依赖（`torch`、`transformers` 等） |
+| `ml` | 基础机器学习包（`torch`、`transformers`、`pandas`、`feedparser`），单独装不够 `arxiv_filter` 推理用 |
+| `arxiv-ml` | `arxiv_filter` 本地模型推理与训练的全部依赖 |
 | `all` | 全部运行时可选扩展（不含开发与测试工具） |
 | `dev` | 开发、测试、类型检查与打包工具（`pytest`、`ruff`、`mypy`、`build` 等） |
 
@@ -121,12 +122,12 @@ Copy-Item config/secrets.json.example config/secrets.json
 > [!WARNING]
 > 示例文件中的 `channels.qq.default_group_ids` 是占位值 `123456789`。定时任务没有指定群时会向这些群发送消息，启动前请改成自己的群号或留空 `[]`。
 
-示例文件里还有两项控制小青主动发消息的设置，第一次部署可以保持空列表 `[]`。它们都用到“账本”：每个人或每个群各有一本，记着小青可以主动提起的素材。
+示例文件里还有几项控制小青主动发消息的设置，第一次部署都可以保持空列表 `[]`。它们都用到“账本”：每个人或每个群各有一本，记着小青可以主动提起的素材。
 
 - `plugins.xiaoqing_companion.default_on`：列出默认打开账本的人或群。账本开着的人，小青会主动私聊。
-- `plugins.arxiv_filter.offer_scopes`：列出每天筛出的论文还要递进哪些账本。
+- `plugins.arxiv_filter.offer_scopes`、`plugins.apod.offer_scopes`、`plugins.github.offer_scopes` 和 `plugins.twitter.offer_scopes`：列出这些插件找到的论文、天文图、项目和图片还要递进哪些账本。
 
-列表里填会话范围键，生成方法见[地址格式](06-configuration.md#地址格式)。也可以一直留空，由本人私聊发送 `/companion on` 打开自己的账本。
+这些列表里填会话范围键，生成方法见[地址格式](06-configuration.md#地址格式)。也可以一直留空，由本人私聊发送 `/companion on` 打开自己的账本。
 
 ### 敏感配置
 
@@ -214,7 +215,7 @@ python -c "import json; [json.load(open(f'config/{name}.json', encoding='utf-8')
 
 XiaoQing 向 OneBot 发起的请求有两种：HTTP Action（用 HTTP 请 OneBot 做一件事，例如发消息）和主动 WebSocket。它们都使用 `config/secrets.json` 的 `channels.qq.onebot_token`，两种接入方式都适用。OneBot 启用了 Bearer 鉴权，就在这里填相同的 token；没有启用，就保持空字符串。
 
-`secrets.json` 有效时，空字符串表示双方约定匿名连接。文件损坏或读不了时，XiaoQing 不会改用匿名连接，主动 WebSocket 和 HTTP Action 都会停用。
+`secrets.json` 有效时，空字符串表示双方约定匿名连接。文件缺失、损坏或读不了时，XiaoQing 不会改用匿名连接，主动 WebSocket 和 HTTP Action 都会停用。
 
 ### 被动 Inbound
 
@@ -453,7 +454,7 @@ python scripts/run_command_matrix.py
 
 ### 端口绑定异常
 
-1. 核对 `onebot_http_base`、`onebot_ws_uri`、`inbound_http_base` 和 `web.port`。
+1. 核对 OneBot 的地址 `onebot_http_base`、`onebot_ws_uri`，以及 XiaoQing 自己监听的 `inbound_http_base`、`inbound_ws_uri`、`web.port`、公开站点的 `plugins.<插件名>.web_port`（例如观测站）、Generic 通道的 `listen` 和 Telegram 的 `webhook_listen`。网页端口被占用时机器人照常运行，日志记 `web.start_failed`；公开站点没写端口时记 `web.port_missing`。
 2. 确认每个监听地址只由一个服务占用。
 3. 调整配置后重新启动服务。
 

@@ -51,7 +51,7 @@ The table covers all 36 plugins. See the [plugin manual](09-plugins.md) to learn
 
 ### Channels and accounts
 
-A **channel** is XiaoQing's connection to one platform, such as `qq` or `tg`. You can set up one or more under `channels`, each with its own credentials and default groups. Accounts are written as `channel_id:peer_id`, for example `qq:123456789`, so people who happen to have the same ID on two platforms are never mixed up.
+A **channel** is XiaoQing's connection to one platform, such as `qq` or `telegram`. You can set up one or more under `channels`, each with its own credentials and default groups. Accounts are written as `channel_id:peer_id`, for example `qq:123456789`, so people who happen to have the same ID on two platforms are never mixed up.
 
 One person can use `/link` to join accounts from several platforms, with one of them as the primary account. Memory, calendar, and permissions follow the primary account. See [Link accounts](06-configuration.md#link-accounts).
 

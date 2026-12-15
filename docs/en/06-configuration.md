@@ -60,11 +60,11 @@ At this point, Core has not yet switched to the log outputs you configured. The 
 For example, if you set `bot_name` to a number and `channels.qq.ws_queue_size` to `0`, you see these lines:
 
 ```text
-2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.source.invalid source=config status=invalid error=ConfigLoadError error.at=core/app/config.py:209 field_errors=2
+2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.source.invalid source=config status=invalid error=ConfigLoadError error.at=core/app/config.py:214 field_errors=2
 2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.field.invalid source=config field=bot_name error_type=string_type
 2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.field.invalid source=config field=channels.qq.ws_queue_size error_type=greater_than_equal
 2026-11-17 09:30:12 [INFO] [-] core.app.config: config.loaded config_status=invalid secrets_status=valid
-2026-11-17 09:30:12 [CRITICAL] [-] __main__: process.failed error=ConfigLoadError error.at=core/app/__init__.py:77
+2026-11-17 09:30:12 [CRITICAL] [-] __main__: process.failed error=ConfigLoadError error.at=core/app/__init__.py:72
 ConfigLoadError
 ```
 
@@ -186,7 +186,7 @@ XiaoQing can receive messages in two ways. For the smallest working configuratio
 | `connect_notification_min_interval_seconds` | number | `300`, `>= 0` | The shortest time between two online notifications, which limits the rate when the connection drops and reconnects repeatedly |
 | `napcat_account` | string | `""` | The account the Windows production startup chain passes to NapCat. See [Windows production startup](#windows-production-startup) |
 
-Listener URLs do not accept `https://` or `wss://`, and no URL may contain a user name, query string, or fragment. If `inbound_http_base` and `inbound_ws_uri` have the same host and port, they share one listener. Otherwise each gets its own.
+Listener URLs do not accept `https://` or `wss://`, and may not contain a user name, query string, or fragment. If `inbound_http_base` and `inbound_ws_uri` have the same host and port, they share one listener. Otherwise each gets its own.
 
 Use these rules to set up authentication and replies:
 
@@ -196,12 +196,12 @@ Use these rules to set up authentication and replies:
 - A development acceptance client can add `X-XiaoQing-Response-Mode: actions` to get the action list directly. The client is then responsible for running those actions.
 - Replies to events received on an Inbound WebSocket go back on the same connection. Messages that plugins send on their own try the active WebSocket first, then all Inbound WebSocket connections, then HTTP actions. Core moves to the next one only when the previous one clearly did not deliver.
 - OneBot's `secret` / `X-Signature` uses an HMAC signature. The inbound interface checks only the Bearer token. If you set up only HMAC, the request returns 401.
-- Active WebSocket and HTTP actions use `channels.qq.onebot_token` in `secrets.json` for Bearer authentication. If both sides have agreed to use an anonymous connection, set it to an empty string in valid secrets. Leaving this field out also uses an anonymous connection. A value that is not a string stops the channel from starting. If the secrets file cannot be read, Core does not fall back to an anonymous connection and starts no connections.
+- Active WebSocket and HTTP actions use `channels.qq.onebot_token` in `secrets.json` for Bearer authentication. If both sides have agreed to use an anonymous connection, set it to an empty string in valid secrets. Leaving this field out also uses an anonymous connection. A value that is not a string stops the channel from starting. If the secrets file is missing or cannot be read, Core does not fall back to an anonymous connection and starts no connections.
 
 When the admission limit is reached, the two OneBot connection types behave differently:
 
 - **Inbound** cannot accept new events. HTTP returns 503, and WebSocket sends a message. Both contain `{"error": "Inbound event queue overloaded"}`.
-- **Active WebSocket** limits waiting events per channel, group and sender. When one conversation reaches `ws_queue_size`, it drops the oldest waiting event for that conversation and logs `inbound.queue.full`. Running work continues.
+- **Active WebSocket** limits waiting events per channel, group and sender. When one conversation reaches `ws_queue_size`, it drops the oldest waiting event for that conversation and logs `inbound.queue.full`. When the capacity shared by all channels (`inbound_workers` plus `inbound_queue_size`) is full, it drops the newly arrived event and logs `ws.event.dropped`. Running work continues.
 
 ### Inbound network boundary
 
@@ -357,7 +357,7 @@ Core serves the web pages of Pendo, the "小青" (XiaoQing) page, and the XiaoQi
 | `web.port` | `12001`, `1..65535` | Port for pages that need a login. Pendo is at `/` and the XiaoQing page is at `/xiaoqing/` |
 | `web.secure_cookie` | `false` | Whether to add Secure to the login cookie. This tells browsers to send it only over a secure connection. Set it to `true` when you deploy with HTTPS |
 
-If a port is in use, only the pages on it are unavailable and chat keeps working. The reason is logged as `web.start_failed`. A site that cannot be built logs `web.site_failed`, and two sites that declare the same path log `web.path_taken`. XiaoQing keeps running in each case. The observatory's port is `plugins.xiaoqing_life.web_port`, `12002` in the example config, range `1..65535`. Without it the observatory does not start and the log records `web.port_missing`.
+If a port is in use, only the pages on it are unavailable and chat keeps working. The reason is logged as `web.start_failed`. A site that cannot be built logs `web.site_failed`, and two sites that declare the same path log `web.path_taken`. XiaoQing keeps running in each case. A public site without `web_port` does not start, and the log records `web.port_missing`; a port outside `1..65535` or not an integer logs `web.start_failed`. For the observatory's port, see [XiaoQing Life settings (Chinese)](../../plugins/xiaoqing_life/README.md#配置字段).
 
 > [!WARNING]
 > If `web.host` is not a loopback address, `web.secure_cookie` must be `true`. Otherwise the configuration is rejected and XiaoQing does not start. For access over a local network or the public internet, use a TLS reverse proxy. `secure_cookie` does not encrypt the connection.
@@ -400,10 +400,10 @@ Core reads `plugin_execution` at startup. Set individual plugin policies under `
 | `timeout_seconds` | number | `60`, `0` or `0.1..86400` | Time limit in seconds for waiting and execution. Set to `0` to disable the limit |
 | `parallel_limit` | integer | `4`, `1..1024` | Maximum simultaneous calls for a parallel plugin. Serial plugins run one call at a time |
 | `admission_queue_limit` | integer | `64`, `0..10000` | Maximum waiting calls. A value of `0` accepts only calls that can start immediately |
-| `drain_timeout_seconds` | number | `5`, `0.1..3600` | How long shutdown waits, in seconds, for plugin calls to stop after Core cancels them |
+| `drain_timeout_seconds` | number | `5`, `0.1..3600` | How long shutdown waits in total, in seconds, for all plugins and the synchronous worker pool to finish. Set it only at the top level of `plugin_execution`; inside `overrides` it fails validation |
 | `global_sync_queue_limit` | integer | `256`, `1..100000` | Shared synchronous-work budget. Set it only at the top level of `plugin_execution`, never inside `overrides` |
 
-You can put the first four fields at the top level of `plugin_execution` as defaults for every plugin, or under `overrides.<plugin_name>`. A field cannot be `null`. Leave it out if you do not want to change it. A full queue returns a busy response. A timeout cancels the asynchronous call. A synchronous worker releases its slot when its thread exits. The plugins `codex`, `jupyter`, `qingssh`, and `shell` declare `execution_timeout_exempt`, so they have no time limit by default, as if `timeout_seconds` were `0`. You can change that in `overrides`. During shutdown Core stops accepting new calls, drains admitted work and invokes the plugin's `shutdown(context)`.
+You can put the first three fields at the top level of `plugin_execution` as defaults for every plugin, or under `overrides.<plugin_name>`. A field cannot be `null`. Leave it out if you do not want to change it. A full queue returns a busy response. A timeout cancels the asynchronous call. A synchronous worker releases its slot when its thread exits. The plugins `codex`, `jupyter`, `qingssh`, and `shell` declare `execution_timeout_exempt`, so they have no time limit by default, as if `timeout_seconds` were `0`. You can change that in `overrides`. During shutdown Core stops accepting new calls, drains admitted work and invokes the plugin's `shutdown(context)`.
 
 ---
 
@@ -653,7 +653,7 @@ Group IDs, user IDs, server addresses, and local paths depend on your deployment
 | Path | When to set it |
 |---|---|
 | `plugins.<plugin>.schedules.<schedule ID>.group_ids` | To choose target groups for one schedule. It takes priority over `plugin.json` and `default_group_ids`. See [schedule fields](03-plugin-development.md#schedule-fields) |
-| `plugins.minecraft.servers.<profile>` | To connect to a Minecraft server, set `host`, `port`, and `log_file`. Put the RCON password in `secrets.plugins.minecraft.<profile>` |
+| `plugins.minecraft.servers.<profile>` | To connect to a Minecraft server. For the fields, see [Minecraft (Chinese)](../../plugins/minecraft/README.md#配置) |
 | `plugins.xiaoqing_chat.<field>` | To change a field from `xiaoqing_config.json` for this deployment only. The settings are merged at each level |
 
 Each schedule finds its target groups by its own ID, independently of the others. If several schedules of one plugin must work in the same groups, give each of them the same `group_ids`. For example, `xiaoqing_chat.proactive` and `xiaoqing_chat.urgent_proactive`, which runs every minute:
@@ -737,7 +737,7 @@ This table lists the plugins that need configuration, and where their fields, de
 
 | Plugin | What to configure | Where it is described |
 |---|---|---|
-| `xiaoqing_chat` | The `chat`, `reasoning`, and `vision` entries of `ai.routes`, and optionally `ai.model_aliases`. Behavior settings go in `xiaoqing_config.json` or under `plugins.xiaoqing_chat` | [Model routes (Chinese)](../../plugins/xiaoqing_chat/README.md#2-配置模型路由), [behavior settings (Chinese)](../../plugins/xiaoqing_chat/README.md#行为配置) |
+| `xiaoqing_chat` | The `chat`, `reasoning`, and `vision` entries of `ai.routes`, and optionally `ai.model_aliases` | [Model routes (Chinese)](../../plugins/xiaoqing_chat/README.md#2-配置模型路由), [behavior settings (Chinese)](../../plugins/xiaoqing_chat/README.md#行为配置) |
 | `xiaoqing_agent` | Set `enabled` to `true` and set `ai.routes.agent` (the model must support tool calls). `vision` and `triage` are optional | [XiaoQing Agent (Chinese)](../../plugins/xiaoqing_agent/README.md#开启) |
 | `xiaoqing_life` | Set `enabled` to `true` and set `ai.routes.reasoning`. `vision` and `transcription` are optional. The observatory port is `web_port` | [XiaoQing Life (Chinese)](../../plugins/xiaoqing_life/README.md#配置字段), [observatory (Chinese)](../../plugins/xiaoqing_life/README.md#小青观测站) |
 | `xiaoqing_memory` | On by default. Set `ai.routes.reasoning` to consolidate memory at night | [XiaoQing Memory (Chinese)](../../plugins/xiaoqing_memory/README.md#配置字段) |
@@ -796,7 +796,7 @@ The example secrets file includes these plugin fields. For what each field means
 | `plugins.signin.yingshijufeng` | [Yingshijufeng remote sign-in (Chinese)](../../plugins/signin/README.md#凭据配置) |
 | `plugins.ads_paper` | [ADS Paper (Chinese)](../../plugins/ads_paper/README.md#配置与凭据) |
 
-`plugins.minecraft.<profile>` holds the RCON passwords. See [Minecraft (Chinese)](../../plugins/minecraft/README.md#配置). `plugins.shell` holds the command allowlist. See [Shell (Chinese)](../../plugins/shell/README.md#命令启用与超时). If `secrets.plugins.codex` and the public settings have a field with the same name, Codex uses the value from secrets. See [Codex (Chinese)](../../plugins/codex/README.md#基础配置). The administrator command `/ssh add` saves QingSSH passwords in the plugin's own secret namespace. See [QingSSH (Chinese)](../../plugins/qingssh/README.md#服务器配置).
+`plugins.minecraft.<profile>` holds the RCON passwords. See [Minecraft (Chinese)](../../plugins/minecraft/README.md#配置). `plugins.shell` holds the command allowlist. See [Shell (Chinese)](../../plugins/shell/README.md#命令启用与超时). If `plugins.codex` and the public settings have a field with the same name, Codex uses the value from secrets. See [Codex (Chinese)](../../plugins/codex/README.md#基础配置). The administrator command `/ssh add` saves QingSSH passwords in the plugin's own secret namespace. See [QingSSH (Chinese)](../../plugins/qingssh/README.md#服务器配置).
 
 In production, use random high-entropy tokens. Protect the secrets file with file permissions, a backup policy, and limits on who can access the host. You can also use a reverse proxy to restrict sources, limit the request rate, and add another layer of authentication.
 

@@ -109,15 +109,7 @@ python main.py
 | 查找其他主题 | [文档目录](docs/README.md) |
 | 升级到新版本 | [版本记录](CHANGELOG.md)里目标版本的升级须知 |
 
-改完代码，在仓库根目录运行格式检查、静态检查、测试和命令冒烟：
-
-```bash
-python scripts/format_code.py --check
-python -m ruff check .
-python -m mypy core plugins
-python -m pytest -q -n auto
-python scripts/run_command_matrix.py
-```
+改完代码后要跑的格式检查、静态检查、测试和命令冒烟，见[上线前验证](docs/01-getting-started.md#上线前验证)。
 
 ## 许可证
 

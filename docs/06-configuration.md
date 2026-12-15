@@ -60,11 +60,11 @@ Core 启动时读取两份配置和插件清单。手工修改文件后重启进
 例如把 `bot_name` 写成数字、把 `channels.qq.ws_queue_size` 写成 `0`，会看到下面这些行：
 
 ```text
-2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.source.invalid source=config status=invalid error=ConfigLoadError error.at=core/app/config.py:209 field_errors=2
+2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.source.invalid source=config status=invalid error=ConfigLoadError error.at=core/app/config.py:214 field_errors=2
 2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.field.invalid source=config field=bot_name error_type=string_type
 2026-11-17 09:30:12 [ERROR] [-] core.app.config: config.field.invalid source=config field=channels.qq.ws_queue_size error_type=greater_than_equal
 2026-11-17 09:30:12 [INFO] [-] core.app.config: config.loaded config_status=invalid secrets_status=valid
-2026-11-17 09:30:12 [CRITICAL] [-] __main__: process.failed error=ConfigLoadError error.at=core/app/__init__.py:77
+2026-11-17 09:30:12 [CRITICAL] [-] __main__: process.failed error=ConfigLoadError error.at=core/app/__init__.py:72
 ConfigLoadError
 ```
 
@@ -196,12 +196,12 @@ ConfigLoadError
 - 开发验收程序可以主动加上 `X-XiaoQing-Response-Mode: actions`，直接取得动作列表，并自己负责执行这些动作。
 - 通过 Inbound WebSocket 收到的事件，回复发回收到事件的那条连接。插件主动发出的消息依次尝试主动 WebSocket、所有 Inbound WebSocket 连接和 HTTP Action，前一种明确没有送达时才换下一种。
 - OneBot 的 `secret` / `X-Signature` 使用 HMAC 签名。入站接口只验证 Bearer token，只配置 HMAC 会收到 401。
-- 主动 WebSocket 与 HTTP Action 使用 `secrets.json` 的 `channels.qq.onebot_token` 做 Bearer 鉴权。双方约定匿名连接时，在有效的 secrets 里把它设为空字符串，不写这个字段也是匿名连接，写成非字符串时通道启动失败。secrets 文件读取失败时不会变成匿名连接，小青不发起任何连接。
+- 主动 WebSocket 与 HTTP Action 使用 `secrets.json` 的 `channels.qq.onebot_token` 做 Bearer 鉴权。双方约定匿名连接时，在有效的 secrets 里把它设为空字符串，不写这个字段也是匿名连接，写成非字符串时通道启动失败。secrets 文件缺失或读取失败时不会变成匿名连接，小青不发起任何连接。
 
 事件满额时，OneBot 的两种连接方式表现不同：
 
 - **Inbound** 接纳不了新事件时，HTTP 返回 503，WebSocket 发回一条消息，内容都是 `{"error": "Inbound event queue overloaded"}`。
-- **主动 WebSocket** 按通道、群和用户限制等待数。某个会话的等待事件达到 `ws_queue_size` 时，移除该会话最早的等待事件，记录 `inbound.queue.full`。已开始执行的事件继续运行。
+- **主动 WebSocket** 按通道、群和用户限制等待数。某个会话的等待事件达到 `ws_queue_size` 时，移除该会话最早的等待事件，记录 `inbound.queue.full`。所有通道共用的容量（`inbound_workers` 加 `inbound_queue_size`）已满时，丢弃新到的这条事件，记录 `ws.event.dropped`。已开始执行的事件继续运行。
 
 ### Inbound 网络边界
 
@@ -357,7 +357,7 @@ Pendo、“小青”页和小青观测站的网页都由 Core 提供。插件在
 | `web.port` | `12001`，`1..65535` | 需要登录的页面用的端口。Pendo 在 `/`，“小青”页在 `/xiaoqing/` |
 | `web.secure_cookie` | `false` | 是否给登录 Cookie 加上 Secure（浏览器只在安全连接中发送）。用 HTTPS 部署时设为 `true` |
 
-端口被占用时只有对应的网页打不开，聊天照常工作，原因写在日志的 `web.start_failed` 里。某个站点建不起来记 `web.site_failed`，两个站点声明了同一个路径记 `web.path_taken`，机器人照常运行。观测站的端口是 `plugins.xiaoqing_life.web_port`，示例配置写 `12002`，范围 `1..65535`；没写时观测站不启动，日志记 `web.port_missing`。
+端口被占用时只有对应的网页打不开，聊天照常工作，原因写在日志的 `web.start_failed` 里。某个站点建不起来记 `web.site_failed`，两个站点声明了同一个路径记 `web.path_taken`，机器人照常运行。公开站点没写 `web_port` 时不启动，日志记 `web.port_missing`；端口超出 `1..65535` 或不是整数时记 `web.start_failed`。观测站的端口见 [XiaoQing Life 的配置字段](../plugins/xiaoqing_life/README.md#配置字段)。
 
 > [!WARNING]
 > `web.host` 不是本机地址时，必须把 `web.secure_cookie` 设为 `true`，否则配置检查不通过，小青不会启动。局域网或公网访问要使用 TLS 反向代理，`secure_cookie` 本身不会为连接加密。
@@ -400,10 +400,10 @@ Core 在启动时读取 `plugin_execution`。可在 `overrides.<plugin_name>` �
 | `timeout_seconds` | number | `60`，`0` 或 `0.1..86400` | 单次调用的等待及执行时限，单位为秒。设为 `0` 可关闭时限 |
 | `parallel_limit` | integer | `4`，`1..1024` | 并行插件可同时执行的调用数，串行插件每次执行一个 |
 | `admission_queue_limit` | integer | `64`，`0..10000` | 等待执行的调用上限，`0` 表示只接收能立即执行的调用 |
-| `drain_timeout_seconds` | number | `5`，`0.1..3600` | 停机时，取消还在运行的插件调用后，最多等它们收尾多少秒 |
+| `drain_timeout_seconds` | number | `5`，`0.1..3600` | 停机时，所有插件和同步线程池一共最多等多少秒收尾。只能写在 `plugin_execution` 顶层，写进 `overrides` 时配置校验不通过 |
 | `global_sync_queue_limit` | integer | `256`，`1..100000` | 全局同步任务预算，由所有插件共享，只能写在 `plugin_execution` 顶层，不能写进 `overrides` |
 
-前四项既可以写在 `plugin_execution` 顶层作为所有插件的默认值，也可以写在 `overrides.<plugin_name>` 里。字段不能写成 `null`，不想改就省略。队列满时命令会收到繁忙提示。超时会取消异步调用；同步线程实际退出后才释放占用的名额。`codex`、`jupyter`、`qingssh` 和 `shell` 声明了 `execution_timeout_exempt`，默认不限时（相当于 `timeout_seconds` 为 `0`），可以用 `overrides` 改。停机时 Core 停止接纳新调用，等待已接纳的工作，并执行插件的 `shutdown(context)`。
+前三项既可以写在 `plugin_execution` 顶层作为所有插件的默认值，也可以写在 `overrides.<plugin_name>` 里。字段不能写成 `null`，不想改就省略。队列满时命令会收到繁忙提示。超时会取消异步调用；同步线程实际退出后才释放占用的名额。`codex`、`jupyter`、`qingssh` 和 `shell` 声明了 `execution_timeout_exempt`，默认不限时（相当于 `timeout_seconds` 为 `0`），可以用 `overrides` 改。停机时 Core 停止接纳新调用，等待已接纳的工作，并执行插件的 `shutdown(context)`。
 
 ---
 
@@ -653,7 +653,7 @@ context.get_settings_snapshot()
 | 路径 | 什么时候写 |
 |---|---|
 | `plugins.<插件名>.schedules.<任务 ID>.group_ids` | 给一个定时任务单独指定目标群时写。它优先于 `plugin.json` 中的设置和 `default_group_ids`，见[调度字段](03-plugin-development.md#调度字段) |
-| `plugins.minecraft.servers.<配置名>` | 连接 Minecraft 服务器时，写 `host`、`port` 和 `log_file`。RCON 密码写在 `secrets.plugins.minecraft.<配置名>` |
+| `plugins.minecraft.servers.<配置名>` | 连接 Minecraft 服务器时写，字段见 [Minecraft](../plugins/minecraft/README.md#配置) |
 | `plugins.xiaoqing_chat.<字段>` | 只在当前部署里修改 `xiaoqing_config.json` 中的同名字段时写，逐层合并 |
 
 每个定时任务按自己的 ID 取目标群，互相独立。同一个插件里有几个任务要在同一批群里工作时，每个任务都要写同样的 `group_ids`。例如 `xiaoqing_chat.proactive` 和每分钟运行一次的 `xiaoqing_chat.urgent_proactive`：
@@ -737,7 +737,7 @@ python .githooks/check_private.py --all
 
 | 插件 | 要配置什么才能用 | 说明 |
 |---|---|---|
-| `xiaoqing_chat` | `ai.routes` 的 `chat`、`reasoning`、`vision`，可选 `ai.model_aliases`；行为设置写在 `xiaoqing_config.json` 或 `plugins.xiaoqing_chat` 下 | [配置模型路由](../plugins/xiaoqing_chat/README.md#2-配置模型路由)、[行为配置](../plugins/xiaoqing_chat/README.md#行为配置) |
+| `xiaoqing_chat` | `ai.routes` 的 `chat`、`reasoning`、`vision`，可选 `ai.model_aliases` | [配置模型路由](../plugins/xiaoqing_chat/README.md#2-配置模型路由)、[行为配置](../plugins/xiaoqing_chat/README.md#行为配置) |
 | `xiaoqing_agent` | `enabled` 设为 `true`，`ai.routes.agent`（模型要支持工具调用），可选 `vision`、`triage` | [XiaoQing Agent](../plugins/xiaoqing_agent/README.md#开启) |
 | `xiaoqing_life` | `enabled` 设为 `true`，`ai.routes.reasoning`，可选 `vision`、`transcription`；观测站端口 `web_port` | [XiaoQing Life](../plugins/xiaoqing_life/README.md#配置字段)、[观测站](../plugins/xiaoqing_life/README.md#小青观测站) |
 | `xiaoqing_memory` | 默认开启；整理夜间记忆要配置 `ai.routes.reasoning` | [XiaoQing Memory](../plugins/xiaoqing_memory/README.md#配置字段) |

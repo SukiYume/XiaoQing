@@ -109,15 +109,7 @@ When you start XiaoQing from source, she reads the configuration from the reposi
 | Find another topic | [Documentation index](docs/en/README.md) |
 | Upgrade to a new version | Upgrade notes of the target version in the [changelog](CHANGELOG.md) (Chinese) |
 
-After changing the code, run the format check, static checks, tests, and command smoke check from the repository root:
-
-```bash
-python scripts/format_code.py --check
-python -m ruff check .
-python -m mypy core plugins
-python -m pytest -q -n auto
-python scripts/run_command_matrix.py
-```
+After changing the code, run the format check, static checks, tests, and command smoke check listed in [Checks before deployment](docs/en/01-getting-started.md#checks-before-deployment).
 
 ## License
 
