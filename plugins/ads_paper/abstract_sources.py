@@ -75,24 +75,33 @@ async def _arxiv_abstracts(session: aiohttp.ClientSession, arxiv_ids: list[str])
     return abstracts
 
 
-async def _europe_pmc_abstract(session: aiohttp.ClientSession, doi: str) -> str:
-    response = await aiohttp_request_bounded(
-        session,
-        "GET",
-        _EUROPE_PMC_URL,
-        limits         = _BODY_LIMITS,
-        mime_policy    = JSON_MIME_POLICY,
-        request_kwargs = {
-            "params": {
-                "query"     : f'DOI:"{doi}"',
-                "resultType": "core",
-                "format"    : "json",
-                "pageSize"  : 1,
-            },
-            "timeout": _FALLBACK_TIMEOUT,
-        },
-    )
-    data = parse_bounded_json(response, limits=_JSON_LIMITS)
+async def _europe_pmc_abstract(
+    session: aiohttp.ClientSession, limiter: asyncio.Semaphore, doi: str
+) -> str:
+    """按 DOI 向 Europe PMC 取一篇摘要；请求失败时记一条日志，按没有摘要返回空串。"""
+
+    async with limiter:
+        try:
+            response = await aiohttp_request_bounded(
+                session,
+                "GET",
+                _EUROPE_PMC_URL,
+                limits         = _BODY_LIMITS,
+                mime_policy    = JSON_MIME_POLICY,
+                request_kwargs = {
+                    "params": {
+                        "query"     : f'DOI:"{doi}"',
+                        "resultType": "core",
+                        "format"    : "json",
+                        "pageSize"  : 1,
+                    },
+                    "timeout": _FALLBACK_TIMEOUT,
+                },
+            )
+            data = parse_bounded_json(response, limits=_JSON_LIMITS)
+        except _FALLBACK_FAILURES as exc:
+            log.warning(LogEvent("abstract.source_failed", source="europe_pmc", error=exc))
+            return ""
     results = data.get("resultList", {}).get("result") if isinstance(data, dict) else None
     if not isinstance(results, list):
         return ""
@@ -137,16 +146,9 @@ async def resolve_abstracts(
     }
     if dois:
         limiter = asyncio.Semaphore(_EUROPE_PMC_LIMIT)
-
-        async def fetch(doi: str) -> str:
-            async with limiter:
-                try:
-                    return await _europe_pmc_abstract(session, doi)
-                except _FALLBACK_FAILURES as exc:
-                    log.warning(LogEvent("abstract.source_failed", source="europe_pmc", error=exc))
-                    return ""
-
-        texts = await asyncio.gather(*(fetch(doi) for doi in dois.values()))
+        texts   = await asyncio.gather(
+            *(_europe_pmc_abstract(session, limiter, doi) for doi in dois.values())
+        )
         for index, text in zip(dois, texts, strict=True):
             if text:
                 abstracts[index] = Abstract(text, "Europe PMC")
