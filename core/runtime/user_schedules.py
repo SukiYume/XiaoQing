@@ -74,9 +74,8 @@ def next_run(trigger: Mapping[str, Any], after: float, timezone: str) -> float |
     """``after`` 之后下一次该跑的 Unix 秒；一次性的时刻已经过了时为 ``None``。"""
 
     if "at" in trigger:
-        at = float(trigger["at"])
-        return at if at > after else None
-    cron = CronTrigger(**dict(trigger["cron"]), timezone=timezone)
+        return trigger["at"] if trigger["at"] > after else None
+    cron = CronTrigger(**trigger["cron"], timezone=timezone)
     fire = cron.get_next_fire_time(None, _zone_time(after + 1, timezone))
     return fire.timestamp() if fire is not None else None
 
@@ -134,9 +133,9 @@ class UserScheduleBook:
         self._lock = threading.Lock()
 
     def _load(self) -> dict[str, Any]:
-        book: dict[str, Any] = load_json(self._path, {})
-        book.setdefault("schedules", [])
-        book.setdefault("runs", {"day": "", "count": 0})
+        book: dict[str, Any] = load_json(
+            self._path, {"schedules": [], "runs": {"day": "", "count": 0}}
+        )
         return book
 
     def create(
@@ -198,7 +197,7 @@ class UserScheduleBook:
         with self._lock:
             schedules = self._load()["schedules"]
         mine = [dict(item) for item in schedules if item["owner"] == owner]
-        return sorted(mine, key=lambda item: float(item["next_run_at"]))
+        return sorted(mine, key=lambda item: item["next_run_at"])
 
     def cancel(self, owner: str, schedule_id: str) -> bool:
         """删掉 ``owner`` 的一条；没有这一条或不是他的时返回 ``False``。"""
@@ -241,10 +240,10 @@ class UserScheduleBook:
             entry = next((item for item in book["schedules"] if item["id"] == schedule_id), None)
             if entry is None:
                 return None
-            scheduled_at         = float(entry["next_run_at"])
+            scheduled_at         = entry["next_run_at"]
             day                  = _zone_time(now, timezone).date().isoformat()
             runs: dict[str, Any] = (
-                book["runs"] if book["runs"].get("day") == day else {"day": day, "count": 0}
+                book["runs"] if book["runs"]["day"] == day else {"day": day, "count": 0}
             )
             ran = runs["count"] < limits.max_runs_per_day
             if ran or "cron" in entry["trigger"]:
@@ -275,7 +274,7 @@ class UserScheduleBook:
         with self._lock:
             book = self._load()
             for entry in book["schedules"]:
-                due = float(entry["next_run_at"])
+                due = entry["next_run_at"]
                 if due < now <= due + limits.catch_up_hours * 3600:
                     planned.append((entry["id"], now + CATCH_UP_DELAY_SECONDS))
                     kept.append(entry)
