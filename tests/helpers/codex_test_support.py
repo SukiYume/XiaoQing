@@ -58,17 +58,13 @@ def spawn_script_as_codex(monkeypatch: pytest.MonkeyPatch, script: str) -> list[
 
 
 class FakeRunner:
-    def __init__(
-        self,
-        *,
-        result_text: str | None   = None,
-        exit_code: int            = 0,
-        artifact_name: str | None = None,
-    ) -> None:
+    """代替 Codex 程序：提示里有 ``block`` 时等到 ``release`` 或取消；``exit_code`` 可随时改，模拟运行失败。"""
+
+    def __init__(self, *, result_text: str | None = None, artifact_name: str | None = None) -> None:
         self.calls: list[tuple[str, str, str | None]] = []
         self.release                                  = asyncio.Event()
         self.result_text                              = result_text
-        self.exit_code                                = exit_code
+        self.exit_code                                = 0
         self.artifact_name                            = artifact_name
 
     async def run(
