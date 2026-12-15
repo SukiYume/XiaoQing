@@ -706,7 +706,7 @@ async def _xiaoqing_commands(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     lines   = catalog_lines(env.context, query)
     heading = ""
     if not lines and query.strip() and catalog_lines(env.context, query, include_unavailable=True):
-        return ToolResult("匹配的功能这次用不了。", state="blocked")
+        return ToolResult("匹配的功能你用不了。", state="blocked")
     if not lines and query.strip():
         terms = query.strip().lstrip("/").casefold().split()
         for root in env.context.get_command_catalog():
@@ -715,7 +715,7 @@ async def _xiaoqing_commands(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
                 root.code.casefold(),
                 *_names(root),
             } and not command_allowed(root, env.context.principal):
-                return ToolResult("这个插件的功能这次用不了。", state="blocked")
+                return ToolResult("这个插件的功能你用不了。", state="blocked")
             if terms[0] in _names(root):
                 branch     = resolve_catalog_invocation(root, " ".join(terms[1:])).node
                 candidates = [node for node in branch.walk() if terms[-1] in _names(node)]
