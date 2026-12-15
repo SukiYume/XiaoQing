@@ -424,32 +424,24 @@ def test_import_source_timezone_rejects_unrepresentable_dst_wall_times(
     assert expected_message in errors[0]["message"]
 
 
-def test_all_import_endpoints_reject_total_record_limit_across_files(
+def test_import_total_record_limit_counts_records_across_files(
     client, db, auth_headers, monkeypatch
 ):
     from plugins.pendo.web.services import transfer_bundle
 
-    monkeypatch.setattr(transfer_bundle, "MAX_IMPORT_RECORDS", 20_000)
-    tasks  = [{"_type": "task", "_schema": 2} for _ in range(10_001)]
-    notes  = [{"_type": "note", "_schema": 2} for _ in range(10_000)]
-    bundle = build_sample_bundle_bytes({"task": tasks, "note": notes})
-    before = db.get_connection().execute("SELECT COUNT(*) FROM items").fetchone()[0]
+    monkeypatch.setattr(transfer_bundle, "MAX_IMPORT_RECORDS", 2)
+    task, note = {"_type": "task", "_schema": 2}, {"_type": "note", "_schema": 2}
+    at_limit   = build_sample_bundle_bytes({"task": [task], "note": [note]})
+    over_limit = build_sample_bundle_bytes({"task": [task, task], "note": [note]})
+    before     = db.get_connection().execute("SELECT COUNT(*) FROM items").fetchone()[0]
 
+    parsed = read_bundle(at_limit)
+    assert sum(len(records) for records in parsed.records_by_type.values()) == 2
     for path in ("/api/transfer/import/inspect", "/api/transfer/import/execute"):
-        response = client.post(path, headers=auth_headers, content=bundle)
+        response = client.post(path, headers=auth_headers, content=over_limit)
         assert response.status_code == 413, (path, response.text)
     after = db.get_connection().execute("SELECT COUNT(*) FROM items").fetchone()[0]
     assert after == before
-
-
-def test_total_record_limit_accepts_exact_boundary_across_files():
-    tasks  = [{"_type": "task", "_schema": 2} for _ in range(10_000)]
-    notes  = [{"_type": "note", "_schema": 2} for _ in range(10_000)]
-    bundle = build_sample_bundle_bytes({"task": tasks, "note": notes})
-
-    parsed = read_bundle(bundle)
-
-    assert sum(len(records) for records in parsed.records_by_type.values()) == 20_000
 
 
 def _upload(path: str, status: int, text: str = "", **headers: str):

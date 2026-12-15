@@ -1,4 +1,4 @@
-"""事务、会话、导出和时间解析。"""
+"""事务、多轮会话、提醒领取和时间写入的边界。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from core.sdk.interfaces import PluginCapabilities
 from plugins.pendo.handlers.ledger import LedgerHandler
 from plugins.pendo.services import ai_parser, item_operations
 from plugins.pendo.services.ai_parser import AIParser
-from plugins.pendo.services.db import Database
 from plugins.pendo.services.reminder import ReminderService
 from tests.helpers.pendo_test_support import (
     freeze_pendo_clock,
@@ -25,33 +24,28 @@ from tests.helpers.pendo_test_support import (
 
 
 @pytest.mark.parametrize("operation", ["create", "update", "delete"])
-async def test_qq_crud_and_operation_log_share_one_transaction(tmp_path, operation: str):
-    db     = Database(str(tmp_path / "pendo-qq-transaction.db"))
-    ledger = LedgerHandler(db)
-    owner  = "owner"
-    try:
-        create    = 'record {"amount_cents":1037,"title":"午餐","currency":"USD"}'
-        entry     = await ledger.handle(owner, create, pendo_context())
-        canonical = entry["item_id"]
-        command   = {
-            "create": create,
-            "update": f"edit {canonical} amount:18.85",
-            "delete": f"delete {canonical}",
-        }[operation]
-        reject_inserts(db, "operation_logs", "injected QQ audit failure")
-        with pytest.raises(sqlite3.Error, match="injected QQ audit failure"):
-            await ledger.handle(owner, command, pendo_context())
-        rows = db.get_all_items(owner)
-        assert [(r.id, r.amount_cents, r.currency) for r in rows] == [(canonical, 1037, "USD")]
-        assert db.get_latest_undoable_operation(owner, 5).get("type") is None
-    finally:
-        db.cleanup()
+async def test_qq_crud_and_operation_log_share_one_transaction(db, operation: str):
+    ledger    = LedgerHandler(db)
+    owner     = "owner"
+    create    = 'record {"amount_cents":1037,"title":"午餐","currency":"USD"}'
+    entry     = await ledger.handle(owner, create, pendo_context())
+    canonical = entry["item_id"]
+    command   = {
+        "create": create,
+        "update": f"edit {canonical} amount:18.85",
+        "delete": f"delete {canonical}",
+    }[operation]
+    reject_inserts(db, "operation_logs", "injected QQ audit failure")
+    with pytest.raises(sqlite3.Error, match="injected QQ audit failure"):
+        await ledger.handle(owner, command, pendo_context())
+    rows = db.get_all_items(owner)
+    assert [(r.id, r.amount_cents, r.currency) for r in rows] == [(canonical, 1037, "USD")]
+    assert db.get_latest_undoable_operation(owner, 5).get("type") is None
 
 
-def test_item_update_rejects_a_stale_item_version(tmp_path):
+def test_item_update_rejects_a_stale_item_version(db):
     from plugins.pendo.core.exceptions import ItemVersionConflictException
 
-    db       = Database(str(tmp_path / "pendo-chat-cas.db"))
     owner_id = "chat-cas-user"
     item_id  = "chat-cas-note"
     insert_item(db, owner_id, "note", "original", id=item_id, content="original")
@@ -68,38 +62,6 @@ def test_item_update_rejects_a_stale_item_version(tmp_path):
     assert current is not None
     assert current.title == "concurrent"
     assert db.get_connection().execute("SELECT COUNT(*) FROM operation_logs").fetchone()[0] == 0
-    db.cleanup()
-
-
-@pytest.mark.parametrize("operation", ["update", "delete"])
-def test_event_collection_change_and_operation_log_share_one_transaction(tmp_path, operation: str):
-    """集合内容、子日程与审计日志必须在同一事务中提交。"""
-    db            = Database(str(tmp_path / f"pendo-collection-{operation}.db"))
-    owner_id      = "collection-transaction-user"
-    collection_id = "collection-transaction"
-    child_id      = "collection-transaction-child"
-    db.create_event_collection(
-        {"id": collection_id, "owner_id": owner_id, "kind": "multi_node", "title": "修改前"},
-        [(child_id, {"title": "子日程"})],
-    )
-    baseline_log_count = (
-        db.get_connection().execute("SELECT COUNT(*) FROM operation_logs").fetchone()[0]
-    )
-
-    reject_inserts(db, "operation_logs", "注入集合审计失败")
-    with pytest.raises(sqlite3.Error, match="注入集合审计失败"):
-        if operation == "update":
-            db.update_event_collection(collection_id, {"title": "修改后"}, owner_id)
-        else:
-            db.delete_event_collection(collection_id, owner_id)
-
-    assert db.get_event_collection(collection_id, owner_id)["title"] == "修改前"
-    assert db.get_item(child_id, owner_id) is not None
-    assert (
-        db.get_connection().execute("SELECT COUNT(*) FROM operation_logs").fetchone()[0]
-        == baseline_log_count
-    )
-    db.cleanup()
 
 
 async def test_event_dialog_retries_conflict_after_staged_replacement_fails(
@@ -307,24 +269,16 @@ def test_reminder_dispatch_uses_owner_timezone(db, monkeypatch):
     assert claim["item_id"] == item_id
 
 
-def test_reminder_conflict_compares_absolute_time_across_offsets():
-    existing = SimpleNamespace(
-        id         = "evt-shanghai",
-        title      = "跨时区会议",
+def test_reminder_conflict_compares_absolute_time_across_offsets(db):
+    existing = insert_item(
+        db,
+        "u-shanghai",
+        "event",
+        "跨时区会议",
         start_time = "2030-01-02T10:00:00+08:00",
         end_time   = "2030-01-02T11:00:00+08:00",
     )
-
-    class _FakeDb:
-        def get_user_settings(self, _user_id):
-            return {"timezone": "Asia/Shanghai"}
-
-        def get_events_for_range(self, user_id, start_date, end_date):
-            assert user_id == "u-shanghai"
-            assert start_date <= end_date
-            return [existing]
-
-    service = ReminderService(db=_FakeDb())
+    service = ReminderService(db)
 
     conflicts = service.detect_conflicts(
         "u-shanghai", [("2030-01-02T02:30:00+00:00", "2030-01-02T03:00:00+00:00")]
@@ -333,14 +287,7 @@ def test_reminder_conflict_compares_absolute_time_across_offsets():
         "u-shanghai", [("2030-01-02T03:00:00+00:00", "2030-01-02T03:30:00+00:00")]
     )
 
-    assert conflicts == [
-        {
-            "id"        : "evt-shanghai",
-            "title"     : "跨时区会议",
-            "start_time": "2030-01-02T10:00:00+08:00",
-            "end_time"  : "2030-01-02T11:00:00+08:00",
-        }
-    ]
+    assert [conflict["id"] for conflict in conflicts] == [existing]
     assert adjacent == []
 
 

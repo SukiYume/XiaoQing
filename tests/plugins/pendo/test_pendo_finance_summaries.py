@@ -1,4 +1,4 @@
-"""账本周报、月报与预算摘要。"""
+"""账本周报、月报和多币种汇总。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from plugins.pendo.services.db import Database
 from plugins.pendo.services.exporter import ExporterService
 from plugins.pendo.web.api.items import aggregate_items, list_items
 from tests.helpers.pendo_test_support import (
@@ -147,11 +146,6 @@ class TestPendoFinanceSummaries:
             ledger_date      = "2026-06-01",
             account_name     = "微信",
         )
-        conn = db.get_connection()
-        with conn:
-            conn.execute(
-                "UPDATE items SET amount = 0 WHERE id IN (?, ?)", ("sum_expense", "sum_income")
-            )
 
         db.update_user_settings(owner_id, {"timezone": "Asia/Shanghai"})
         freeze_pendo_reminder_clock(monkeypatch, datetime(2026, 5, 31, 13, 0, tzinfo=UTC))
@@ -175,33 +169,29 @@ class TestPendoFinanceSummaries:
         assert "范围外支出" not in summary
 
 
-def test_currency_aggregation_keeps_independent_totals(tmp_path):
-    db = Database(str(tmp_path / "currency.db"))
-    try:
-        for code, amount in [("CNY", 100), ("USD", 230)]:
-            insert_item(
-                db,
-                "review",
-                "ledger",
-                code,
-                amount           = amount,
-                currency         = code,
-                transaction_type = "expense",
-                ledger_date      = "2030-01-01",
-            )
-        data = aggregate_items(owner_id="review", db=db)["data"]
-        assert data["expense"] == 100
-        assert data["by_currency"]["CNY"]["expense"] == 100
-        assert data["by_currency"]["USD"]["expense"] == 230
-        assert aggregate_items(owner_id="review", db=db, currency="usd")["data"]["expense"] == 230
-        page = list_items(type="ledger", currency="USD", owner_id="review", db=db)["data"]
-        assert page["total"] == 1
-        assert page["items"][0]["currency"] == "USD"
-        assert db.aggregate_ledger_amounts_by_day("review", {"type": "ledger"}) == {
-            "2030-01-01": (10000, 0)
-        }
-    finally:
-        db.cleanup()
+def test_currency_aggregation_keeps_independent_totals(db):
+    for code, amount in [("CNY", 100), ("USD", 230)]:
+        insert_item(
+            db,
+            "review",
+            "ledger",
+            code,
+            amount           = amount,
+            currency         = code,
+            transaction_type = "expense",
+            ledger_date      = "2030-01-01",
+        )
+    data = aggregate_items(owner_id="review", db=db)["data"]
+    assert data["expense"] == 100
+    assert data["by_currency"]["CNY"]["expense"] == 100
+    assert data["by_currency"]["USD"]["expense"] == 230
+    assert aggregate_items(owner_id="review", db=db, currency="usd")["data"]["expense"] == 230
+    page = list_items(type="ledger", currency="USD", owner_id="review", db=db)["data"]
+    assert page["total"] == 1
+    assert page["items"][0]["currency"] == "USD"
+    assert db.aggregate_ledger_amounts_by_day("review", {"type": "ledger"}) == {
+        "2030-01-01": (10000, 0)
+    }
 
 
 async def test_currency_statistics_keep_independent_amounts(db, tmp_path, monkeypatch):
