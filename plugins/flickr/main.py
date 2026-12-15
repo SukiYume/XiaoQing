@@ -20,6 +20,7 @@ from core.sdk.address import channel_name, format_scope
 from core.sdk.args import FLAG_VALUE, ParsedArgs, parse, parse_int
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import PluginContextProtocol, Segments, image, run_sync, text
+from core.sdk.router import get_context_command_root
 from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
 from core.shared.bounded_http import SafeHttpError, UnsafeUrlError, fetch_public_bytes
 from core.shared.image_validation import (
@@ -79,21 +80,6 @@ _LICENSES: dict[str, tuple[str, str]] = {
     "8" : ("United States Government Work", "https://www.usa.gov/government-copyright"),
     "9" : ("CC0 1.0", "https://creativecommons.org/publicdomain/zero/1.0/"),
     "10": ("Public Domain Mark 1.0", "https://creativecommons.org/publicdomain/mark/1.0/"),
-}
-
-_COMMAND_ALIASES = {
-    "搜索"  : "search",
-    "典藏"  : "commons",
-    "公共典藏": "commons",
-    "作者"  : "user",
-    "用户"  : "user",
-    "相册"  : "album",
-    "更多"  : "more",
-    "下一张" : "more",
-    "详情"  : "info",
-    "信息"  : "info",
-    "帮助"  : "help",
-    "?"   : "help",
 }
 
 HELP_TEXT = """📷 Flickr 公共摄影
@@ -175,11 +161,6 @@ def _session_scope(
         actor,
     )
     return sessions, key, runtime["locks"].setdefault(key, asyncio.Lock())
-
-
-def _normalize_action(value: str) -> str:
-    stripped = value.strip()
-    return _COMMAND_ALIASES.get(stripped, stripped.casefold())
 
 
 def _require_option_values(parsed: ParsedArgs, names: set[str]) -> None:
@@ -447,7 +428,12 @@ async def _more(count: int, *, request: PluginRequest, context: PluginContextPro
 async def _dispatch(
     parsed: ParsedArgs, request: PluginRequest, context: PluginContextProtocol
 ) -> Segments:
-    action = _normalize_action(parsed.first) if parsed.first else "interesting"
+    # 首词按 plugin.json 里的子命令和别名认；不带参数时浏览今日精选
+    action = "interesting"
+    if parsed.first:
+        root   = get_context_command_root(context, "flickr.flickr")
+        node   = root.resolve_child(parsed.first) if root is not None else None
+        action = node.name if node is not None else "unknown"
     if action == "help":
         if len(parsed.tokens) != 1 or parsed.options:
             raise FlickrUsageError("用法：/flickr help")

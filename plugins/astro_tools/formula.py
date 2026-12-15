@@ -82,7 +82,7 @@ def _parse_positive_mass(value: str) -> float | None:
 def handle_formula(args: str) -> str:
     """处理公式速查和计算命令"""
     args = args.strip().casefold()
-    if not args or args in {"list", "help", "帮助"}:
+    if not args or args == "list":
         return _get_formula_list()
 
     parts      = args.split(None, 1)

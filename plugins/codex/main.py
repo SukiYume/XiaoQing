@@ -14,6 +14,7 @@ from core.sdk.delivery import CommandOutcome, command_result
 from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, segments
+from core.sdk.router import CommandCatalogNode, get_context_command_root
 
 from .arxiv_summary import enqueue_arxiv_summary_service as enqueue_arxiv_summary_service
 from .config import MAX_INT64, load_plugin_config
@@ -37,15 +38,6 @@ def agent_session_label(scope: str) -> str:
     return "agent-" + hashlib.sha256(scope.encode()).hexdigest()[:26]
 
 
-_HELP_WORDS  = frozenset({"help", "帮助", "?"})
-_SUBCOMMANDS = {
-    **dict.fromkeys(("create", "new", "创建"), "create"),
-    **dict.fromkeys(("list", "ls", "列表"), "list"),
-    **dict.fromkeys(("status", "状态"), "status"),
-    **dict.fromkeys(("cancel", "stop", "取消", "停止"), "cancel"),
-    **dict.fromkeys(("clear", "清空"), "clear"),
-    **dict.fromkeys(("delete", "del", "remove", "rm", "删除"), "delete"),
-}
 _POSITIVE_INTEGER_RE = re.compile(r"[1-9][0-9]{0,18}")
 
 
@@ -162,6 +154,13 @@ def _cwd_from_args(parsed: ParsedArgs) -> tuple[str | None, str | None]:
     return (values[0] if values else None), None
 
 
+def _subcommand_name(root: CommandCatalogNode | None, word: str) -> str:
+    """``word`` 在 plugin.json 里对应的 ``/codex`` 子命令规范名；不是子命令或别名时返回空串。"""
+
+    node = root.resolve_child(word) if root is not None else None
+    return node.name if node is not None else ""
+
+
 def _parse_job_id(value: str) -> int | None:
     if _POSITIVE_INTEGER_RE.fullmatch(value) is None:
         return None
@@ -172,6 +171,7 @@ def _parse_job_id(value: str) -> int | None:
 async def _handle_create(
     manager: CodexQueueManager,
     parsed: ParsedArgs,
+    root: CommandCatalogNode | None,
     *,
     user_id: int | str | None,
     group_id: int | str | None,
@@ -181,7 +181,7 @@ async def _handle_create(
         return CommandOutcome(
             "error", result_text=f"{error}\n用法: /codex create <name> [cwd:<path>]"
         )
-    if parsed.second.casefold() in _SUBCOMMANDS or parsed.second.casefold() in _HELP_WORDS:
+    if _subcommand_name(root, parsed.second):
         # 任务入口优先把这些词解析为管理命令，用它们命名的会话之后无法提交任务。
         return CommandOutcome(
             "error", result_text=f"会话名 {parsed.second} 是 /codex 的管理命令，请换一个名字。"
@@ -222,17 +222,19 @@ async def _handle_delete(manager: CodexQueueManager, parsed: ParsedArgs) -> Comm
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
-    raw = request.args.strip()
-    if not raw or raw.lower() in _HELP_WORDS:
+    raw  = request.args.strip()
+    root = get_context_command_root(context, "codex.codex")
+    if not raw or _subcommand_name(root, raw) == "help":
         return command_result(HELP_TEXT)
 
+    # 管理命令按首个参数认，引号包着或后面多出参数时也是；带参数的 help 和其他首词都当会话名
     parsed     = parse(raw)
-    subcommand = _SUBCOMMANDS.get(parsed.first.casefold())
+    subcommand = _subcommand_name(root, parsed.first)
     user_id, group_id = (request.user_id, request.group_id)
     manager = await get_manager(context)
 
     if subcommand == "create":
-        message = await _handle_create(manager, parsed, user_id=user_id, group_id=group_id)
+        message = await _handle_create(manager, parsed, root, user_id=user_id, group_id=group_id)
         return message.segments()
     if subcommand == "list":
         error = _shape_error(parsed, minimum_tokens=1, maximum_tokens=1)

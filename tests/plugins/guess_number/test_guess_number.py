@@ -11,7 +11,10 @@ from core.runtime.context import PluginContext
 from core.sdk.message import PluginRequest
 from core.sdk.session import Session, SessionManager
 from plugins.guess_number import main as guess_number
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import plugin_test_context
+
+CATALOG = tuple(spec.catalog for spec in shipped_commands("guess_number", guess_number.handle))
 
 
 def _session(data: dict[str, Any], *, plugin_name: str = guess_number.PLUGIN_NAME) -> Session:
@@ -25,6 +28,7 @@ class MockContext:
         self.end_calls                                          = 0
         self.request_id                                         = "guess-number-test"
         self.secrets: dict[str, Any]                            = {"plugins": {"guess_number": {}}}
+        self.get_command_catalog                                = lambda: CATALOG
 
     async def create_session(
         self, initial_data: dict[str, Any] | None = None, timeout: float | None = None
@@ -84,10 +88,11 @@ def _real_context(tmp_path: Path, manager: SessionManager) -> PluginContext:
     return plugin_test_context(
         tmp_path,
         guess_number.PLUGIN_NAME,
-        session_manager  = manager,
-        current_user_id  = 123,
-        current_group_id = 456,
-        request_id       = "guess-number-integration",
+        session_manager     = manager,
+        get_command_catalog = lambda: CATALOG,
+        current_user_id     = 123,
+        current_group_id    = 456,
+        request_id          = "guess-number-integration",
     )
 
 

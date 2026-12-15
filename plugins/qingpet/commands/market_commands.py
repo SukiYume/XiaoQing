@@ -3,19 +3,22 @@
 import re
 
 from core.sdk.args import parse_int
+from core.sdk.router import CommandCatalogNode
 
 from ..models.pet import DRESS_SLOT_FIELDS
 from ..services.admin_service import log_admin_operation
 from ..services.database import Database
 from ..services.item_service import ITEMS
 from ..utils.constants import DEFAULT_DRESS_ITEMS, TRADE_CONFIG
-from . import split_first_word
+from . import split_first_word, subcommand_name
 
 # ──────────────────── 装扮系统 ────────────────────
 
 
-def handle_dress(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    """分发装扮查看、购买、穿戴和卸下操作。"""
+def handle_dress(
+    user_id: str, group_id: int, args: str, db: Database, *, catalog: CommandCatalogNode
+) -> tuple[bool, str]:
+    """按 ``catalog``（``dress`` 的命令目录）分发装扮查看、购买、穿戴和卸下操作。"""
     if not args.strip():
         return True, (
             "👗 装扮系统\n\n"
@@ -26,21 +29,22 @@ def handle_dress(user_id: str, group_id: int, args: str, db: Database) -> tuple[
             "• /宠物 装扮 卸下 <槽位> - 卸下装扮"
         )
 
-    action, rest = split_first_word(args)
+    word, rest = split_first_word(args)
+    action = subcommand_name(catalog, word)
 
-    if action in {"查看", "view", "状态"}:
+    if action == "view":
         if rest.strip():
             return False, "查看装扮不接受额外参数\n用法: /宠物 装扮 查看"
         return _dress_view(user_id, group_id, db)
-    if action in {"商店", "shop"}:
+    if action == "shop":
         if rest.strip():
             return False, "装扮商店不接受额外参数\n用法: /宠物 装扮 商店"
         return _dress_shop()
-    if action in {"购买", "buy"}:
+    if action == "buy":
         return _dress_buy(user_id, group_id, rest, db)
-    if action in {"穿戴", "equip", "穿"}:
+    if action == "equip":
         return _dress_equip(user_id, group_id, rest, db)
-    if action in {"卸下", "unequip", "脱"}:
+    if action == "unequip":
         return _dress_unequip(user_id, group_id, rest, db)
     return False, "未知装扮命令\n用法: /宠物 装扮 <查看|商店|购买|穿戴|卸下>"
 
@@ -163,8 +167,10 @@ def _dress_unequip(user_id: str, group_id: int, slot_name: str, db: Database) ->
 # ──────────────────── 交易市场 ────────────────────
 
 
-def handle_trade(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    """分发交易市场的查询、挂单、购买和撤单操作。"""
+def handle_trade(
+    user_id: str, group_id: int, args: str, db: Database, *, catalog: CommandCatalogNode
+) -> tuple[bool, str]:
+    """按 ``catalog``（``trade`` 的命令目录）分发交易市场的查询、挂单、购买和撤单操作。"""
     config = db.get_group_config(group_id)
     if not config.trade_enabled:
         return (
@@ -182,17 +188,18 @@ def handle_trade(user_id: str, group_id: int, args: str, db: Database) -> tuple[
             f"  交易税率: {int(TRADE_CONFIG['tax_rate'] * 100)}%"
         )
 
-    action, rest = split_first_word(args)
+    word, rest = split_first_word(args)
+    action = subcommand_name(catalog, word)
 
-    if action in {"列表", "list"}:
+    if action == "list":
         if rest.strip():
             return False, "交易列表不接受额外参数\n用法: /宠物 交易 列表"
         return _trade_list(group_id, db)
-    if action in {"挂单", "sell"}:
+    if action == "sell":
         return _trade_sell(user_id, group_id, rest, db)
-    if action in {"购买", "buy"}:
+    if action == "buy":
         return _trade_buy(user_id, group_id, rest, db)
-    if action in {"撤单", "cancel"}:
+    if action == "cancel":
         return _trade_cancel(user_id, group_id, rest, db)
     return False, "未知交易命令"
 

@@ -19,6 +19,7 @@ from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, audio, segments
 from core.sdk.public_errors import log_public_error
+from core.sdk.router import get_context_command_root
 from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
 from core.shared.bounded_http import (
     BodyLimits,
@@ -48,7 +49,6 @@ _KEY_PATTERN          = re.compile(r"[^\x00-\x1f\x7f]{1,512}")
 _REGION_PATTERN       = re.compile(r"[a-z0-9-]{1,32}\Z")
 _VOICE_NAME_PATTERN   = re.compile(r"[A-Za-z0-9-]{1,128}\Z")
 _VOICE_OPTION_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
-_HELP_ALIASES         = frozenset({"help", "帮助"})
 _HELP_TEXT            = "🔊 文字转语音\n用法：/语音 <文本>\n别名：/念、/tts\n示例：/语音 你好，我是小青"
 
 _VOICE_SEMAPHORE  = asyncio.Semaphore(2)
@@ -227,7 +227,9 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
 
     text = request.args.strip()
     text_parts = text.split(maxsplit=1)
-    if text_parts and text_parts[0].casefold() in _HELP_ALIASES:
+    root = get_context_command_root(context, "voice.tts")
+    node = root.resolve_child(text_parts[0]) if text_parts and root is not None else None
+    if node is not None and node.name == "help":
         if len(text_parts) == 1:
             return segments(_HELP_TEXT)
         return segments("❌ help 子命令不接受额外参数\n用法: /语音 help")

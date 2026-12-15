@@ -17,6 +17,7 @@ from core.sdk.message import PluginRequest
 from plugins.smalltalk import main as smalltalk
 from tests.helpers import group_scope
 from tests.helpers.assertions import text_segments_text
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import with_settings_reader
 
 
@@ -31,11 +32,14 @@ class _Context:
             if user_id is not None
             else PluginPrincipal(kind="lifecycle")
         )
-        self.data_dir         = data_dir
-        self.current_user_id  = user_id
-        self.current_group_id = group_id
-        self.request_id       = "smalltalk-test-request"
-        self.config: object   = {"plugins": {"smalltalk": {"voice_probability": 0.0}}}
+        self.data_dir            = data_dir
+        self.current_user_id     = user_id
+        self.current_group_id    = group_id
+        self.request_id          = "smalltalk-test-request"
+        self.get_command_catalog = lambda: tuple(
+            spec.catalog for spec in shipped_commands("smalltalk", smalltalk.handle)
+        )
+        self.config: object = {"plugins": {"smalltalk": {"voice_probability": 0.0}}}
         self.chat_reply = AsyncMock(return_value=smalltalk.segments("provider response"))
         self.voice_synthesis = AsyncMock(
             return_value=[{"type": "record", "data": {"file": "voice.wav"}}]

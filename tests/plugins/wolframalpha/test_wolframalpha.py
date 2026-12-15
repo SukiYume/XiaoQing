@@ -24,6 +24,7 @@ from tests.helpers.http import (
     aiohttp_json_response,
     json_session,
 )
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import settings_context
 
 
@@ -31,7 +32,11 @@ def _context(appid: object = "TEST-APPID") -> SimpleNamespace:
     """构造插件实际需要的最小上下文。"""
 
     return settings_context(
-        secrets={"plugins": {"wolframalpha": {"appid": appid}}}, http_session=object()
+        secrets             = {"plugins": {"wolframalpha": {"appid": appid}}},
+        http_session        = object(),
+        get_command_catalog = lambda: tuple(
+            spec.catalog for spec in shipped_commands("wolframalpha", wolframalpha.handle)
+        ),
     )
 
 

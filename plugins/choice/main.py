@@ -9,6 +9,7 @@ from core.sdk.args import tokenize
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, segments
+from core.sdk.router import CommandCatalogNode, get_context_command_root
 from core.shared.log import LogEvent
 
 logger = logging.getLogger(__name__)
@@ -22,7 +23,6 @@ MAX_QUESTION_CHARS = 100
 MAX_OPTION_CHARS   = 200
 
 CHOICE_EMOJIS = ("🎲", "🎯", "✨", "🌟", "💫", "🎰", "🔮", "🎪")
-_HELP_WORDS   = frozenset({"help", "帮助"})
 _RNG          = random.SystemRandom()
 
 HELP_TEXT = """
@@ -82,15 +82,18 @@ def _parse_choice_tokens(tokens: list[str]) -> tuple[list[str], int, bool]:
     return positional, DEFAULT_CHOICES if count is None else count, unique
 
 
-def _parse_choice_args(args: str) -> tuple[str | None, list[str], int, bool]:
-    """一次性解析命令参数；空参数或帮助命令返回空请求。"""
+def _parse_choice_args(
+    args: str, root: CommandCatalogNode | None
+) -> tuple[str | None, list[str], int, bool]:
+    """一次性解析命令参数；空参数或 ``root`` 下的 help 子命令返回空请求。"""
     if len(args) > MAX_ARGUMENT_CHARS:
         raise ChoiceArgumentError(f"参数过长，最多支持 {MAX_ARGUMENT_CHARS} 个字符")
     try:
         tokens = tokenize(args, strict=True)
     except ValueError as exc:
         raise ChoiceArgumentError("参数中的引号未正确闭合") from exc
-    if not tokens or (len(tokens) == 1 and tokens[0].casefold() in _HELP_WORDS):
+    help_node = root.resolve_child(tokens[0]) if tokens and root is not None else None
+    if not tokens or (len(tokens) == 1 and help_node is not None):
         return None, [], DEFAULT_CHOICES, False
 
     positional, choice_count, unique = _parse_choice_tokens(tokens)
@@ -140,7 +143,9 @@ def _format_choice_result(question: str, choices: list[str], total_options: int)
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """插件命令入口；统一入口形参保留，正文只回显已验证的文本。"""
     try:
-        question, options, choice_count, unique = _parse_choice_args(request.args)
+        question, options, choice_count, unique = _parse_choice_args(
+            request.args, get_context_command_root(context, "choice.choice")
+        )
         if question is None:
             return segments(HELP_TEXT)
 

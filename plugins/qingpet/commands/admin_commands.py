@@ -3,13 +3,14 @@
 import re
 
 from core.sdk.args import parse_int
+from core.sdk.router import CommandCatalogNode
 
 from ..services.admin_service import log_admin_operation, set_group_config
 from ..services.database import Database
 from ..services.social_service import SocialService
 from ..utils import local_time_text
 from ..utils.constants import PET_ACTION_LABELS, PET_SHOW_CONFIG
-from . import parse_target_user, split_first_word
+from . import parse_target_user, split_first_word, subcommand_name
 
 _ACTIVITY_TYPES   = tuple(PET_ACTION_LABELS)
 _CONFIRMED_TARGET = re.compile(r"(\S+)(?:\s+(确认|confirm))?", re.IGNORECASE)
@@ -49,11 +50,13 @@ def handle_manage_disable(user_id: str, group_id: int, args: str, db: Database) 
     return _set_enabled(user_id, group_id, args, db, False)
 
 
-def handle_manage_config(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    """经管理员授权后查看或修改群配置。"""
+def handle_manage_config(
+    user_id: str, group_id: int, args: str, db: Database, *, catalog: CommandCatalogNode
+) -> tuple[bool, str]:
+    """经管理员授权后按 ``catalog``（``admin config`` 的命令目录）查看或修改群配置。"""
 
     raw_args = args.strip()
-    if not raw_args or raw_args == "查看":
+    if not raw_args or subcommand_name(catalog, raw_args) == "查看":
         config = db.get_group_config(group_id)
         lines  = [
             f"⚙️ 群配置 ({db.group_label(config.group_id)})",
@@ -68,9 +71,8 @@ def handle_manage_config(user_id: str, group_id: int, args: str, db: Database) -
         return True, "\n".join(lines)
 
     parts = raw_args.split(maxsplit=2)
-    action = parts[0]
 
-    if action == "设置":
+    if subcommand_name(catalog, parts[0]) == "设置":
         if len(parts) != 3:
             return False, (
                 "格式错误\n用法: /宠物 管理 配置 设置 <key> <value>\n"
@@ -188,11 +190,11 @@ def handle_manage_stats(user_id: str, group_id: int, args: str, db: Database) ->
 
 
 def handle_manage_activity(
-    user_id: str, group_id: int, args: str, db: Database
+    user_id: str, group_id: int, args: str, db: Database, *, catalog: CommandCatalogNode
 ) -> tuple[bool, str]:
-    """创建会随宠物行为推进的限时群活动。"""
+    """按 ``catalog``（``admin activity`` 的命令目录）创建会随宠物行为推进的限时群活动。"""
     parts = args.strip().split(maxsplit=4)
-    if len(parts) < 4 or parts[0] not in {"创建", "create"}:
+    if len(parts) < 4 or subcommand_name(catalog, parts[0]) != "create":
         return False, (
             "用法：/宠物 管理 活动 创建 <类型> <目标数> <奖励金币> [标题]\n"
             f"可用类型：{', '.join(_ACTIVITY_TYPES)}"
@@ -235,9 +237,9 @@ def handle_manage_delete(user_id: str, group_id: int, args: str, db: Database) -
 
 
 def handle_manage_announce(
-    user_id: str, group_id: int, args: str, db: Database
+    user_id: str, group_id: int, args: str, db: Database, *, catalog: CommandCatalogNode
 ) -> tuple[bool, str]:
-    """经管理员授权后开启或结束宠物展示会。"""
+    """经管理员授权后按 ``catalog``（``admin announce`` 的命令目录）开启或结束宠物展示会。"""
 
     if not args.strip():
         return True, (
@@ -246,9 +248,10 @@ def handle_manage_announce(
             "• /宠物 管理 公告 结束展示会 - 结束展示会并发放奖励"
         )
 
-    action, rest = split_first_word(args)
+    word, rest = split_first_word(args)
+    action = subcommand_name(catalog, word)
 
-    if action in {"展示会", "show"}:
+    if action == "show":
         title = rest or "宠物展示会"
         if db.get_active_pet_show(group_id) is not None:
             return False, "已有进行中的展示会"
@@ -264,7 +267,7 @@ def handle_manage_announce(
         return False, "开启失败"
 
     # 结束展示会是精确命令：后面多了文字时 Core 停在“公告”上，这里同样按未知公告命令回复。
-    if action in {"结束展示会", "end_show"} and not rest:
+    if action == "end_show" and not rest:
         if db.get_active_pet_show(group_id) is None:
             return False, "没有进行中的展示会"
         result = SocialService(db).settle_pet_show(group_id, force=True)

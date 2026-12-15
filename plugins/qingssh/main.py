@@ -10,7 +10,7 @@ from core.sdk.delivery import ScheduledDelivery
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, segments
-from core.sdk.router import resolve_context_subcommand
+from core.sdk.router import get_context_command_root, resolve_context_subcommand
 from core.shared.log import LogEvent
 
 from .config import COMMAND_TIMEOUT, MAX_HISTORY_LENGTH, SESSION_TIMEOUT, SessionKeys
@@ -55,11 +55,13 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     args    = request.args
     if request.command == "ssh":
         subcommand, args = resolve_context_subcommand(context, "qingssh.ssh", args)
-        if not subcommand and args:
+        root = get_context_command_root(context, "qingssh.ssh")
+        if not subcommand and args and root is not None:
             # ``/ssh list extra`` 这类精确子命令多了参数时 Core 停在根命令，由处理器回复用法。
             first, *rest = args.split(maxsplit=1)
-            if first.casefold() in {"help", *_ROUTES}:
-                subcommand, args = first.casefold(), "".join(rest)
+            node = root.resolve_child(first)
+            if node is not None:
+                subcommand, args = node.name, "".join(rest)
         if subcommand == "help":
             return segments("❌ 用法: /ssh help" if args.strip() else _show_help())
         route = _ROUTES[subcommand][1] if subcommand else handle_ssh_main

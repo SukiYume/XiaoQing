@@ -39,9 +39,12 @@ def _audit_statuses(caplog: pytest.LogCaptureFixture) -> list[str]:
 @pytest.fixture
 def mock_context():
     """模拟上下文"""
-    context         = MagicMock()
-    context.config  = {}
+    context = MagicMock()
+    context.config = {}
     context.secrets = {"plugins": {"shell": {"whitelist": ["ls", "pwd", "echo"], "timeout": 30}}}
+    context.get_command_catalog = lambda: tuple(
+        spec.catalog for spec in shipped_commands("shell", shell_main.handle)
+    )
     return with_settings_reader(context)
 
 

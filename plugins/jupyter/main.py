@@ -7,13 +7,14 @@ import base64
 import logging
 import re
 import uuid
-from typing import Literal
+from typing import Literal, cast
 
 from core.sdk.delivery import command_result
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, image_url, segments, text
 from core.sdk.public_errors import public_error_message
+from core.sdk.router import resolve_context_subcommand
 from core.sdk.session import Session
 from core.shared.lifecycle import await_owned, to_thread_owned
 from core.shared.log import LogEvent
@@ -42,20 +43,11 @@ _TIMEOUT_PREFIX_ALLOWANCE = 64
 KernelAction = Literal["status", "start", "restart", "shutdown", "help"]
 ReplAction   = Literal["run", "clear", "show", "help", "append"]
 
-_MAIN_HELP_ALIASES                   = frozenset({"help", "帮助", "?"})
-_REPL_ALIASES                        = frozenset({"repl", "interactive", "交互"})
 _REPL_ACTIONS: dict[str, ReplAction] = {
     **dict.fromkeys({"run", "执行", "运行"}, "run"),
     **dict.fromkeys({"clear", "清空", "reset"}, "clear"),
     **dict.fromkeys({"show", "显示", "buffer", "缓冲区"}, "show"),
     **dict.fromkeys({"help", "帮助", "?"}, "help"),
-}
-_KERNEL_ACTIONS: dict[str, KernelAction] = {
-    **dict.fromkeys({"status", "状态"}, "status"),
-    **dict.fromkeys({"start", "启动"}, "start"),
-    **dict.fromkeys({"restart", "重启"}, "restart"),
-    **dict.fromkeys({"shutdown", "stop", "关闭", "停止"}, "shutdown"),
-    **dict.fromkeys({"help", "帮助", "-h", "?"}, "help"),
 }
 _TIMEOUT_OPTION = re.compile(
     r"\A(?:-t|--timeout)(?:[ \t]+|=)([0-9]+(?:\.[0-9]+)?)(?:[ \t]|\Z)", re.IGNORECASE | re.ASCII
@@ -147,21 +139,22 @@ def extract_code_and_timeout(args: str) -> tuple[str, float]:
     return _validate_code_text(code), timeout
 
 
-def _parse_kernel_action(args: str) -> KernelAction:
+def _parse_kernel_action(context: PluginContextProtocol, args: str) -> KernelAction:
+    """按 Core 从 plugin.json 解析出的 ``/kernel`` 子命令取操作；不带参数时查看状态。"""
+
     if len(args) > MAX_KERNEL_ARGUMENT_CHARS:
         raise JupyterCommandError(f"内核命令参数不能超过 {MAX_KERNEL_ARGUMENT_CHARS} 个字符")
     if has_control_characters(args, include_c1=True):
         raise JupyterCommandError("内核命令不能包含控制字符")
-    # 和 Core 一样只按空白分词：引号包着的操作名不是 Core 解析到的子命令，按未知操作回复。
-    tokens = args.split()
+    subcommand, rest = resolve_context_subcommand(context, "jupyter.jupyter_kernel", args)
+    if subcommand:
+        return cast(KernelAction, subcommand)
+    tokens = rest.split()
     if not tokens:
         return "status"
     if len(tokens) != 1:
         raise JupyterCommandError("用法：/kernel [status|start|restart|shutdown|help]")
-    action = _KERNEL_ACTIONS.get(tokens[0].casefold())
-    if action is None:
-        raise JupyterCommandError("未知内核操作；请使用 status、start、restart 或 shutdown")
-    return action
+    raise JupyterCommandError("未知内核操作；请使用 status、start、restart 或 shutdown")
 
 
 def _dependencies_available() -> bool:
@@ -409,16 +402,16 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
 
     try:
         if request.command == "jupyter":
-            subcommand = request.args.strip().casefold()
-            if subcommand in _MAIN_HELP_ALIASES:
+            subcommand, _ = resolve_context_subcommand(context, "jupyter.jupyter", request.args)
+            if subcommand == "help":
                 return segments(HELP_TEXT)
             if not _dependencies_available():
                 return command_result(DEPENDENCY_TEXT, "error")
-            if subcommand in _REPL_ALIASES:
+            if subcommand == "repl":
                 return await _start_repl_session(context)
             return await _handle_execute(request.args, context)
 
-        kernel_action = _parse_kernel_action(request.args)
+        kernel_action = _parse_kernel_action(context, request.args)
         if kernel_action == "help":
             return segments(KERNEL_HELP_TEXT)
         if not _dependencies_available():

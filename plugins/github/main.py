@@ -25,6 +25,7 @@ from core.sdk.plugin_base import (
     write_json,
 )
 from core.sdk.public_errors import log_public_error
+from core.sdk.router import CommandCatalogNode, get_context_command_root
 from core.shared.atomic_store import keyed_path_lock
 from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
@@ -61,7 +62,6 @@ DEFAULT_OFFER_KEYWORDS = ("ai", "llm", "agent", "python")
 MAX_OFFER_TAGS         = 5
 MAX_OFFER_TAG_CHARS    = 24
 
-_HELP_ALIASES            = frozenset({"help", "h", "帮助"})
 _REPOSITORY_PATH_PATTERN = re.compile(
     r"/([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)/"
     r"([A-Za-z0-9_.-]{1,100})/?\Z"
@@ -103,8 +103,10 @@ class GitHubCommandError(ValueError):
     """表示可直接向用户说明的命令格式错误。"""
 
 
-def _parse_action(args: str) -> Literal["help", "daily", "weekly", "monthly"]:
-    """完整消费这个单参数命令，不让多余 token 被静默忽略。"""
+def _parse_action(
+    args: str, root: CommandCatalogNode | None
+) -> Literal["help", "daily", "weekly", "monthly"]:
+    """完整消费这个单参数命令，不让多余 token 被静默忽略；唯一的参数按 ``root`` 下的子命令和别名认。"""
 
     if len(args) > MAX_ARGUMENT_CHARS:
         raise GitHubCommandError(f"命令参数不能超过 {MAX_ARGUMENT_CHARS} 个字符")
@@ -118,12 +120,12 @@ def _parse_action(args: str) -> Literal["help", "daily", "weekly", "monthly"]:
         return "daily"
     if len(tokens) != 1:
         raise GitHubCommandError("用法：/github [daily|weekly|monthly|help]")
-    action = tokens[0].casefold()
-    if action in _HELP_ALIASES:
+    node = root.resolve_child(tokens[0]) if root is not None else None
+    if node is None:
+        raise GitHubCommandError("未知时间范围；请使用 daily、weekly 或 monthly")
+    if node.name == "help":
         return "help"
-    if action in RANGE_NAMES:
-        return cast(TimeRange, action)
-    raise GitHubCommandError("未知时间范围；请使用 daily、weekly 或 monthly")
+    return cast(TimeRange, node.name)
 
 
 def _get_proxy(context: PluginContextProtocol) -> str:
@@ -144,7 +146,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     """处理手动查询；清单已经完成命令别名解析。"""
 
     try:
-        action = _parse_action(request.args)
+        action = _parse_action(request.args, get_context_command_root(context, "github.github"))
         if action == "help":
             return segments(HELP_TEXT)
         return await _fetch_trending(action, context)

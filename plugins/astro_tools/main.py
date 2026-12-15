@@ -5,6 +5,7 @@ from collections.abc import Callable
 
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import PluginContextProtocol, Segments, run_sync, segments
+from core.sdk.router import resolve_context_command_invocation
 from core.shared.text import bounded_external_text
 
 from . import const
@@ -15,14 +16,14 @@ from . import obj
 from . import redshift
 from . import time as astro_time
 
-# 本地计算子命令依赖 astropy 的同步计算，统一放进线程 bulkhead；obj 查询 SIMBAD，本身是异步的
+# 本地计算子命令依赖 astropy 的同步计算，统一放进线程 bulkhead；obj 查询 SIMBAD，本身是异步的；
+# const 还要用 plugin.json 里常数的别名，单独调用
 _SYNC_HANDLERS: dict[str, Callable[[str], str]] = {
     "time"    : astro_time.handle_time,
     "coord"   : coord.handle_coord,
     "convert" : convert.handle_convert,
     "redshift": redshift.handle_redshift,
     "formula" : formula.handle_formula,
-    "const"   : const.handle_const,
 }
 
 _SUBCOMMAND_HELP = {
@@ -37,19 +38,29 @@ _SUBCOMMAND_HELP = {
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
-    """命令处理入口"""
+    """按 Core 从 plugin.json 解析出的两级子命令分派；help 子命令显示总帮助或该主题的帮助。"""
     raw_parts = request.args.split(maxsplit=1)
-    if not raw_parts or (len(raw_parts) == 1 and raw_parts[0].casefold() in {"help", "帮助"}):
+    invocation = resolve_context_command_invocation(context, "astro_tools.astro", request.args)
+    chain      = invocation.chain if invocation is not None else ()
+    if not raw_parts or (len(chain) > 1 and chain[1].name == "help"):
         return segments(_show_help())
-    subcommand = raw_parts[0].lower()
-
-    if subcommand not in _SUBCOMMAND_HELP:
-        safe_subcommand = bounded_external_text(subcommand, max_chars=32, suffix="…")
+    if invocation is None or len(chain) < 2:
+        safe_subcommand = bounded_external_text(raw_parts[0].lower(), max_chars=32, suffix="…")
         return segments(f"未知命令: {safe_subcommand}\n输入 /astro help 查看帮助")
-    subcommand_args = raw_parts[1] if len(raw_parts) > 1 else ""
-    if subcommand_args.strip().casefold() in {"help", "帮助"}:
+
+    topic           = chain[1]
+    subcommand      = topic.name
+    subcommand_args = invocation.remainder_after(1)
+    if len(chain) > 2 and chain[2].name == "help":
         return segments(_show_help(subcommand))
+    if subcommand == "const":
+        return segments(await run_sync(const.handle_const, subcommand_args, topic))
     if subcommand == "obj":
+        # 内置天体和 help 都是目录中的精确子命令；后接参数时不能降级成 SIMBAD 自由文本查询，
+        # 否则非法命令会触发无关网络请求
+        words = subcommand_args.split(maxsplit=1)
+        if len(words) > 1 and topic.resolve_child(words[0]) is not None:
+            return segments(f"不接受额外参数\n用法: /astro obj {words[0]}")
         return segments(await obj.handle_obj(subcommand_args))
     return segments(await run_sync(_SYNC_HANDLERS[subcommand], subcommand_args))
 

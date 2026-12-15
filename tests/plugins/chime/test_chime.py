@@ -20,6 +20,7 @@ from tests.helpers.app_test_support import run_targeted_schedule
 from tests.helpers.assertions import logged_events
 from tests.helpers.filesystem_faults import fail_replace_onto
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession, json_session
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import settings_context
 
 
@@ -28,7 +29,13 @@ def chime_context(tmp_path: Path) -> SimpleNamespace:
     data_dir = tmp_path / "chime-data"
     data_dir.mkdir()
     return SimpleNamespace(
-        data_dir=data_dir, state={}, http_session=MagicMock(), request_id="test-chime"
+        data_dir            = data_dir,
+        state               = {},
+        http_session        = MagicMock(),
+        request_id          = "test-chime",
+        get_command_catalog = lambda: tuple(
+            spec.catalog for spec in shipped_commands("chime", chime.handle)
+        ),
     )
 
 

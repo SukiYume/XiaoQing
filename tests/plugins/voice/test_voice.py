@@ -15,6 +15,7 @@ from core.sdk.message import PluginRequest
 from core.shared.bounded_http import BoundedHttpResponse
 from plugins.voice import main as voice
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import settings_context
 
 VALID_CONFIG = {
@@ -31,9 +32,12 @@ def _context(tmp_path: Path, config: object = VALID_CONFIG) -> SimpleNamespace:
     """构造只含 Voice 实际读取字段的测试上下文。"""
 
     return settings_context(
-        data_dir     = tmp_path / "voice-data",
-        http_session = object(),
-        secrets      = {"plugins": {"voice": config}},
+        data_dir            = tmp_path / "voice-data",
+        http_session        = object(),
+        secrets             = {"plugins": {"voice": config}},
+        get_command_catalog = lambda: tuple(
+            spec.catalog for spec in shipped_commands("voice", voice.handle)
+        ),
     )
 
 

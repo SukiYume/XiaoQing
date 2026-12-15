@@ -15,6 +15,7 @@ from core.sdk.args import parse
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, segments
+from core.sdk.router import resolve_context_subcommand
 from core.shared.bounded_http import (
     JSON_MIME_POLICY,
     XML_MIME_POLICY,
@@ -47,8 +48,6 @@ MAX_RESULT_ITEMS       = 20
 MAX_RESULT_TEXT_LENGTH = 2_400
 
 _APPID_PATTERN                      = re.compile(rf"[A-Za-z0-9_-]{{1,{MAX_APPID_LENGTH}}}\Z")
-_HELP_ALIASES                       = frozenset({"help", "帮助"})
-_EXACT_HELP_ARGUMENTS               = frozenset({*_HELP_ALIASES, "-h", "--help"})
 _SUPPORTED_OPTIONS                  = frozenset({"h", "help", "mode"})
 _MODE_ALIASES: dict[str, QueryMode] = {
     "simple"  : "simple",
@@ -259,7 +258,8 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     """解析查询命令并选择显式查询模式。"""
 
     parsed = parse(request.args)
-    if not parsed or request.args.strip().casefold() in _EXACT_HELP_ARGUMENTS:
+    subcommand, _ = resolve_context_subcommand(context, "wolframalpha.alpha", request.args)
+    if not parsed or subcommand == "help":
         return segments(_HELP_TEXT)
     if parsed.has("h") or parsed.has("help"):
         return segments("❌ 帮助选项不接受额外参数")

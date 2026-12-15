@@ -13,6 +13,7 @@ from core.sdk.args import parse_int, quote_token, tokenize
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, run_sync, segments
+from core.sdk.router import CommandCatalogNode, get_context_command_root
 from core.shared.log import LogEvent
 from core.shared.text import has_control_characters
 
@@ -24,7 +25,6 @@ MAX_RESULTS        = 100
 DEFAULT_RESULTS    = 10
 MAX_PAGE           = 50_000
 
-_HELP_ALIASES  = frozenset({"help", "帮助"})
 _EXACT_OPTIONS = frozenset({"-e", "--exact"})
 _VALUE_OPTIONS = {
     **dict.fromkeys(("-n", "--num", "--size", "--page-size"), ("size", "每页条数", MAX_RESULTS)),
@@ -85,8 +85,8 @@ def _clean_query(value: str) -> str:
     return cleaned
 
 
-def _parse_request(args: str) -> DictionaryRequest | None:
-    """解析词典的分页、精确匹配和选项终止符；空参数或 help 返回 ``None``。"""
+def _parse_request(args: str, root: CommandCatalogNode | None) -> DictionaryRequest | None:
+    """解析词典的分页、精确匹配和选项终止符；空参数或 ``root`` 下的 help 子命令返回 ``None``。"""
 
     if len(args) > MAX_ARGUMENT_CHARS:
         raise ValueError(f"命令参数不能超过 {MAX_ARGUMENT_CHARS} 个字符")
@@ -98,7 +98,7 @@ def _parse_request(args: str) -> DictionaryRequest | None:
         raise ValueError("命令中的引号没有闭合") from exc
     if not tokens:
         return None
-    if tokens[0].casefold() in _HELP_ALIASES:
+    if root is not None and root.resolve_child(tokens[0]) is not None:
         if len(tokens) == 1:
             return None
         raise ValueError("help 子命令不接受额外参数；用法：/dict help")
@@ -309,7 +309,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     """解析一条词典命令，并返回稳定的公开消息。"""
 
     try:
-        query = _parse_request(request.args)
+        query = _parse_request(request.args, get_context_command_root(context, "dict.dict"))
     except ValueError as exc:
         return segments(f"❌ {exc}")
     if query is None:

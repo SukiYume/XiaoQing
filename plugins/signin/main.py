@@ -9,13 +9,12 @@ from core.sdk.delivery import (
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, segments
+from core.sdk.router import get_context_command_root
 from core.shared.text import bounded_external_text
 
 from . import yingshi
 
-_HELP_ALIASES    = {"help", "帮助", "?"}
-_YINGSHI_ALIASES = {"yingshi", "yingshijufeng", "y"}
-_HELP_TEXT       = (
+_HELP_TEXT = (
     "📝 影视飓风远端签到\n"
     "• /signin yingshi\n"
     "  立即签到（简写：/signin y）\n"
@@ -25,23 +24,22 @@ _HELP_TEXT       = (
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
-    """分派帮助和影视飓风签到命令。"""
+    """按首词在 plugin.json 里对应的子命令分派帮助和影视飓风签到。"""
 
     # 和 Core 一样只按空白分词：引号包着的平台名或 ``--`` 不是 Core 解析到的子命令。
     words = request.args.split()
     if not words:
         return command_result(_HELP_TEXT)
 
-    target = words[0].casefold()
-    if target in _HELP_ALIASES:
+    root = get_context_command_root(context, "signin.signin")
+    node = root.resolve_child(words[0]) if root is not None else None
+    if node is not None:
         if len(words) != 1:
-            return command_result("❌ 用法: /signin help", "error")
-        return segments(_HELP_TEXT)
-    if target in _YINGSHI_ALIASES:
-        if len(words) != 1:
-            return command_result("❌ 用法: /signin yingshi", "error")
+            return command_result(f"❌ 用法: {node.usage}", "error")
+        if node.name == "help":
+            return segments(_HELP_TEXT)
         return await yingshi.yingshi_sign(context)
-    visible_target = bounded_external_text(target, max_chars=32, default="未知")
+    visible_target = bounded_external_text(words[0].casefold(), max_chars=32, default="未知")
     return command_result(f"❓ 未知平台: {visible_target}\n\n{_HELP_TEXT}", "error")
 
 

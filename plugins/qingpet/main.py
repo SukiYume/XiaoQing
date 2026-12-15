@@ -127,7 +127,10 @@ _SPAM_DECAY_COMMANDS = frozenset(PET_ACTION_LABELS)
 _MESSAGE_ID_COMMANDS = frozenset({"visit", "game"})
 # 拿到 Core 解析结果的命令组：task 只按解析到的节点决定领不领奖励，admin 按它分派管理子命令
 _INVOCATION_COMMANDS = frozenset({"admin", "task"})
-_ADMIN_HANDLERS      = {
+# 拿到自己命令目录的命令组：按 plugin.json 里的子命令和别名认参数的首词
+_CATALOG_COMMANDS = frozenset({"dress", "trade", "show", "game", "group_task", "activity"})
+_ADMIN_CATALOG_COMMANDS = frozenset({"config", "announce", "activity"})
+_ADMIN_HANDLERS: dict[str, Callable[..., tuple[bool, str]]] = {
     "enable"  : handle_manage_enable,
     "disable" : handle_manage_disable,
     "config"  : handle_manage_config,
@@ -398,6 +401,8 @@ def _execute_qingpet_command(
         )
     if canonical_action in _INVOCATION_COMMANDS:
         handler_kwargs["command_invocation"] = invocation
+    if canonical_action in _CATALOG_COMMANDS:
+        handler_kwargs["catalog"] = invocation.chain[1]
     success, reply = _COMMAND_HANDLERS[canonical_action](
         user_id, effective_group_id, rest_args, db, **handler_kwargs
     )
@@ -439,8 +444,12 @@ def _handle_admin_command(
         )
 
     if len(command_invocation.chain) > 2:
-        handler = _ADMIN_HANDLERS[command_invocation.chain[2].name]
-        return handler(user_id, group_id, command_invocation.remainder_after(2), db)
+        node    = command_invocation.chain[2]
+        handler = _ADMIN_HANDLERS[node.name]
+        rest    = command_invocation.remainder_after(2)
+        if node.name in _ADMIN_CATALOG_COMMANDS:
+            return handler(user_id, group_id, rest, db, catalog=node)
+        return handler(user_id, group_id, rest, db)
 
     return (
         False,

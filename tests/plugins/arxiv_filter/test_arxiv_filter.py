@@ -17,6 +17,7 @@ from tests.helpers.arxiv_filter_test_support import (
 )
 from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.companion_test_support import CompanionHarness
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import settings_context
 
 arxiv_filter = importlib.import_module("plugins.arxiv_filter.main")
@@ -36,9 +37,12 @@ def mock_context(tmp_path):
             schedule_delivery = "broadcast",
             delivery_targets  = (DeliveryTarget("group", 101),),
         ),
-        capabilities = PluginCapabilities(),
-        state        = {},
-        list_plugins = lambda: ["arxiv_filter", "xiaoqing_companion"],
+        capabilities        = PluginCapabilities(),
+        state               = {},
+        list_plugins        = lambda: ["arxiv_filter", "xiaoqing_companion"],
+        get_command_catalog = lambda: tuple(
+            spec.catalog for spec in shipped_commands("arxiv_filter", arxiv_filter.handle)
+        ),
     )
 
 

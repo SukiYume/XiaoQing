@@ -6,13 +6,14 @@ import logging
 import re
 import secrets
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 
 from core.sdk.args import tokenize
 from core.sdk.delivery import command_result
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, segments
+from core.sdk.router import CommandCatalogNode, get_context_command_root
 from core.sdk.session import Session
 from core.shared.log import LogEvent
 from core.shared.text import has_control_characters
@@ -20,6 +21,7 @@ from core.shared.text import has_control_characters
 log = logging.getLogger(__name__)
 
 PLUGIN_NAME             = "guess_number"
+COMMAND_CODE            = "guess_number.猜数字"
 SESSION_TIMEOUT_SECONDS = 180.0
 MAX_COMMAND_CHARS       = 64
 MAX_SESSION_INPUT_CHARS = 64
@@ -31,36 +33,23 @@ CommandAction = Literal["start", "status", "restart", "help"]
 
 @dataclass(frozen=True, slots=True)
 class Difficulty:
-    """一份难度配置，同时作为命令别名和会话状态的唯一真相源。"""
+    """一份难度配置；``key`` 是 plugin.json 里对应子命令的规范名，也记在会话状态里。"""
 
     key         : DifficultyKey
     label       : str
     minimum     : int
     maximum     : int
     max_attempts: int
-    aliases     : frozenset[str]
 
 
-EASY = Difficulty("easy", "简单 ⭐", 1, 50, 10, frozenset({"easy", "e", "简单"}))
-NORMAL = Difficulty("normal", "普通 ⭐⭐", 1, 100, 7, frozenset({"normal", "n", "普通"}))
-HARD = Difficulty("hard", "困难 ⭐⭐⭐", 1, 200, 8, frozenset({"hard", "h", "困难"}))
-HELL = Difficulty("hell", "地狱 ⭐⭐⭐⭐⭐", 1, 1000, 10, frozenset({"hell", "nightmare", "地狱"}))
-DIFFICULTIES = (EASY, NORMAL, HARD, HELL)
-_DIFFICULTY_BY_ALIAS = {
-    alias: difficulty for difficulty in DIFFICULTIES for alias in difficulty.aliases
-}
+EASY                                 = Difficulty("easy", "简单 ⭐", 1, 50, 10)
+NORMAL                               = Difficulty("normal", "普通 ⭐⭐", 1, 100, 7)
+HARD                                 = Difficulty("hard", "困难 ⭐⭐⭐", 1, 200, 8)
+HELL                                 = Difficulty("hell", "地狱 ⭐⭐⭐⭐⭐", 1, 1000, 10)
+_DIFFICULTIES: dict[str, Difficulty] = {d.key: d for d in (EASY, NORMAL, HARD, HELL)}
 
-_HELP_ALIASES                                      = frozenset({"help", "帮助", "?"})
-_STATUS_ALIASES                                    = frozenset({"status", "状态", "info", "信息"})
-_RESTART_ALIASES                                   = frozenset({"restart", "重新开始", "重开"})
-_SESSION_STATUS_ALIASES                            = _STATUS_ALIASES | {"?"}
-_COMMAND_TRIGGERS                                  = frozenset({"猜数字", "guess", "猜"})
-_COMMAND_ACTION_BY_ALIAS: dict[str, SessionAction] = {
-    **dict.fromkeys(_HELP_ALIASES, "help"),
-    **dict.fromkeys(_STATUS_ALIASES, "status"),
-    **dict.fromkeys(_RESTART_ALIASES, "restart"),
-}
-_GUESS_PATTERN = re.compile(r"[0-9]{1,4}\Z")
+_SESSION_ACTIONS = frozenset({"status", "restart", "help"})
+_GUESS_PATTERN   = re.compile(r"[0-9]{1,4}\Z")
 
 HELP_TEXT = """🎮 猜数字游戏
 
@@ -91,8 +80,8 @@ class CommandRequest:
     difficulty: Difficulty = NORMAL
 
 
-def _parse_request(args: str) -> CommandRequest:
-    """完整消费单参数命令，拒绝静默忽略和未知难度回退。"""
+def _parse_request(args: str, root: CommandCatalogNode | None) -> CommandRequest:
+    """完整消费单参数命令，拒绝静默忽略和未知难度回退；参数按 ``root`` 下的子命令和别名认。"""
 
     if len(args) > MAX_COMMAND_CHARS:
         raise GuessNumberCommandError(f"命令参数不能超过 {MAX_COMMAND_CHARS} 个字符")
@@ -107,14 +96,13 @@ def _parse_request(args: str) -> CommandRequest:
     if len(tokens) != 1:
         raise GuessNumberCommandError("用法：/猜数字 [简单|普通|困难|地狱|status|restart|help]")
 
-    token  = tokens[0].casefold()
-    action = _COMMAND_ACTION_BY_ALIAS.get(token)
-    if action is not None:
-        return CommandRequest(action)
-    difficulty = _DIFFICULTY_BY_ALIAS.get(token)
-    if difficulty is None:
+    node = root.resolve_child(tokens[0]) if root is not None else None
+    if node is None:
         raise GuessNumberCommandError("未知难度；请使用简单、普通、困难或地狱")
-    return CommandRequest("start", difficulty)
+    difficulty = _DIFFICULTIES.get(node.name)
+    if difficulty is not None:
+        return CommandRequest("start", difficulty)
+    return CommandRequest(cast(SessionAction, node.name))
 
 
 def _format_history(history: list[int]) -> str:
@@ -125,7 +113,7 @@ def _format_status(session: Session) -> str:
     return (
         "📊 游戏状态\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        f"难度: {_DIFFICULTY_BY_ALIAS[session['difficulty']].label}\n"
+        f"难度: {_DIFFICULTIES[session['difficulty']].label}\n"
         f"当前范围: {session['min']}-{session['max']}\n"
         f"剩余次数: {session['max_attempts'] - session['attempts']}/{session['max_attempts']}\n"
         f"已猜次数: {session['attempts']}\n"
@@ -182,7 +170,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     """处理开始、状态、重开和帮助命令；普通猜测由会话入口处理。"""
 
     try:
-        query = _parse_request(request.args)
+        query = _parse_request(request.args, get_context_command_root(context, COMMAND_CODE))
         if query.action == "help":
             return segments(HELP_TEXT)
         if query.action == "status":
@@ -197,9 +185,10 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return command_result(str(exc), "error")
 
 
-def _parse_session_input(text: str) -> int | SessionAction | None:
+def _parse_session_input(text: str, root: CommandCatalogNode | None) -> int | SessionAction | None:
     """把会话文本归一为控制动作或有界 ASCII 猜测。
 
+    控制动作是 ``root`` 下 status、restart、help 子命令的名字或别名，单独一个 ``?`` 查状态。
     活跃会话会先于普通命令路由收到消息，因此这里还要识别完整的
     ``/猜数字 status``、``/猜数字 restart`` 和 ``/猜数字 help``。
     """
@@ -207,16 +196,20 @@ def _parse_session_input(text: str) -> int | SessionAction | None:
     if len(text) > MAX_SESSION_INPUT_CHARS or has_control_characters(text, include_c1=True):
         return None
     normalized = text.strip().casefold()
-    if normalized in _SESSION_STATUS_ALIASES:
+    if normalized == "?":
         return "status"
-    if normalized in _RESTART_ALIASES:
-        return "restart"
-    if normalized in _HELP_ALIASES:
-        return "help"
 
     parts = normalized.split()
-    if len(parts) == 2 and parts[0].removeprefix("/") in _COMMAND_TRIGGERS:
-        return _COMMAND_ACTION_BY_ALIAS.get(parts[1])
+    word  = normalized
+    if (
+        root is not None
+        and len(parts) == 2
+        and parts[0].removeprefix("/") in (root.name, *root.aliases)
+    ):
+        word = parts[1]
+    node = root.resolve_child(word) if root is not None else None
+    if node is not None and node.name in _SESSION_ACTIONS:
+        return cast(SessionAction, node.name)
     if _GUESS_PATTERN.fullmatch(normalized) is None:
         return None
     return int(normalized)
@@ -226,7 +219,7 @@ async def handle_session(request: PluginRequest, context: PluginContextProtocol)
     """在框架的单会话事务内处理一次状态查询或数字猜测。"""
 
     session = request.session
-    parsed  = _parse_session_input(request.text)
+    parsed  = _parse_session_input(request.text, get_context_command_root(context, COMMAND_CODE))
     if parsed == "status":
         return segments(_format_status(session))
     if parsed == "restart":

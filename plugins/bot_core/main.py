@@ -12,7 +12,11 @@ from core.sdk.delivery import command_result
 from core.sdk.interfaces import COMMAND_RUNNER_EVENT_KEY, PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, run_sync, segments, send_sensitive_private
-from core.sdk.router import CommandCatalogNode, resolve_catalog_invocation
+from core.sdk.router import (
+    CommandCatalogNode,
+    get_context_command_root,
+    resolve_catalog_invocation,
+)
 from core.shared.log import LogEvent
 
 logger    = logging.getLogger(__name__)
@@ -146,7 +150,9 @@ def _handle_help(keyword: str, context: PluginContextProtocol) -> list[dict[str,
             logger.warning(LogEvent("help.empty"))
             return segments("❌ 暂无命令")
 
-        output_format, query, page = _parse_help_request(keyword)
+        output_format, query, page = _parse_help_request(
+            keyword, get_context_command_root(context, "bot_core.help")
+        )
         if output_format == "text" and not query:
             groups = _group_catalog_by_plugin(catalog)
             plugin_groups, total_pages = _page_slice(groups, page, HELP_PLUGIN_PAGE_SIZE)
@@ -210,17 +216,24 @@ def _help_not_found(query: str) -> list[dict[str, Any]]:
     )
 
 
-def _parse_help_request(raw: str) -> tuple[str, str, int]:
+def _help_subcommand(root: CommandCatalogNode | None, word: str) -> str:
+    """``word`` 在 ``/help`` 的命令目录 ``root`` 下对应的子命令规范名；不是子命令或别名时返回空串。"""
+
+    node = root.resolve_child(word) if root is not None else None
+    return node.name if node is not None else ""
+
+
+def _parse_help_request(raw: str, root: CommandCatalogNode | None) -> tuple[str, str, int]:
     """解析帮助查询：``json`` 前缀选择导出格式，``page N`` 翻页，其余词作为查询。"""
 
     tokens        = raw.strip().split()
     output_format = "text"
-    if tokens and tokens[0].casefold() in {"json", "export", "导出"}:
+    if tokens and _help_subcommand(root, tokens[0]) == "json":
         output_format = "json"
         tokens.pop(0)
 
     page = 1
-    if tokens and tokens[0].casefold() in {"page", "list", "all", "页", "全部"}:
+    if tokens and _help_subcommand(root, tokens[0]) == "page":
         action = tokens.pop(0).casefold()
         # list/all 是 page 的别名；其后的单个数字表示页码，而不是搜索词。
         implicit_page = parse_int(tokens[0], minimum=1) if len(tokens) == 1 else None
@@ -232,7 +245,7 @@ def _parse_help_request(raw: str) -> tuple[str, str, int]:
             raise ValueError("分页命令只接受一个页码")
         return output_format, "", page
 
-    if tokens and tokens[0].casefold() in {"search", "find", "show", "搜索", "查找"}:
+    if tokens and _help_subcommand(root, tokens[0]) == "search":
         tokens.pop(0)
         if not tokens:
             raise ValueError("请提供插件名、命令码或关键词")

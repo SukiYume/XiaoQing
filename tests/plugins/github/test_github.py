@@ -24,6 +24,7 @@ from tests.helpers import private_scope
 from tests.helpers.assertions import text_segments_text
 from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import settings_context
 
 SAMPLE_TRENDING_HTML = """
@@ -52,10 +53,13 @@ SAMPLE_TRENDING_HTML = """
 @pytest.fixture
 def context(tmp_path: Path) -> SimpleNamespace:
     return settings_context(
-        data_dir     = tmp_path,
-        secrets      = {"plugins": {"github": {"proxy": ""}}},
-        http_session = None,
-        request_id   = "github-test",
+        data_dir            = tmp_path,
+        secrets             = {"plugins": {"github": {"proxy": ""}}},
+        http_session        = None,
+        request_id          = "github-test",
+        get_command_catalog = lambda: tuple(
+            spec.catalog for spec in shipped_commands("github", github.handle)
+        ),
     )
 
 

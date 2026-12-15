@@ -31,6 +31,7 @@ from tests.helpers.http import (
     aiohttp_text_response,
     json_session,
 )
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import settings_context
 
 CLAY = {
@@ -125,6 +126,9 @@ def _context(tmp_path: Path, session: Any, *, token: str = "test-token", ai: Any
             http_session = session,
             request_id   = None,
             capabilities=SimpleNamespace(ai=ai),
+            get_command_catalog=lambda: tuple(
+                spec.catalog for spec in shipped_commands("ads_paper", ads_main.handle)
+            ),
         ),
     )
 

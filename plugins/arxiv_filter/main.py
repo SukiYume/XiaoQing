@@ -39,6 +39,7 @@ from core.sdk.plugin_base import (
     segments,
 )
 from core.sdk.public_errors import log_public_error
+from core.sdk.router import resolve_context_subcommand
 from core.shared.constants import now_in_configured_timezone
 from core.shared.lifecycle import BackgroundTasks, await_owned, to_thread_owned
 from core.shared.log import LogEvent
@@ -140,13 +141,13 @@ async def init(context: PluginContextProtocol) -> None:
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """命令处理入口"""
     raw_args = request.args.strip()
-    parts = raw_args.split(maxsplit=1)
-    if parts and parts[0].casefold() in {"feedback", "反馈"}:
-        return await _record_feedback(context, parts[1] if len(parts) == 2 else "")
+    subcommand, rest = resolve_context_subcommand(context, "arxiv_filter.arxiv", raw_args)
+    if subcommand == "feedback":
+        return await _record_feedback(context, rest)
 
     # 只接受空参数或单独的 help；--date 这类未声明选项不能被当成空参数执行筛选。
     if raw_args:
-        if raw_args.lower() in {"help", "帮助"}:
+        if subcommand == "help":
             return segments(_HELP_TEXT)
         unknown = bounded_external_text(raw_args, max_chars=32, suffix="…")
         return command_result(f"未知命令: {unknown}\n输入 /arxiv help 查看帮助", "error")

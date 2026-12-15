@@ -17,6 +17,7 @@ from plugins.chat import main as chat
 from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import logged_events, text_segments_text
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import settings_context, with_settings_reader
 
 
@@ -132,6 +133,9 @@ class TestChatPlugin:
         context.config     = {"timezone": "Asia/Shanghai", "plugins": {"chat": {}}}
         context.state      = {}
         context.now.return_value = datetime(2026, 7, 14, 12, tzinfo=UTC)
+        context.get_command_catalog = lambda: tuple(
+            spec.catalog for spec in shipped_commands("chat", chat.handle)
+        )
         context.http_session = _BoundedJsonSession(
             _completed_chat_payload(), _answer_messages_payload()
         )

@@ -35,6 +35,7 @@ from core.sdk.plugin_base import (
     segments,
 )
 from core.sdk.public_errors import log_public_error, public_error_message
+from core.sdk.router import get_context_command_root
 from core.shared.atomic_store import BoundedFileCache, FileCacheLimits, atomic_write_text
 from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
@@ -148,8 +149,7 @@ _CACHE_FILENAME_PATTERN       = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z"
 _TRANSPORT_MANAGED_HEADERS    = frozenset(
     {"connection", "content-length", "host", "proxy-authorization", "transfer-encoding"}
 )
-_HELP_ALIASES = frozenset({"help", "帮助", "?"})
-_TWIMG_HELP   = (
+_TWIMG_HELP = (
     "🎨 推特图片命令\n"
     "• /twimg\n"
     "  只读取本地缓存并随机发送一张图\n"
@@ -791,7 +791,9 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     """处理清单规范化后的 ``twimg`` 与 ``tw_fetch`` 命令。"""
 
     parsed        = parse(request.args)
-    asks_for_help = bool(parsed and parsed.first.casefold() in _HELP_ALIASES)
+    root          = get_context_command_root(context, f"twitter.{request.command}")
+    node          = root.resolve_child(parsed.first) if parsed and root is not None else None
+    asks_for_help = node is not None and node.name == "help"
     if parsed and (len(parsed) != 1 or parsed.options or not asks_for_help):
         usage = "/tw_fetch [help]" if request.command == "tw_fetch" else "/twimg [help]"
         return command_result(f"❌ 用法: {usage}", "error")

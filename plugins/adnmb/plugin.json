@@ -47,7 +47,7 @@
                             "name": "list",
                             "aliases": ["列表"],
                             "help": "查看订阅的串，可指定页码",
-                            "usage": "/adnmb feed list [-p <页码>]",
+                            "usage": "/adnmb feed list [-p 页码]",
                             "examples": ["/adnmb feed list", "/adnmb 订阅 列表 -p 2"],
                             "invalid_examples": ["/adnmb feed list extra", "/adnmb feed list -p 0"]
                         },

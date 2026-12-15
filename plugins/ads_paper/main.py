@@ -17,6 +17,7 @@ from core.sdk.plugin_base import (
     segments,
 )
 from core.sdk.public_errors import log_public_error
+from core.sdk.router import get_context_command_root
 from core.shared.bounded_http import HttpStatusError
 from core.shared.constants import now_in_configured_timezone
 from core.shared.log import LogEvent
@@ -27,7 +28,6 @@ from .storage import PaperStorage
 
 log = logging.getLogger(__name__)
 
-_ALIASES = {"abs": "abstract", "帮助": "help"}
 # SciX 用这几个状态码表达调用方能自己处理的情况，各给一句对应的说明。
 _SCIX_STATUS_REPLIES = {
     400: "❌ SciX 无法解析这条检索式（HTTP 400）：括号或引号不成对、字段名后缺内容、AND/OR 缺一侧都会这样",
@@ -55,8 +55,10 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         if not command_parts:
             return segments(_HELP_TEXT)
 
-        subcommand      = command_parts[0].casefold()
-        subcommand      = _ALIASES.get(subcommand, subcommand)
+        # 首词按 plugin.json 里的子命令和别名认
+        root            = get_context_command_root(context, "ads_paper.paper")
+        node            = root.resolve_child(command_parts[0]) if root is not None else None
+        subcommand      = node.name if node is not None else command_parts[0].casefold()
         subcommand_args = command_parts[1] if len(command_parts) == 2 else ""
         if subcommand == "help":
             return segments("❌ 用法: /paper help" if subcommand_args.strip() else _HELP_TEXT)
@@ -75,11 +77,11 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             return await ai_commands.cmd_refs(storage, user_id)
 
         local_commands: dict[str, Callable[[], Awaitable[Segments]]] = {
-            "note"    : lambda: note_commands.cmd_note(storage, subcommand_args, user_id),
-            "writing" : lambda: note_commands.cmd_writing(storage, subcommand_args, user_id),
-            "topics"  : lambda: note_commands.cmd_topics(storage, subcommand_args, user_id),
+            "note"    : lambda: note_commands.cmd_note(storage, subcommand_args, user_id, node),
+            "writing" : lambda: note_commands.cmd_writing(storage, subcommand_args, user_id, node),
+            "topics"  : lambda: note_commands.cmd_topics(storage, subcommand_args, user_id, node),
             "deadline": lambda: note_commands.cmd_deadline(
-                storage, subcommand_args, user_id, context
+                storage, subcommand_args, user_id, node, context
             ),
             "me": lambda: note_commands.cmd_me(storage, subcommand_args, user_id),
         }

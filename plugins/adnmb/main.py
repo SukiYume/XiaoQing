@@ -100,12 +100,6 @@ _DISABLED_OPTION_MESSAGES = (
 _DISABLED_OPTIONS   = frozenset(name for names, _ in _DISABLED_OPTION_MESSAGES for name in names)
 _PAGE_ACTIONS       = frozenset({"t", "m", "c"})
 _NUMERIC_ID_ACTIONS = frozenset({"c", "r"})
-# feed 下的三个子命令及其用法；Core 停在 feed 上时回复全部三行
-_FEED_USAGES = {
-    "list": "/adnmb feed list [-p 页码]",
-    "add" : "/adnmb feed add <串号>",
-    "del" : "/adnmb feed del <串号>",
-}
 
 
 def _read_value_options(parsed: ParsedArgs) -> tuple[dict[str, str], str | None]:
@@ -197,16 +191,19 @@ async def _handle_feed(
 ) -> Segments:
     """执行 Core 解析到的订阅子命令；``parse`` 只用于子命令之后的串号和页码。"""
 
-    action = invocation.node.name if len(invocation.chain) > 2 else ""
-    if action not in _FEED_USAGES:
-        return command_result("用法:\n" + "\n".join(_FEED_USAGES.values()), "error")
+    # Core 停在 feed 上时回复它下面全部子命令的用法
+    if len(invocation.chain) == 2:
+        usages = (child.usage for child in invocation.node.children)
+        return command_result("用法:\n" + "\n".join(usages), "error")
+    action = invocation.node.name
+    usage  = invocation.node.usage
     if owner is None:
         return command_result("无法识别当前用户，不能访问个人订阅", "error")
     parsed = parse(invocation.arguments)
 
     if action == "list":
         if parsed.tokens or set(parsed.options) - _PAGE_OPTIONS:
-            return command_result(f"❌ 用法: {_FEED_USAGES[action]}", "error")
+            return command_result(f"❌ 用法: {usage}", "error")
         option_values, value_error = _read_value_options(parsed)
         if value_error:
             return command_result(value_error, "error")
@@ -225,9 +222,7 @@ async def _handle_feed(
         return command_result(f"请指定要{target}的串号，如: /adnmb feed {action} 12345678", "error")
     thread_id = parsed.first
     if parsed.options or len(parsed) != 1 or not _is_numeric_id(thread_id):
-        return command_result(
-            f"❌ 只接受一个串号，串号是正整数\n用法: {_FEED_USAGES[action]}", "error"
-        )
+        return command_result(f"❌ 只接受一个串号，串号是正整数\n用法: {usage}", "error")
     client = _client(context)
     uuid   = _feed_uuid(context, owner)
     if action == "add":

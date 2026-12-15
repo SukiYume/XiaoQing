@@ -3,7 +3,7 @@
 import re
 
 from core.sdk.args import parse_int
-from core.sdk.router import CommandInvocation
+from core.sdk.router import CommandCatalogNode, CommandInvocation
 
 from ..services.database import Database
 from ..services.item_service import ITEMS, buy_item, resolve_item
@@ -14,7 +14,7 @@ from ..utils import local_time_text
 from ..utils.constants import COOLDOWN_TIMES, DAILY_LIMITS, PET_SHOW_CONFIG, ItemType
 from ..utils.formatters import RANKING_TYPES, format_ranking_list, rank_label
 from ..utils.validators import validate_item_amount
-from . import parse_target_user, split_first_word
+from . import parse_target_user, split_first_word, subcommand_name
 from .basic_commands import action_reply, resolve_pet_for_self_command, with_pet_name
 
 _TRAINING_TYPES = {
@@ -35,8 +35,7 @@ _EXPLORE_LOCATIONS = {
     "废墟"    : "ruins",
     "ruins" : "ruins",
 }
-_CLAIM_WORDS = frozenset({"领取", "claim"})
-_TASK_NAMES  = {"feed": "喂食宠物", "clean": "清洁宠物", "play": "玩耍互动", "visit": "访问他人宠物"}
+_TASK_NAMES = {"feed": "喂食宠物", "clean": "清洁宠物", "play": "玩耍互动", "visit": "访问他人宠物"}
 
 
 def handle_train(
@@ -305,12 +304,14 @@ def handle_ranking(user_id: str, group_id: int, args: str, db: Database) -> tupl
     return True, format_ranking_list(ranking, ranking_type)
 
 
-def handle_activity(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    """读取并执行持久化的群活动状态。"""
+def handle_activity(
+    user_id: str, group_id: int, args: str, db: Database, *, catalog: CommandCatalogNode
+) -> tuple[bool, str]:
+    """读取并执行持久化的群活动状态；领取按 ``catalog``（``activity`` 的命令目录）认。"""
     requested = args.strip()
     if requested:
         parts = requested.split()
-        if parts[0] not in _CLAIM_WORDS:
+        if subcommand_name(catalog, parts[0]) != "claim":
             return False, "未知活动命令\n用法: /宠物 活动 [领取 <活动ID>]"
         activity_id = parse_int(parts[1], minimum=1) if len(parts) == 2 else None
         if activity_id is None:
@@ -406,13 +407,17 @@ def handle_task(
     return True, with_pet_name(pet, "\n".join(lines))
 
 
-def handle_group_task(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
+def handle_group_task(
+    user_id: str, group_id: int, args: str, db: Database, *, catalog: CommandCatalogNode
+) -> tuple[bool, str]:
+    """展示今日群任务；参数正好是 ``catalog``（``group_task`` 的命令目录）里的 claim 时领取奖励。"""
     requested = args.strip()
-    if requested and requested not in _CLAIM_WORDS:
+    claim     = subcommand_name(catalog, requested) == "claim"
+    if requested and not claim:
         return False, "未知群任务命令\n用法: /宠物 群任务 [领取]"
 
     tasks = db.get_or_create_group_tasks(group_id)
-    if requested in _CLAIM_WORDS:
+    if claim:
         claimed: list[str] = []
         total              = 0
         for task in tasks:
@@ -466,9 +471,15 @@ def handle_title(user_id: str, group_id: int, args: str, db: Database) -> tuple[
 
 
 def handle_minigame(
-    user_id: str, group_id: int, args: str, db: Database, *, message_id: str | None = None
+    user_id: str,
+    group_id: int,
+    args: str,
+    db: Database,
+    *,
+    catalog: CommandCatalogNode,
+    message_id: str | None = None,
 ) -> tuple[bool, str]:
-    """路由宠物小游戏命令。"""
+    """按 ``catalog``（``game`` 的命令目录）路由宠物小游戏命令。"""
     if not args.strip():
         return True, (
             "🎮 小游戏\n\n"
@@ -478,21 +489,22 @@ def handle_minigame(
         )
 
     game_type, game_args = split_first_word(args)
+    game           = subcommand_name(catalog, game_type)
     social_service = SocialService(db)
 
-    if game_type in {"猜拳", "rps"}:
+    if game == "rps":
         if not game_args:
             return False, "请选择出拳\n用法: /宠物 游戏 猜拳 <石头/剪刀/布>"
         return social_service.play_rock_paper_scissors(
             user_id, group_id, game_args, message_id=message_id
         )
 
-    if game_type in {"骰子", "dice"}:
+    if game == "dice":
         if game_args.strip():
             return False, "骰子命令不接受额外参数\n用法: /宠物 游戏 骰子"
         return social_service.play_dice(user_id, group_id, message_id=message_id)
 
-    if game_type in {"赛跑", "race"}:
+    if game == "race":
         target_user_id = parse_target_user(game_args)
         if target_user_id is None:
             return False, "请选择对手\n用法: /宠物 游戏 赛跑 @用户标识"
@@ -501,14 +513,16 @@ def handle_minigame(
     return False, f"未知游戏类型: {game_type}\n可用游戏: 猜拳, 骰子, 赛跑"
 
 
-def handle_show(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    """展示当前比赛信息或提交投票。"""
+def handle_show(
+    user_id: str, group_id: int, args: str, db: Database, *, catalog: CommandCatalogNode
+) -> tuple[bool, str]:
+    """展示当前比赛信息，或按 ``catalog``（``show`` 的命令目录）提交投票。"""
     if not args.strip():
         return _show_info(group_id, db)
 
-    action, rest = split_first_word(args)
+    word, rest = split_first_word(args)
 
-    if action in {"投票", "vote"}:
+    if subcommand_name(catalog, word) == "vote":
         return _show_vote(user_id, group_id, rest, db)
     return False, "未知展示命令\n用法: /宠物 展示 [投票 <@用户标识>]"
 

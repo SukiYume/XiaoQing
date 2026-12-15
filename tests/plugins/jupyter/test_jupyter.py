@@ -29,6 +29,9 @@ from plugins.jupyter.jupyter_config import (
 from plugins.jupyter.jupyter_manager import JupyterKernelManager
 from tests.helpers.assertions import logged_events, redacted_field, text_segments_text
 from tests.helpers.http import image_bytes
+from tests.helpers.plugin_manager_test_support import shipped_commands
+
+CATALOG = tuple(spec.catalog for spec in shipped_commands("jupyter", jupyter.handle))
 
 
 class KernelBackend:
@@ -368,7 +371,9 @@ class TestJupyterExecution:
                 raise AssertionError("foreign session state must not be read")
 
         context = SimpleNamespace(
-            get_session=lambda: asyncio.sleep(0, result=ForeignSession()), data_dir=tmp_path
+            get_session=lambda: asyncio.sleep(0, result=ForeignSession()),
+            data_dir            = tmp_path,
+            get_command_catalog = lambda: CATALOG,
         )
 
         response = await jupyter.handle(PluginRequest(command="jupyter", args="repl"), context)
@@ -392,6 +397,7 @@ class ReplContext:
         self.request_id                                      = "req-jupyter-contract"
         self.existing                                        = existing
         self.created: tuple[dict[str, object], float] | None = None
+        self.get_command_catalog                             = lambda: CATALOG
 
     async def get_session(self) -> object | None:
         return self.existing

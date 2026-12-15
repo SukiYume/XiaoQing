@@ -20,6 +20,7 @@ from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, run_sync, segments
 from core.sdk.public_errors import command_error, log_public_error
+from core.sdk.router import get_context_command_root
 from core.shared.atomic_store import atomic_write_text
 from core.shared.lifecycle import await_owned
 from core.shared.log import LogEvent
@@ -52,8 +53,7 @@ DEFAULT_RESPONSES = (
     "干嘛干嘛~",
 )
 
-_HELP_ALIASES = {"help", "帮助", "?"}
-_HELP_TEXTS   = {
+_HELP_TEXTS = {
     "qa": (
         "💬 问答添加\n"
         "/记忆 <问题> <回答>\n"
@@ -294,6 +294,14 @@ def _bounded_lines(header: str, lines: Sequence[str]) -> str:
     return output + suffix
 
 
+def _is_help_word(context: PluginContextProtocol, command: str, word: str) -> bool:
+    """``word`` 是不是 plugin.json 里这条命令的 help 子命令或它的别名。"""
+
+    root = get_context_command_root(context, f"smalltalk.{command}")
+    node = root.resolve_child(word) if root is not None else None
+    return node is not None and node.name == "help"
+
+
 async def _add_qa(context: PluginContextProtocol, args: str) -> Segments:
     """校验并原子更新一个问题的回答集合。"""
 
@@ -301,7 +309,7 @@ async def _add_qa(context: PluginContextProtocol, args: str) -> Segments:
     if len(parts) < 2:
         return command_error("格式: 记忆 问题 回答")
     question, answer = parts[0], parts[1].strip()
-    if question.casefold() in _HELP_ALIASES:
+    if _is_help_word(context, "qa", question):
         return command_error("help、帮助和 ? 为帮助保留词，请使用其他问题。")
     if len(question) > MAX_QUESTION_LENGTH:
         return command_error(f"问题不能为空且不能超过 {MAX_QUESTION_LENGTH} 个字符。")
@@ -387,7 +395,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             parsed
             and len(parsed) == 1
             and not parsed.options
-            and parsed.first.casefold() in _HELP_ALIASES
+            and _is_help_word(context, request.command, parsed.first)
         ):
             return segments(_HELP_TEXTS[request.command])
         if request.command == "qa":

@@ -10,6 +10,7 @@ from plugins.signin import main as signin
 from plugins.signin import yingshi
 from tests.helpers.assertions import text_segments_text
 from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import with_settings_reader
 
 
@@ -20,7 +21,10 @@ class _Context:
             schedule_delivery = "broadcast",
             delivery_targets  = (DeliveryTarget("group", 101),),
         )
-        self.request_id   = "signin-test-request"
+        self.request_id          = "signin-test-request"
+        self.get_command_catalog = lambda: tuple(
+            spec.catalog for spec in shipped_commands("signin", signin.handle)
+        )
         self.raw_session  = QueuedAiohttpSession()
         self.http_session = self.raw_session if with_http else None
         platform_config   = (

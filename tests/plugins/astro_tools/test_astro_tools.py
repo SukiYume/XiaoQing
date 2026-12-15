@@ -9,7 +9,6 @@ import pytest
 
 from core.sdk.message import PluginRequest
 from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
-from plugins.astro_tools import const as astro_const
 from plugins.astro_tools import convert as astro_convert
 from plugins.astro_tools import coord as astro_coord
 from plugins.astro_tools import formula as astro_formula
@@ -18,6 +17,7 @@ from plugins.astro_tools import obj as astro_obj
 from plugins.astro_tools import redshift as astro_redshift
 from plugins.astro_tools import time as astro_time
 from tests.helpers.http import bounded_json_response
+from tests.helpers.plugin_manager_test_support import shipped_commands
 
 
 def simbad_table(*rows):
@@ -57,7 +57,18 @@ def simbad_requests(monkeypatch):
 def mock_context():
     """模拟插件上下文"""
 
-    return SimpleNamespace()
+    return SimpleNamespace(
+        get_command_catalog=lambda: tuple(
+            spec.catalog for spec in shipped_commands("astro_tools", astro_tools.handle)
+        )
+    )
+
+
+async def astro(context, args: str) -> str:
+    """发一条 ``/astro`` 命令，返回回复文字。"""
+
+    result = await astro_tools.handle(PluginRequest(command="astro", args=args), context)
+    return result[0]["data"]["text"]
 
 
 class TestAstroToolsHelp:
@@ -211,19 +222,21 @@ class TestAstroToolsFormula:
 
 
 class TestAstroToolsConst:
-    def test_lightyear_constant_carries_its_astronomical_unit(self):
-        result = astro_const.handle_const("ly")
+    async def test_lightyear_constant_carries_its_astronomical_unit(self, mock_context):
+        result = await astro(mock_context, "const ly")
         assert "1.000000e+00" in result and "lyr" in result
 
-    def test_constant_alias_resolves_to_single_canonical_value(self):
-        canonical = astro_const.handle_const("c")
-        alias     = astro_const.handle_const("speed")
+    async def test_constant_alias_resolves_to_single_canonical_value(self, mock_context):
+        canonical = await astro(mock_context, "const c")
+        alias     = await astro(mock_context, "const speed")
 
         assert alias == canonical
 
-    def test_help_lists_every_alias_and_each_unknown_name_lists_the_same_names(self):
-        help_text = astro_const.handle_const("")
-        unknown   = astro_const.handle_const("no-such-constant")
+    async def test_help_lists_every_alias_and_each_unknown_name_lists_the_same_names(
+        self, mock_context
+    ):
+        help_text = await astro(mock_context, "const")
+        unknown   = await astro(mock_context, "const no-such-constant")
 
         help_names = {
             name
@@ -282,9 +295,9 @@ class TestAstroToolsErrorHandling:
         ],
     )
     async def test_obj_exact_subcommands_reject_extra_args_before_network(
-        self, name, simbad_requests
+        self, name, simbad_requests, mock_context
     ):
-        result = await astro_obj.handle_obj(f"{name} extra")
+        result = await astro(mock_context, f"obj {name} extra")
 
         assert "不接受额外参数" in result
         assert f"/astro obj {name}" in result

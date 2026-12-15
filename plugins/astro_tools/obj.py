@@ -399,13 +399,6 @@ async def handle_obj(args: str) -> str:
     if not args:
         return "请提供天体名称\n示例: /astro obj Crab Pulsar\n或: /astro obj sun"
 
-    # 内置天体和 help 都是目录中的精确子命令；若后接参数，不能降级成
-    # SIMBAD 自由文本查询，否则非法命令会触发无关网络请求。
-    parts = args.split(maxsplit=1)
-    reserved_names = {"help", "帮助", *SOLAR_SYSTEM_INFO}
-    if len(parts) > 1 and parts[0].casefold() in reserved_names:
-        return f"不接受额外参数\n用法: /astro obj {parts[0]}"
-
     obj_name          = args.casefold()
     solar_system_info = SOLAR_SYSTEM_INFO.get(obj_name)
     if solar_system_info is not None:

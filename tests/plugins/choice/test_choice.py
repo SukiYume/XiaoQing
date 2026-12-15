@@ -8,10 +8,17 @@ import pytest
 from core.sdk.message import PluginRequest
 from plugins.choice import main as choice
 from tests.helpers.assertions import text_segments_text
+from tests.helpers.plugin_manager_test_support import shipped_commands
 
 
 async def choose(args):
-    context = SimpleNamespace(request_id="choice-test", secrets={})
+    context = SimpleNamespace(
+        request_id          = "choice-test",
+        secrets             = {},
+        get_command_catalog = lambda: tuple(
+            spec.catalog for spec in shipped_commands("choice", choice.handle)
+        ),
+    )
     return text_segments_text(
         await choice.handle(PluginRequest(command="choice", args=args), context)
     )

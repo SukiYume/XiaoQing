@@ -10,11 +10,13 @@ from typing import Any
 import pytest
 
 from core.runtime.context import PluginContext
+from plugins.codex import main as codex_main
 from plugins.codex import manager as codex_manager_module
 from plugins.codex.config import load_plugin_config
 from plugins.codex.manager import CodexQueueManager
 from plugins.codex.runner import CodexRunner, CodexRunResult
 from tests.helpers.http import PNG_BYTES
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import plugin_test_context
 
 
@@ -36,8 +38,13 @@ def codex_context(tmp_path, **options):
         "job_timeout_seconds": 30,
         **options,
     }
+    catalog = tuple(spec.catalog for spec in shipped_commands("codex", codex_main.handle))
     return plugin_test_context(
-        tmp_path, "codex", config={"plugins": {"codex": config}}, data_dir=tmp_path / "plugin-data"
+        tmp_path,
+        "codex",
+        config              = {"plugins": {"codex": config}},
+        data_dir            = tmp_path / "plugin-data",
+        get_command_catalog = lambda: catalog,
     )
 
 

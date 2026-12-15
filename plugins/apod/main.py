@@ -25,6 +25,7 @@ from core.sdk.plugin_base import (
     segments,
     text,
 )
+from core.sdk.router import resolve_context_subcommand
 from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
 from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
@@ -329,7 +330,8 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
 
     # 只接受空参数或单独的 help；--date 这类未声明选项不能被当成空参数执行抓取。
     if raw_args:
-        if raw_args.lower() in {"help", "帮助"}:
+        subcommand, _ = resolve_context_subcommand(context, "apod.apod", raw_args)
+        if subcommand == "help":
             return segments(_HELP_TEXT)
         visible_command = bounded_external_text(raw_args, max_chars=32, default="未知")
         return segments(f"未知命令: {visible_command}\n输入 /apod help 查看帮助")

@@ -15,6 +15,7 @@ from core.shared.bounded_http import BoundedHttpResponse
 from plugins.flickr import main as flickr
 from plugins.flickr.client import API_ENDPOINT
 from tests.helpers.http import aiohttp_json_response, image_bytes
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import settings_context
 
 _OWNER_ID = "98765432@N01"
@@ -95,12 +96,15 @@ class _ApiSession:
 @pytest.fixture
 def context(tmp_path: Path) -> SimpleNamespace:
     return settings_context(
-        data_dir     = tmp_path,
-        config       = {},
-        secrets      = {"plugins": {"flickr": {"api_key": "test-api-key"}}},
-        http_session = None,
-        state        = {},
-        request_id   = "flickr-test-request",
+        data_dir            = tmp_path,
+        config              = {},
+        secrets             = {"plugins": {"flickr": {"api_key": "test-api-key"}}},
+        http_session        = None,
+        state               = {},
+        request_id          = "flickr-test-request",
+        get_command_catalog = lambda: tuple(
+            spec.catalog for spec in shipped_commands("flickr", flickr.handle)
+        ),
     )
 
 

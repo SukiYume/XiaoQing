@@ -22,6 +22,7 @@ from core.sdk.delivery import command_result
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, segments
+from core.sdk.router import get_context_command_root
 from core.shared.log import LogEvent
 from core.shared.process_tree import run_process
 from core.shared.text import head_tail_preview
@@ -337,15 +338,14 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     if not cmd_args:
         return command_result("❌ 无法解析命令参数", "error")
 
-    first = cmd_args[0].casefold()
-    if first in {"help", "帮助", "?", "-h", "--help"}:
+    # 首词是 plugin.json 里的 help、list 子命令或别名时不执行
+    root = get_context_command_root(context, "shell.shell")
+    node = root.resolve_child(cmd_args[0]) if root is not None else None
+    if node is not None:
         if len(cmd_args) != 1:
-            return command_result("❌ 用法: /shell help", "error")
-        return segments(_show_help(context))
-
-    if first in {"list", "列表", "-l", "--list"}:
-        if len(cmd_args) != 1:
-            return command_result("❌ 用法: /shell list", "error")
+            return command_result(f"❌ 用法: {node.usage}", "error")
+        if node.name == "help":
+            return segments(_show_help(context))
         return await _list_whitelist(context)
 
     error = _validate_command(cmd_line, cmd_args[0], context)

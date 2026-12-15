@@ -20,6 +20,7 @@ from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, load_json, segments, write_json
 from core.sdk.public_errors import log_public_error
+from core.sdk.router import CommandCatalogNode, get_context_command_root
 from core.shared.bounded_http import (
     JSON_MIME_POLICY,
     BodyLimits,
@@ -332,8 +333,8 @@ def _sorted_frbs_by_latest_timestamp(frb_list: list[FRBData]) -> list[FRBData]:
     return sorted(frb_list, key=lambda item: item.observed_at, reverse=True)
 
 
-def _parse_request(args: str) -> tuple[str, str] | None:
-    """把有界命令参数分类为 help、list、frb 或默认更新预览。"""
+def _parse_request(args: str, root: CommandCatalogNode | None) -> tuple[str, str] | None:
+    """把有界命令参数分类为 help、list、frb 或默认更新预览；help、list 按 ``root`` 下的子命令和别名认。"""
     if len(args) > _MAX_ARGUMENT_CHARS:
         return None
     parsed = parse(args)
@@ -341,10 +342,9 @@ def _parse_request(args: str) -> tuple[str, str] | None:
         return None
 
     query = parsed.first.strip()
-    if query.casefold() in {"help", "帮助"}:
-        return "help", ""
-    if query.casefold() in {"list", "列表"}:
-        return "list", ""
+    node  = root.resolve_child(query) if root is not None else None
+    if node is not None:
+        return node.name, ""
     normalized_query = query.upper()
     if query and _FRB_NAME_RE.fullmatch(normalized_query):
         return "frb", normalized_query
@@ -373,7 +373,7 @@ def _render_direct_query(
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """处理列表、单源查询和增量预览；入口形参遵循统一插件契约。"""
-    query = _parse_request(request.args)
+    query = _parse_request(request.args, get_context_command_root(context, "chime.chime"))
     if query is None:
         return segments(f"参数格式错误\n{HELP_TEXT}")
     mode, normalized_query = query

@@ -13,21 +13,27 @@ from core.sdk.message import PluginRequest
 from plugins.dict import main as dict_main
 from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import logged_events, text_segments_text
+from tests.helpers.plugin_manager_test_support import shipped_commands
 
 ROOT       = REPOSITORY_ROOT
 PLUGIN_DIR = ROOT / "plugins" / "dict"
+CATALOG    = tuple(spec.catalog for spec in shipped_commands("dict", dict_main.handle))
 
 
 @pytest.fixture
 def context() -> SimpleNamespace:
-    return SimpleNamespace(plugin_dir=PLUGIN_DIR, request_id="dict-test")
+    return SimpleNamespace(
+        plugin_dir=PLUGIN_DIR, request_id="dict-test", get_command_catalog=lambda: CATALOG
+    )
 
 
 @pytest.fixture
 def empty_context(temp_data_dir: Path) -> SimpleNamespace:
     """插件目录里没有词典资源：任何真正去读词典的命令都会得到资源错误。"""
 
-    return SimpleNamespace(plugin_dir=temp_data_dir, request_id="dict-test")
+    return SimpleNamespace(
+        plugin_dir=temp_data_dir, request_id="dict-test", get_command_catalog=lambda: CATALOG
+    )
 
 
 @pytest.mark.parametrize(

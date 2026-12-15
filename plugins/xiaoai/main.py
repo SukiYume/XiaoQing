@@ -14,6 +14,7 @@ from core.sdk.delivery import CommandOutcome, DeliveryReceipt, ScheduledDelivery
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, segments
+from core.sdk.router import get_context_command_root
 from core.shared.log import LogEvent
 from core.shared.text import has_control_characters
 
@@ -31,6 +32,11 @@ from .client import (
 from .feeding import reject_unchecked_forwarding
 
 log = logging.getLogger(__name__)
+
+# 不接受参数的子命令（plugin.json 里的规范名）；后面多了参数时回复用法
+_NO_ARGUMENT_SUBCOMMANDS = frozenset(
+    {"设备", "数据", "刷新设备", "设置", "续期", "状态", "检查", "帮助", "取消登录"}
+)
 
 HELP = """🏠 小爱 · 家庭助手
 ━━━━━━━━━━━━
@@ -195,21 +201,12 @@ async def execute(
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     text = request.args.strip()
-    if not text or text in {"help", "帮助"}:
-        return command_result(HELP)
     verb, _, argument = text.partition(" ")
-    if argument and verb in {
-        "设备",
-        "数据",
-        "刷新设备",
-        "设置",
-        "续期",
-        "状态",
-        "检查",
-        "帮助",
-        "help",
-        "取消登录",
-    }:
+    root = get_context_command_root(context, "xiaoai.xiaoai")
+    node = root.resolve_child(verb) if root is not None else None
+    if not text or (node is not None and node.name == "帮助" and not argument):
+        return command_result(HELP)
+    if argument and node is not None and node.name in _NO_ARGUMENT_SUBCOMMANDS:
         return command_result(f"用法：/米家 {verb}\n完整帮助：/help 米家 {verb}", "error")
     if text in {"接口", "调用", "天气城市", "份量"}:
         return command_result(f"请补全参数，完整用法：/help 米家 {text}", "error")

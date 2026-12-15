@@ -18,6 +18,7 @@ from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, load_json, run_sync, segments, write_json
 from core.sdk.public_errors import log_public_error
+from core.sdk.router import get_context_command_root
 from core.shared.atomic_store import keyed_path_lock
 from core.shared.bounded_http import (
     JSON_MIME_POLICY,
@@ -513,7 +514,9 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     # help 是公开子命令：精确调用显示帮助，后接参数则明确报错，不能把
     # 清单中的非法示例继续发送到远端并消耗额度。
     query_parts = query.split(maxsplit=1)
-    if query_parts[0].casefold() in {"help", "帮助"}:
+    root = get_context_command_root(context, "chat.chat")
+    node = root.resolve_child(query_parts[0]) if root is not None else None
+    if node is not None and node.name == "help":
         if len(query_parts) == 1:
             return segments(HELP_TEXT)
         return segments("❌ help 子命令不接受额外参数\n用法: /chat help")

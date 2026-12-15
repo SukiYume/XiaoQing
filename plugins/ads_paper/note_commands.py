@@ -6,12 +6,18 @@ from datetime import datetime
 from core.sdk.address import owner_scope
 from core.sdk.delivery import command_result
 from core.sdk.plugin_base import PluginContextProtocol, Segments, retract_material, segments
+from core.sdk.router import CommandCatalogNode
 
 from .constants import DATE_FORMAT
 from .daily_offers import identity_query, parse_identity
 from .storage import PaperStorage
 
-_DELETE_WORDS = {"del", "delete", "删除"}
+
+def _subcommand(catalog: CommandCatalogNode | None, word: str) -> str:
+    """``word`` 在 ``catalog``（``/paper`` 下这一项的命令目录）里对应的子命令规范名；不是子命令时返回空串。"""
+
+    node = catalog.resolve_child(word) if catalog is not None else None
+    return node.name if node is not None else ""
 
 
 ### 解析 "del <键> <序号>"，序号从 1 开始；返回 (键, 0 基序号) 或错误消息
@@ -37,7 +43,9 @@ def _record_lines(heading: str, records: list[dict]) -> Segments:
     return command_result("\n".join(lines))
 
 
-async def cmd_note(storage: PaperStorage, args: str, user_id: int | str) -> Segments:
+async def cmd_note(
+    storage: PaperStorage, args: str, user_id: int | str, catalog: CommandCatalogNode | None
+) -> Segments:
     """添加、查看或删除当前用户的论文笔记。"""
 
     raw_args = args.strip()
@@ -49,7 +57,7 @@ async def cmd_note(storage: PaperStorage, args: str, user_id: int | str) -> Segm
             "error",
         )
 
-    if parts[0].casefold() in _DELETE_WORDS:
+    if _subcommand(catalog, parts[0]) == "del":
         parsed = _parse_delete(raw_args, "❌ 用法: /paper note del <ID> <序号>")
         if not isinstance(parsed, tuple):
             return parsed
@@ -72,7 +80,9 @@ async def cmd_note(storage: PaperStorage, args: str, user_id: int | str) -> Segm
     return command_result(f"✅ 已添加笔记到论文 {paper_id} (#{len(notes)})")
 
 
-async def cmd_writing(storage: PaperStorage, args: str, user_id: int | str) -> Segments:
+async def cmd_writing(
+    storage: PaperStorage, args: str, user_id: int | str, catalog: CommandCatalogNode | None
+) -> Segments:
     """添加、查看或删除按章节归档的写作灵感。"""
 
     raw_args = args.strip()
@@ -92,7 +102,7 @@ async def cmd_writing(storage: PaperStorage, args: str, user_id: int | str) -> S
         ]
         return command_result("\n".join(lines))
 
-    if parts[0].casefold() in _DELETE_WORDS:
+    if _subcommand(catalog, parts[0]) == "del":
         parsed = _parse_delete(raw_args, "❌ 用法: /paper writing del <章节> <序号>")
         if not isinstance(parsed, tuple):
             return parsed
@@ -115,7 +125,9 @@ async def cmd_writing(storage: PaperStorage, args: str, user_id: int | str) -> S
     return command_result(f"💡 已添加到「{section}」灵感箱 (#{len(ideas)})")
 
 
-async def cmd_topics(storage: PaperStorage, args: str, user_id: int | str) -> Segments:
+async def cmd_topics(
+    storage: PaperStorage, args: str, user_id: int | str, catalog: CommandCatalogNode | None
+) -> Segments:
     """维护每日论文推荐使用的个人研究主题。"""
 
     parts = args.strip().split(maxsplit=1)
@@ -128,9 +140,9 @@ async def cmd_topics(storage: PaperStorage, args: str, user_id: int | str) -> Se
         lines = ["🏷️ 研究兴趣关键词:\n", *(f"  {i}. {topic}" for i, topic in enumerate(topics, 1))]
         return segments("\n".join(lines))
 
-    first = parts[0].casefold()
+    first = _subcommand(catalog, parts[0])
 
-    if first in {"add", "添加"}:
+    if first == "add":
         if len(parts) < 2:
             return command_result("❌ 用法: /paper topics add <关键词>", "error")
         keyword = parts[1]
@@ -138,7 +150,7 @@ async def cmd_topics(storage: PaperStorage, args: str, user_id: int | str) -> Se
             return command_result(f"✅ 已添加关键词: {keyword}")
         return command_result(f"⚠️ 关键词 '{keyword}' 已存在", "error")
 
-    if first in {"remove", "rm", "删除"}:
+    if first == "remove":
         if len(parts) < 2:
             return command_result("❌ 用法: /paper topics remove <关键词>", "error")
         keyword = parts[1]
@@ -146,7 +158,7 @@ async def cmd_topics(storage: PaperStorage, args: str, user_id: int | str) -> Se
             return command_result(f"✅ 已删除关键词: {keyword}")
         return command_result(f"❌ 关键词 '{keyword}' 不存在", "error")
 
-    if first in {"clear", "清空"}:
+    if first == "clear":
         if len(parts) != 1:
             return command_result("❌ 用法: /paper topics clear", "error")
         await asyncio.to_thread(storage.clear_topics, user_id)
@@ -156,7 +168,11 @@ async def cmd_topics(storage: PaperStorage, args: str, user_id: int | str) -> Se
 
 
 async def cmd_deadline(
-    storage: PaperStorage, args: str, user_id: int | str, context: PluginContextProtocol
+    storage: PaperStorage,
+    args: str,
+    user_id: int | str,
+    catalog: CommandCatalogNode | None,
+    context: PluginContextProtocol,
 ) -> Segments:
     """添加、查看或删除个人截稿日期；改期就是删掉旧的、再添加新的。
 
@@ -179,9 +195,9 @@ async def cmd_deadline(
         )
         return segments("\n".join(lines))
 
-    first = parts[0].casefold()
+    first = _subcommand(catalog, parts[0])
 
-    if first in {"add", "添加"}:
+    if first == "add":
         if len(parts) != 2:
             return command_result(
                 "❌ 用法: /paper deadline add <名称> <日期 (YYYY-MM-DD)>", "error"
@@ -205,7 +221,7 @@ async def cmd_deadline(
         await asyncio.to_thread(storage.add_deadline, name, date, user_id)
         return command_result(f"✅ 已添加截稿日期: {name} - {date}")
 
-    if first in _DELETE_WORDS:
+    if first == "del":
         if len(parts) != 2 or len(parts[1].split()) != 1:
             return command_result("❌ 用法: /paper deadline del <序号>", "error")
         try:

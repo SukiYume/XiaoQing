@@ -23,6 +23,7 @@ from plugins.qingpet.services.social_service import SocialService
 from plugins.qingpet.services.user_service import UserService
 from plugins.qingpet.utils.constants import PetStage, PetStatus
 from tests.helpers.assertions import text_segments_text
+from tests.helpers.plugin_manager_test_support import shipped_commands
 
 
 def test_database_of_another_version_is_refused_untouched(tmp_path):
@@ -247,7 +248,8 @@ def test_pet_show_deadline_is_shown_in_shanghai_time(qingpet_db, qingpet_sql):
     qingpet_sql(
         qingpet_db, "UPDATE pet_shows SET end_time='2099-12-15T18:00:30.5' WHERE id=?", (show_id,)
     )
-    _ok, text = handle_show("viewer", 70016, "", qingpet_db)
+    show = shipped_commands("qingpet", qingpet_main.handle)[0].catalog.resolve_child("show")
+    _ok, text = handle_show("viewer", 70016, "", qingpet_db, catalog=show)
     assert "2099-12-16 02:00" in text
 
 

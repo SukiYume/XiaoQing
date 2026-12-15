@@ -20,6 +20,7 @@ from plugins.apod import main as apod
 from tests.helpers import private_scope
 from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.http import image_bytes, mocked_aiohttp
+from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import settings_context
 
 # NASA Science 主体结构取自 2026-10-02 首页及其 image-article 页面。
@@ -76,7 +77,10 @@ def context(tmp_path):
             schedule_delivery = "broadcast",
             delivery_targets  = (DeliveryTarget("group", 101),),
         ),
-        capabilities=PluginCapabilities(),
+        capabilities        = PluginCapabilities(),
+        get_command_catalog = lambda: tuple(
+            spec.catalog for spec in shipped_commands("apod", apod.handle)
+        ),
     )
 
 
