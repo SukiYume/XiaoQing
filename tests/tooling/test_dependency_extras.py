@@ -1,9 +1,10 @@
-"""Plugin dependency declarations match the packaging extras and install hints."""
+"""打包依赖、插件的导入边界和依赖声明，以及缺依赖时安装提示指向的 extra。"""
 
 from __future__ import annotations
 
 import ast
 import json
+import re
 import sys
 import tomllib
 from importlib.util import resolve_name
@@ -14,11 +15,9 @@ from core.sdk.message import PluginRequest
 from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import text_segments_text
 
-ROOT = REPOSITORY_ROOT
-
 
 def _project() -> dict[str, object]:
-    with (ROOT / "pyproject.toml").open("rb") as file:
+    with (REPOSITORY_ROOT / "pyproject.toml").open("rb") as file:
         return tomllib.load(file)["project"]
 
 
@@ -68,10 +67,10 @@ def test_plugins_import_only_their_own_implementation():
     """跨插件调用使用 Core 服务，插件只依赖公共通道契约。"""
     from core.channels import BUILTINS
 
-    for manifest in (ROOT / "plugins").glob("*/plugin.json"):
+    for manifest in (REPOSITORY_ROOT / "plugins").glob("*/plugin.json"):
         package = f"plugins.{manifest.parent.name}"
         for path in manifest.parent.rglob("*.py"):
-            parent = ".".join(path.parent.relative_to(ROOT).parts)
+            parent = ".".join(path.parent.relative_to(REPOSITORY_ROOT).parts)
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
                 if isinstance(node, ast.Import):
                     imports = [alias.name for alias in node.names]
@@ -89,25 +88,18 @@ def test_plugins_import_only_their_own_implementation():
 
 
 def test_every_plugin_manifest_declares_well_formed_dependencies():
-    """每个插件的 dependencies：描述非空、required 是布尔、同一插件内不重名。"""
+    """每个插件的 dependencies：名字和描述非空、required 是布尔、同一插件内不重名。"""
 
-    manifests = sorted((ROOT / "plugins").glob("*/plugin.json"))
+    manifests = sorted((REPOSITORY_ROOT / "plugins").glob("*/plugin.json"))
     assert manifests
-    for manifest_path in manifests:
-        plugin_name = manifest_path.parent.name
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        dependencies = manifest.get("dependencies", [])
-        assert isinstance(dependencies, list), plugin_name
-        seen: set[str] = set()
+    # 字段类型和多余字段由 PluginManifest 校验；这里只查模型放行、但随附清单不该有的写法
+    for path in manifests:
+        dependencies = json.loads(path.read_text(encoding="utf-8")).get("dependencies", [])
+        names = [dependency["name"] for dependency in dependencies]
+        assert all(names) and len(names) == len(set(names)), path
         for dependency in dependencies:
-            assert isinstance(dependency, dict), plugin_name
-            name        = dependency.get("name")
-            description = dependency.get("description")
-            assert isinstance(name, str) and name, plugin_name
-            assert isinstance(description, str) and description.strip(), f"{plugin_name}:{name}"
-            assert type(dependency.get("required", True)) is bool, f"{plugin_name}:{name}"
-            assert name not in seen, f"{plugin_name}:{name}"
-            seen.add(name)
+            assert (dependency.get("description") or "").strip(), (path, dependency["name"])
+            assert type(dependency.get("required", True)) is bool, (path, dependency["name"])
 
 
 async def test_optional_plugins_return_actionable_install_hints(monkeypatch):
@@ -131,5 +123,8 @@ async def test_optional_plugins_return_actionable_install_hints(monkeypatch):
         PluginRequest(command="arxiv"), SimpleNamespace(capabilities=PluginCapabilities())
     )
 
-    assert 'pip install "xiaoqing[jupyter]"' in text_segments_text(jupyter_result)
-    assert 'pip install "xiaoqing[arxiv-ml]"' in text_segments_text(arxiv_result)
+    # 提示里的 extra 要在 pyproject 里，并且装得上缺的那个依赖
+    extras = _project()["optional-dependencies"]
+    for result, missing in ((jupyter_result, "jupyter-client"), (arxiv_result, "torch")):
+        (extra,) = re.findall(r"xiaoqing\[([\w-]+)\]", text_segments_text(result))
+        assert missing in _names(extras[extra])
