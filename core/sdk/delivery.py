@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -23,7 +22,7 @@ from core.sdk.address import (
 )
 from core.sdk.interfaces import DeliveryTarget, PluginContextProtocol
 from core.sdk.message import validate_message_segments
-from core.shared.atomic_store import keyed_path_lock, write_json
+from core.shared.atomic_store import keyed_path_lock, load_json, write_json
 from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent
 
@@ -330,9 +329,6 @@ async def send_with_receipt(
     return outcome
 
 
-_SCHEMA_VERSION = 1
-
-
 def default_group_targets(context: PluginContextProtocol) -> tuple[DeliveryTarget, ...]:
     principal = getattr(context, "principal", None)
     if principal is not None and principal.kind == "scheduled_system":
@@ -355,10 +351,7 @@ class PendingFanout(BaseModel):
     @classmethod
     def _read_targets(cls, items: Any) -> Any:
         if isinstance(items, list):
-            return [
-                DeliveryTarget(t.get("kind"), t.get("id"), channel_name(t.get("channel_id") or ""))
-                for t in items
-            ]
+            return [DeliveryTarget(t["kind"], t["id"], t["channel_id"]) for t in items]
         return items
 
     @field_validator("targets")
@@ -405,23 +398,16 @@ class PendingFanout(BaseModel):
     def save(self, path: Path) -> None:
         record = self.model_dump(exclude={"delivered"})
         record["delivered"] = sorted(self.delivered)
-        write_json(path, {"version": _SCHEMA_VERSION, "pending": record})
+        write_json(path, {"pending": record})
 
     def finish(self, path: Path, commit: Callable[[dict[str, Any]], None]) -> None:
         if self.complete:
             commit(self.commit)
-            write_json(path, {"version": _SCHEMA_VERSION, "pending": None})
+            write_json(path, {"pending": None})
 
 
 def load_pending(path: Path) -> PendingFanout | None:
-    try:
-        payload = Path(path).read_bytes()
-    except FileNotFoundError:
-        return None
-    root = json.loads(payload.decode("utf-8"))
-    if not isinstance(root, dict) or root.get("version") != _SCHEMA_VERSION:
-        raise ValueError("fanout root schema is invalid")
-    pending = root.get("pending")
+    pending = load_json(path, {"pending": None})["pending"]
     return None if pending is None else PendingFanout.model_validate(pending)
 
 
