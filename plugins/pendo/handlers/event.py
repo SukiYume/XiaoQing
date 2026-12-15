@@ -924,7 +924,8 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
             if not await run_sync(self.db.delete_event_collection, collection["id"], user_id):
                 return error_result(f"❌ 删除失败: {collection['id']}")
             return success_result(
-                f"🗑️ 已删除日程集合: {collection['title']}\n📊 共删除 {len(family.children)} 个节点"
+                f"🗑️ 已删除日程集合: {collection['title']}\n📊 共删除 {len(family.children)} 个节点\n"
+                f"{PendoConfig.UNDO_HINT}"
             )
         return await self._missing_event_message(user_id, event_id)
 

@@ -776,7 +776,10 @@ async def test_chat_command_edits_a_series_reminder_without_losing_other_occurre
     assert db.get_item(first.id, "qq:1001") is None
     assert db.get_item(second.id, "qq:1001").title == "观测值班"
 
-    # 整组改名能撤销，回复说出集合的名字。
+    # 整组改名和删除都能撤销，回复说出集合的名字并提示可以撤销。
     await send(f"event edit {series} 标题改为观测轮值")
     assert db.get_event_collection(second.event_collection_id, "qq:1001")["title"] == "观测轮值"
     assert "观测值班" in await send("undo")
+    assert PendoConfig.UNDO_HINT in await send(f"event delete {series}")
+    await send("undo")
+    assert db.get_item(second.id, "qq:1001").title == "观测值班"
