@@ -14,10 +14,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-ROOT = Path(__file__).resolve().parents[1]
-if __package__ in (None, ""):
-    sys.path.insert(0, str(ROOT))
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+# 直接运行脚本时 Python 只把 scripts/ 放进 sys.path，导入不到同级的 core。
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
+from core.app import XiaoQingApp  # noqa: E402
+from core.sdk.interfaces import DeliveryTarget  # noqa: E402
+from core.sdk.types import CanonicalAction, CanonicalEvent, CanonicalSegment  # noqa: E402
 
 TEST_USER  = 701001
 TEST_GROUP = 701002
@@ -59,12 +63,10 @@ def _prepare(root: Path) -> None:
     plugin = root / "plugins" / "echo"
     plugin.mkdir(parents=True)
     for name in ("__init__.py", "main.py", "plugin.json"):
-        shutil.copyfile(ROOT / "plugins" / "echo" / name, plugin / name)
+        shutil.copyfile(PROJECT_ROOT / "plugins" / "echo" / name, plugin / name)
 
 
-def _event(case: Case, message_id: int):
-    from core.sdk.types import CanonicalEvent, CanonicalSegment
-
+def _event(case: Case, message_id: int) -> CanonicalEvent:
     return CanonicalEvent(
         channel_id = "qq",
         platform   = "test",
@@ -77,10 +79,8 @@ def _event(case: Case, message_id: int):
     )
 
 
-def check_reply(case: Case, actions) -> None:
+def check_reply(case: Case, actions: list[CanonicalAction]) -> None:
     """答复要恰好一条，发给原会话，正文和预期一致。"""
-
-    from core.sdk.interfaces import DeliveryTarget
 
     expected = (
         DeliveryTarget("group", TEST_GROUP, "qq")
@@ -98,8 +98,6 @@ def check_reply(case: Case, actions) -> None:
 
 
 async def smoke() -> None:
-    from core.app import XiaoQingApp
-
     with TemporaryDirectory(prefix="xiaoqing_command_smoke_") as temporary:
         root = Path(temporary)
         _prepare(root)
@@ -119,8 +117,8 @@ async def smoke() -> None:
             raise RuntimeError("冒烟应用关闭时出错")
 
 
-def main(argv: list[str] | None = None) -> int:
-    argparse.ArgumentParser(description=__doc__).parse_args(argv)
+def main() -> int:
+    argparse.ArgumentParser(description=__doc__).parse_args()
     try:
         asyncio.run(smoke())
     except Exception as exc:

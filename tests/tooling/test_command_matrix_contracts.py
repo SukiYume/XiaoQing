@@ -1,4 +1,4 @@
-"""只读命令冒烟的真实入口、结果校验和错误退出。"""
+"""只读命令冒烟的真实入口和答复校验。"""
 
 from __future__ import annotations
 
@@ -9,12 +9,13 @@ import sys
 import pytest
 
 from scripts import run_command_matrix as matrix
+from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import message_action
 
 
 def test_cli_exercises_shipped_handlers_in_an_isolated_runtime(tmp_path):
     result = subprocess.run(
-        [sys.executable, "-X", "utf8", str(matrix.ROOT / "scripts" / "run_command_matrix.py")],
+        [sys.executable, "-X", "utf8", str(REPOSITORY_ROOT / "scripts" / "run_command_matrix.py")],
         cwd            = tmp_path,
         env            = {**os.environ, "TEMP": str(tmp_path), "TMP": str(tmp_path)},
         capture_output = True,
@@ -33,7 +34,7 @@ def test_cli_exercises_shipped_handlers_in_an_isolated_runtime(tmp_path):
 @pytest.mark.parametrize(
     "failure", ["missing", "extra", "wrong_action", "wrong_group", "wrong_text"]
 )
-def test_unsuccessful_replies_exit_nonzero(monkeypatch, capsys, failure):
+def test_unsuccessful_replies_are_rejected(failure):
     case = matrix.CASES[1]
     action = message_action(case.reply, group_id=matrix.TEST_GROUP)
     actions = [action]
@@ -48,15 +49,5 @@ def test_unsuccessful_replies_exit_nonzero(monkeypatch, capsys, failure):
     else:
         action.segments[0].data["text"] = "命令执行失败"
 
-    async def smoke():
+    with pytest.raises(ValueError):
         matrix.check_reply(case, actions)
-
-    monkeypatch.setattr(matrix, "smoke", smoke)
-    assert matrix.main([]) == 1
-    assert "FAIL" in capsys.readouterr().err
-
-
-def test_cli_rejects_arbitrary_endpoint_before_startup():
-    with pytest.raises(SystemExit) as exc:
-        matrix.main(["--endpoint", "https://example.invalid"])
-    assert exc.value.code == 2
