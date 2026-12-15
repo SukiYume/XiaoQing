@@ -41,6 +41,18 @@ def _utc_text(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="seconds")
 
 
+def catch_up_start(current: datetime, last_check: datetime, limit: timedelta) -> datetime:
+    """提醒和周期任务这一轮最早认哪个时刻到点，按上次检查的时刻 ``last_check`` 区分。
+
+    上次检查之后才到的时刻是停机或卡顿期间错过的，在 ``limit`` 内照常补发；上次检查时就已经过了的
+    （例如创建时就已过期的提醒，或者刚把时间改到已经过去的钟点）只在检查窗口
+    ``REMINDER_CHECK_WINDOW_SECONDS`` 内算到点。
+    """
+
+    window = timedelta(seconds=PendoConfig.REMINDER_CHECK_WINDOW_SECONDS)
+    return min(current - window, max(last_check - window, current - limit))
+
+
 def _open_lease(now: datetime | None, lease_seconds: int) -> tuple[str, str, str]:
     """一次领取用的 token、当前时刻和租约到期时刻（后两者为 UTC 秒级文本）。"""
     current = (now or datetime.now(UTC)).astimezone(UTC)
@@ -111,10 +123,9 @@ class ReminderRepositoryMixin:
         return None if row is None else datetime.fromisoformat(str(row["checked_at"]))
 
     def set_scheduler_heartbeat(self, name: str, checked_at: datetime) -> None:
-        """把 ``checked_at`` 记成定时任务 ``name`` 的上次检查时刻。"""
+        """把 ``checked_at`` 记成定时任务 ``name`` 的上次检查时刻；在外层事务里调用时随外层一起提交。"""
 
-        conn = self.get_connection()
-        with conn:
+        with self.transaction() as conn:
             conn.execute(
                 """
                 INSERT INTO scheduler_heartbeats (name, checked_at) VALUES (?, ?)
@@ -555,37 +566,23 @@ class ReminderRepositoryMixin:
                 log_maps[item_id][str(log["remind_time"])] = log
         return log_maps
 
-    def get_due_reminder_items(self, *, now: datetime | None = None) -> list[Item]:
-        """通过物化 UTC 队列读取当前到期且仍可投递的提醒条目。"""
+    def get_due_reminder_items(self, *, now: datetime) -> list[Item]:
+        """通过物化 UTC 队列读取当前到期且仍可投递的提醒条目。
 
-        current  = (now or datetime.now(UTC)).astimezone(UTC)
+        首次投递的起点由 ``catch_up_start`` 按上次检查的时刻算出，更早的未发提醒在同一个事务里作废，
+        和这次检查时刻一起提交；投递失败或已领取的提醒在 ``REMINDER_STALE_AFTER_SECONDS`` 内重试。
+        """
+
+        current  = now.astimezone(UTC)
         now_text = _utc_text(current)
-        window = timedelta(seconds=PendoConfig.REMINDER_CHECK_WINDOW_SECONDS)
         stale = timedelta(seconds=PendoConfig.REMINDER_STALE_AFTER_SECONDS)
         retry_cutoff = _utc_text(current - stale)
-        conn         = self.get_connection()
-        with conn:
-            # 上次检查之后才到点的提醒是停机或卡顿期间错过的，在补发上限内照常投递；
-            # 早于上次检查的未发提醒是创建时就已过期的，继续按检查窗口作废。
-            initial_start = current - window
-            heartbeat     = conn.execute(
-                "SELECT checked_at FROM scheduler_heartbeats WHERE name = 'reminders'"
-            ).fetchone()
-            if heartbeat is not None:
-                last_check     = datetime.fromisoformat(str(heartbeat["checked_at"]))
-                catch_up_start = max(
-                    last_check - window,
-                    current - timedelta(seconds=PendoConfig.REMINDER_CATCH_UP_SECONDS),
-                )
-                initial_start = min(initial_start, catch_up_start)
-            initial_cutoff = _utc_text(initial_start)
-            conn.execute(
-                """
-                INSERT INTO scheduler_heartbeats (name, checked_at) VALUES ('reminders', ?)
-                ON CONFLICT(name) DO UPDATE SET checked_at = excluded.checked_at
-                """,
-                (now_text,),
-            )
+        with self.transaction() as conn:
+            # 从没检查过时当作刚检查过：库里已经过了的提醒不补发
+            last_check = self.get_scheduler_heartbeat("reminders") or current
+            limit = timedelta(seconds=PendoConfig.REMINDER_CATCH_UP_SECONDS)
+            initial_cutoff = _utc_text(catch_up_start(current, last_check, limit))
+            self.set_scheduler_heartbeat("reminders", current)
             conn.execute(
                 """
                 UPDATE reminder_logs

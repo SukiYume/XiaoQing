@@ -21,6 +21,7 @@ from core.shared.log import LogEvent
 from ..config import PendoConfig
 from ..models.item import EventItem, ItemType, LedgerItem, TaskItem
 from ..services.db import Database
+from ..services.db_reminders import catch_up_start
 from ..services.reminder import ReminderService
 from ..utils.currency import currency_label, group_by_currency
 from ..utils.db_ops import get_database
@@ -47,7 +48,7 @@ class _ScheduleRun:
     context    : PluginContextProtocol
     db         : Database
     current_utc: datetime
-    due_since  : datetime  # 这一轮认作到点的最早时刻，见 ``_catch_up_start``
+    due_since  : datetime  # 这一轮认作到点的最早时刻，见 ``catch_up_start``
     messages   : DeliveryList = field(default_factory=list)
 
 
@@ -350,9 +351,12 @@ async def run_for_active_users(
     有用户出错时不记，下一轮仍从之前的检查时刻起补发，出错的用户不会因此错过当天。
     """
 
-    current_utc  = datetime.now(UTC)
-    last_check   = await run_sync(db.get_scheduler_heartbeat, component)
-    run          = _ScheduleRun(context, db, current_utc, _catch_up_start(current_utc, last_check))
+    current_utc = datetime.now(UTC)
+    grace = timedelta(minutes=PendoConfig.SCHEDULED_DELIVERY_GRACE_MINUTES)
+    # 从没检查过（刚安装或刚升级）时按停机处理，补发时长内到点的照常补发
+    last_check   = await run_sync(db.get_scheduler_heartbeat, component) or current_utc - grace
+    due_since    = catch_up_start(current_utc, last_check, grace)
+    run          = _ScheduleRun(context, db, current_utc, due_since)
     user_ids     = await run_sync(db.get_active_user_ids)
     settings_map = await run_sync(db.get_user_settings_batch, user_ids)
     completed    = True
@@ -583,21 +587,6 @@ async def _deliver_periodic(
                 period_key,
                 claim_token,
             )
-
-
-def _catch_up_start(current_utc: datetime, last_check: datetime | None) -> datetime:
-    """这一轮最早认哪个时刻到点；和日程提醒的补发一样，按上次检查的时刻区分。
-
-    上次检查（``last_check``）之后才到的设定时刻是停机或卡顿期间错过的，在
-    ``SCHEDULED_DELIVERY_GRACE_MINUTES`` 内照常补发；上次检查时就已经过了的（例如用户这时才开始用
-    Pendo，或者刚把时间改到已经过去的钟点）当天不再补发。还没有检查记录时也按停机处理。
-    """
-
-    grace = timedelta(minutes=PendoConfig.SCHEDULED_DELIVERY_GRACE_MINUTES)
-    if last_check is None:
-        return current_utc - grace
-    window = timedelta(seconds=PendoConfig.REMINDER_CHECK_WINDOW_SECONDS)
-    return min(current_utc - window, max(last_check - window, current_utc - grace))
 
 
 def _local_moment(day: date, hhmm: str, zone: tzinfo | None) -> datetime | None:

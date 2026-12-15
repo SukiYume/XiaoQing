@@ -332,6 +332,8 @@ Schema 是数据库的表结构。主要表如下：
 - **上次检查后到时间**：恢复后，在 `REMINDER_CATCH_UP_SECONDS`（6 小时）内可以发送。消息会说明晚了多久。
 - **上次检查前到时间，但没有发送**：说明创建时已经过期。超过 `REMINDER_CHECK_WINDOW_SECONDS`（2 分钟）后，标记为 `expired`。
 
+还没有检查记录时，当作刚检查过，库里已经过了的提醒不补发。这条规则由 `db_reminders.py` 的 `catch_up_start` 计算，简报、日记提醒和财务总结也用它。
+
 聊天中把 `expired` 显示为“已过期（未发送）”。Web 的提醒行有 `missed` 字段，显示为“已过期”。
 
 每次领取都会保存随机 token、到期时间、下次可尝试时间和失败次数。保存条目时，`_sync_reminder_logs` 会同步 `items.remind_times` 与 `reminder_logs`，并把触发时间写成标准格式的 `fire_at_utc`。查找到期提醒时，始终使用精确到秒的 UTC 时间。投递失败或已领取的提醒，最多在 `REMINDER_STALE_AFTER_SECONDS`（24 小时）内重试。
@@ -353,7 +355,7 @@ Web 日程详情可以提前确认某个提醒，也可以重新开启它，但�
 
 这些消息的日期或周期，以及发送结果保存在 `scheduled_delivery_outbox` 中。
 
-什么时候第一次加入队列，和提醒的补发一样按上次检查的时间区分。`scheduler_heartbeats` 按任务（`daily_briefing`、`diary_reminder`、`weekly_finance`、`monthly_finance`）保存上次检查的时间，用户当天的本地设置时间：
+什么时候第一次加入队列，和提醒的补发一样由 `catch_up_start` 按上次检查的时间区分。`scheduler_heartbeats` 按任务（`daily_briefing`、`diary_reminder`、`weekly_finance`、`monthly_finance`）保存上次检查的时间，用户当天的本地设置时间：
 
 - **上次检查后才到**：说明是停机或卡顿时错过的，在 `SCHEDULED_DELIVERY_GRACE_MINUTES`（120 分钟）内加入队列，不跨过当天结束。
 - **上次检查时已经过了**：例如用户这时才开始用 Pendo，或者刚把时间改到已经过去的钟点。当天不再加入队列。

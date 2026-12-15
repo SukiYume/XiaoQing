@@ -509,8 +509,12 @@ async def test_restart_after_scheduler_downtime_replays_due_reminders_once(tmp_p
     db    = Database(file)
     try:
         db.update_user_settings("qq:1001", {"timezone": "UTC"})
+        # 第一次检查之前就已过了的提醒不算停机错过的，作废而不补发
+        past = (start - timedelta(minutes=10)).isoformat()
+        missed = insert_item(db, "qq:1001", "event", "早已过去", start_time=past, remind_times=[past])
         with pendo_service_context(db, tmp_path) as context:
             assert await pendo_main.scheduled(context) == []
+        assert db.get_reminder_logs(missed)[0]["user_action"] == "expired"
         due = (start + timedelta(minutes=10)).isoformat()
         item = insert_item(db, "qq:1001", "event", "午间提醒", start_time=due, remind_times=[due])
     finally:
