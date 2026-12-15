@@ -19,18 +19,15 @@ function subscriptionStatus() {
     return _subscriptionActive ? '当前已启用订阅链接（链接仅在生成时显示一次）。' : '当前尚未生成订阅链接。';
 }
 
-// 所有插值都经过转义。
 function toggleRow(id, title, description, checked) {
-    const safeId    = escapeHtml(id);
-    const safeTitle = escapeHtml(title);
     return `
         <div class="card settings-toggle-row">
             <div>
-                <div class="settings-toggle-title">${safeTitle}</div>
-                <div class="settings-toggle-desc">${escapeHtml(description)}</div>
+                <div class="settings-toggle-title">${title}</div>
+                <div class="settings-toggle-desc">${description}</div>
             </div>
             <label class="switch">
-                <input type="checkbox" id="${safeId}" aria-label="${safeTitle}" ${checked ? 'checked' : ''}>
+                <input type="checkbox" id="${id}" aria-label="${title}" ${checked ? 'checked' : ''}>
                 <span class="switch-slider" aria-hidden="true"></span>
             </label>
         </div>
@@ -38,7 +35,6 @@ function toggleRow(id, title, description, checked) {
 }
 
 function renderPage() {
-    if (!_container) return;
     if (!_settings) {
         _container.innerHTML = `
             <div class="page settings-shell" aria-busy="${_loadError ? 'false' : 'true'}">
@@ -206,7 +202,7 @@ function collectFormData(container) {
 
 // 用户动作均带重复提交和生命周期保护，迟到响应不能覆盖新页面。
 async function handleSave() {
-    if (_saving || !_container || !_settings) return;
+    if (_saving) return;
 
     const container = _container;
     const isCurrent = _gate.snapshot();
@@ -232,7 +228,7 @@ async function handleSave() {
 }
 
 async function handleLogout() {
-    if (_loggingOut || !_container) return;
+    if (_loggingOut) return;
 
     const container = _container;
     const isCurrent = _gate.snapshot();
@@ -254,17 +250,14 @@ async function handleLogout() {
 }
 
 function updateActionState(container) {
-    const save = container?.querySelector('#btn-save-settings');
-    if (save) {
-        save.disabled = _saving;
-        save.textContent = _saving ? '保存中…' : '保存设置';
-    }
-    const exit = container?.querySelector('#btn-logout');
-    if (exit) exit.disabled = _loggingOut;
+    const save = container.querySelector('#btn-save-settings');
+    save.disabled    = _saving;
+    save.textContent = _saving ? '保存中…' : '保存设置';
+    container.querySelector('#btn-logout').disabled = _loggingOut;
 }
 
-function subscriptionUrl(path, baseURI = document.baseURI) {
-    const base = new URL(baseURI);
+function subscriptionUrl(path) {
+    const base = new URL(document.baseURI);
     base.hash = '';
     base.search = '';
     if (!base.pathname.endsWith('/') && !base.pathname.endsWith('.html')) {
@@ -274,7 +267,6 @@ function subscriptionUrl(path, baseURI = document.baseURI) {
 }
 
 function attachListeners() {
-    if (!_container) return;
     _container.querySelector('#btn-save-settings').onclick = handleSave;
     _container.querySelector('#btn-logout').onclick = handleLogout;
     _container.querySelector('#btn-open-transfer').onclick = () => navigate('transfer');
@@ -289,7 +281,6 @@ function attachListeners() {
         revoke.disabled = !_subscriptionActive;
     };
     const manageLink = async (create) => {
-        if (issue.disabled || (!create && revoke.disabled)) return;
         if (!window.confirm(create
             ? '生成新的私有订阅链接？已有链接将立即失效。'
             : '撤销当前订阅链接？已订阅的设备将停止获取更新。')) return;

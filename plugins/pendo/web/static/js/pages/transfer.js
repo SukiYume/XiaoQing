@@ -1,6 +1,6 @@
 import { api, apiDownload, apiUpload } from '../api.js';
 import { showToast } from '../components/toast.js';
-import { errorMessage, isValidDateInput, nonNegativeInteger, trimmedTextValue as textValue } from '../utils/format.js';
+import { errorMessage, isValidDateInput } from '../utils/format.js';
 import { formatZonedDateTime, getUserTimeZone } from '../utils/timezone.js';
 import { escapeHtml, pageHeader } from '../utils/ui.js';
 
@@ -24,11 +24,14 @@ const TYPE_VALUES     = new Set(TYPE_OPTIONS.map((item) => item.value));
 const TYPE_LABELS     = Object.fromEntries([...TYPE_OPTIONS.map((item) => [item.value, item.label]), ['event_collection', '日程集合']]);
 const RESULT_LABELS   = { inserted: '新增', skipped: '跳过', failed: '失败' };
 const MAX_DETAIL_ROWS = 100;
+const TABS            = [
+    { key: 'export', label: '导出' },
+    { key: 'import', label: '导入' },
+    { key: 'history', label: '操作记录' },
+];
 
 let _container = null;
 let _state     = null;
-
-const typeLabel = (type) => TYPE_LABELS[type];
 
 // 页面只展示五个用户类别；导出预览和操作记录里的日程集合头不单独列出。
 const userTypes = (types) => types.filter((type) => TYPE_VALUES.has(type));
@@ -48,26 +51,15 @@ function toExportPreview({ selection, counts: rawCounts, warnings }) {
 function toInspect(data) {
     return {
         ...data,
-        already_imported: data.already_imported === true,
         duplicateIds: data.errors.some((error) => error.code === 'duplicate_source_id'),
-        errors: data.errors.slice(0, MAX_DETAIL_ROWS).map((error) => ({
-            path: error.path || '未知文件',
-            line: nonNegativeInteger(error.line),
-            message: error.message || '未知校验错误',
-        })),
+        errors: data.errors.slice(0, MAX_DETAIL_ROWS),
     };
 }
 
-// 失败明细是校验错误，不带类型，不在这里展开。
 function toImportResult({ results, details }) {
     return {
         results,
-        details: Object.fromEntries(
-            Object.keys(RESULT_LABELS).map((kind) => [
-                kind,
-                details[kind].slice(0, MAX_DETAIL_ROWS).filter((row) => row.type in TYPE_LABELS),
-            ]),
-        ),
+        details: Object.fromEntries(Object.keys(RESULT_LABELS).map((kind) => [kind, details[kind].slice(0, MAX_DETAIL_ROWS)])),
     };
 }
 
@@ -102,21 +94,7 @@ function defaultState() {
 }
 
 function isCurrentState(state) {
-    return Boolean(_container && _state === state);
-}
-
-function setImportFile(file) {
-    if (!_state) return;
-    Object.assign(_state.import, {
-        generation: _state.import.generation + 1,
-        file: file ?? null,
-        inspect: null,
-        selectedTypes: [],
-        invalidPolicy: 'abort',
-        inspecting: false,
-        executing: false,
-        result: null,
-    });
+    return _state === state;
 }
 
 function transferFilename(file) {
@@ -129,10 +107,9 @@ function exportSelection() {
     const fail = (error) => ({ error, payload: null, signature: '' });
     let start  = null;
     let end    = null;
-    if (!types.length) return fail('至少保留一个导出类别');
     if (preset === 'custom') {
-        const customStart = textValue(_state.export.start);
-        const customEnd   = textValue(_state.export.end);
+        const customStart = _state.export.start.trim();
+        const customEnd   = _state.export.end.trim();
         if (!isValidDateInput(customStart) || !isValidDateInput(customEnd)) return fail('自定义范围需要填写两个有效日期');
         if (customStart > customEnd) return fail('开始日期不能晚于结束日期');
         start = customStart;
@@ -145,7 +122,6 @@ function exportSelection() {
 
 // 所有外部文本都在插入 HTML 前转义。
 function renderPage() {
-    if (!_container || !_state) return;
     const busy =
         (_state.tab === 'export' && (_state.export.loading || _state.export.downloading)) ||
         (_state.tab === 'import' &&
@@ -161,9 +137,7 @@ function renderPage() {
                     actions: '<a class="btn btn-secondary" href="#/settings">‹ 返回设置</a>',
                 })}
                 <div class="transfer-tabs" role="group" aria-label="数据迁移视图">
-                    <button type="button" class="seg transfer-tab ${_state.tab === 'export' ? 'active' : ''}" data-transfer-tab="export" aria-pressed="${_state.tab === 'export'}">导出</button>
-                    <button type="button" class="seg transfer-tab ${_state.tab === 'import' ? 'active' : ''}" data-transfer-tab="import" aria-pressed="${_state.tab === 'import'}">导入</button>
-                    <button type="button" class="seg transfer-tab ${_state.tab === 'history' ? 'active' : ''}" data-transfer-tab="history" aria-pressed="${_state.tab === 'history'}">操作记录</button>
+                    ${TABS.map(({ key, label }) => `<button type="button" class="seg transfer-tab ${_state.tab === key ? 'active' : ''}" data-transfer-tab="${key}" aria-pressed="${_state.tab === key}">${label}</button>`).join('')}
                 </div>
                 ${_state.tab === 'export' ? renderExportTab() : _state.tab === 'import' ? renderImportTab() : renderHistoryTab()}
             </div>
@@ -243,7 +217,7 @@ function renderExportPreview(preview) {
                 <article class="card transfer-summary-card"><div class="transfer-summary-label">类别数</div><div class="readout transfer-summary-value">${preview.selection.types.length}</div><div class="transfer-summary-meta">当前勾选参与导出的模块</div></article>
                 <article class="card transfer-summary-card"><div class="transfer-summary-label">时间范围</div><div class="readout transfer-summary-value range">${rangeText}</div><div class="transfer-summary-meta">按这个口径打包数据</div></article>
             </div>
-            <div class="transfer-list">${preview.counts.map(({ type, count }) => `<div class="card transfer-list-row"><div><div class="transfer-list-title">${typeLabel(type)}</div><div class="transfer-list-meta">命中的 ${typeLabel(type)} 记录</div></div><div class="transfer-list-value">${count}</div></div>`).join('')}</div>
+            <div class="transfer-list">${preview.counts.map(({ type, count }) => `<div class="card transfer-list-row"><div><div class="transfer-list-title">${TYPE_LABELS[type]}</div><div class="transfer-list-meta">命中的 ${TYPE_LABELS[type]} 记录</div></div><div class="transfer-list-value">${count}</div></div>`).join('')}</div>
             ${warningsHtml}
         </div>`;
 }
@@ -260,9 +234,9 @@ function renderImportTab() {
         ${inspect ? `<h4>预检结果</h4>
             <p>可导入 ${inspect.counts.valid} 条 · 校验错误 ${inspect.counts.errors} 条</p>
             ${inspect.already_imported ? '<p>此备份已导入过。再次导入会跳过已有 ID。</p>' : ''}
-            ${inspect.errors.length ? renderValidationErrors(inspect.errors, inspect.counts.errors, '') : ''}
+            ${inspect.errors.length ? renderValidationErrors(inspect.errors, inspect.counts.errors) : ''}
             ${inspect.samples.length ? `<h4>记录示例</h4>${renderRows(inspect.samples)}` : ''}
-            <fieldset ${busy}><legend>导入类别</legend>${types.map(type => `<label><input type="checkbox" data-import-type="${type}" ${selectedTypes.includes(type) ? 'checked' : ''}> ${typeLabel(type)}</label>`).join('')}</fieldset>
+            <fieldset ${busy}><legend>导入类别</legend>${types.map(type => `<label><input type="checkbox" data-import-type="${type}" ${selectedTypes.includes(type) ? 'checked' : ''}> ${TYPE_LABELS[type]}</label>`).join('')}</fieldset>
             <label><input id="skip-invalid" type="checkbox" ${inspect.duplicateIds ? 'disabled' : ''} ${invalidPolicy === 'skip_invalid' ? 'checked' : ''} ${busy}> 跳过校验错误的记录</label>
             <p>${inspect.duplicateIds ? '请修正备份中重复的来源 ID，然后重新预检。' : '提交时跳过已有 ID，并显示各类结果的数量与明细。'}</p>
             <button class="transfer-btn primary" id="btn-transfer-execute" ${busy || inspect.duplicateIds || !selectedTypes.length || (inspect.counts.errors && invalidPolicy === 'abort') ? 'disabled' : ''}>${executing ? '正在导入…' : '确认导入'}</button>` : ''}
@@ -272,19 +246,14 @@ function renderImportTab() {
 
 function renderRows(rows, total = rows.length) {
     const remaining = total - rows.length;
-    return `<ul>${rows.map(row => `<li>${escapeHtml(typeLabel(row.type))} · ${escapeHtml(row.id)} · ${escapeHtml(row.title)} ${escapeHtml(row.reason)}</li>`).join('')}</ul>${remaining > 0 ? `<p>另有 ${remaining} 条明细未展开。</p>` : ''}`;
+    return `<ul>${rows.map(row => `<li>${TYPE_LABELS[row.type]} · ${escapeHtml(row.id)} · ${escapeHtml(row.title)} ${escapeHtml(row.reason)}</li>`).join('')}</ul>${remaining > 0 ? `<p>另有 ${remaining} 条明细未展开。</p>` : ''}`;
 }
 
-function renderValidationErrors(errors, total, emptyMessage) {
-    const hiddenCount = Math.max(0, total - errors.length);
-    const rows        = errors.length
-        ? errors
-              .map(
-                  (error) =>
-                      `<div class="transfer-error-row"><div class="transfer-error-title">${escapeHtml(error.path)} · 第 ${error.line || '?'} 行</div><div class="transfer-error-meta">${escapeHtml(error.message)}</div></div>`,
-              )
-              .join('')
-        : `<div class="empty transfer-empty">${escapeHtml(emptyMessage)}</div>`;
+function renderValidationErrors(errors, total) {
+    const hiddenCount = total - errors.length;
+    const rows        = errors
+        .map((error) => `<div class="transfer-error-row"><div class="transfer-error-title">${escapeHtml(error.path)} · 第 ${error.line} 行</div><div class="transfer-error-meta">${escapeHtml(error.message)}</div></div>`)
+        .join('');
     return `<div class="transfer-errors">${rows}${hiddenCount ? `<div class="empty transfer-empty">另有 ${hiddenCount} 条错误未在页面展开，请修复已显示问题后重新预检。</div>` : ''}</div>`;
 }
 
@@ -311,14 +280,10 @@ function renderHistoryTab() {
 
 function renderLogRow(log) {
     const isImport  = log.action === 'import';
-    const typesText = userTypes(log.types ?? []).map(typeLabel).join('、') || '未知';
-    const summary   = log.result_summary ?? {};
-    let detail      = `${log.record_count || 0} 条记录`;
-    if (isImport && ['inserted', 'updated', 'skipped'].some((key) => key in summary)) {
-        detail = `新增 ${summary.inserted ?? 0}，更新 ${summary.updated ?? 0}，跳过 ${summary.skipped ?? 0}`;
-    }
-    const time     = log.created_at ? formatZonedDateTime(log.created_at, '') : '';
-    const filename = log.filename ? escapeHtml(log.filename) : '';
+    const typesText = userTypes(log.types).map((type) => TYPE_LABELS[type]).join('、') || '未知';
+    const detail    = isImport ? `新增 ${log.result_summary.inserted}，跳过 ${log.result_summary.skipped}` : `${log.record_count} 条记录`;
+    const time      = formatZonedDateTime(log.created_at, '');
+    const filename  = log.filename ? escapeHtml(log.filename) : '';
     return `
         <div class="transfer-log-row">
             <div class="transfer-log-icon ${isImport ? 'import' : 'export'}">${isImport ? '↓' : '↑'}</div>
@@ -355,8 +320,7 @@ function attachExportListeners() {
         button.onclick = () => toggleExportType(button.dataset.exportType);
     });
     const fullBackup = _container.querySelector('#btn-transfer-full-backup');
-    if (fullBackup) fullBackup.onclick = () => {
-        if (_state.export.loading || _state.export.downloading) return;
+    fullBackup.onclick = () => {
         _state.export.selectedTypes = TYPE_OPTIONS.map(item => item.value);
         _state.export.preset = 'all';
         _state.export.start = '';
@@ -367,7 +331,7 @@ function attachExportListeners() {
     _container.querySelectorAll('[data-export-preset]').forEach((button) => {
         button.onclick = () => {
             const preset = button.dataset.exportPreset;
-            if (preset === _state.export.preset || _state.export.loading || _state.export.downloading) return;
+            if (preset === _state.export.preset) return;
             _state.export.preset = preset;
             _state.export.preview = null;
             if (preset !== 'custom') {
@@ -381,23 +345,22 @@ function attachExportListeners() {
         const input = _container.querySelector(selector);
         if (!input) continue;
         input.oninput = () => {
-            if (_state.export.loading || _state.export.downloading) return;
             _state.export[key] = input.value;
             _state.export.preview = null;
             _container.querySelector('#transfer-export-preview').innerHTML = renderExportPreview(null);
         };
     }
-    _container.querySelector('#btn-transfer-preview')?.addEventListener('click', previewExport);
-    _container.querySelector('#btn-transfer-download')?.addEventListener('click', downloadExport);
+    _container.querySelector('#btn-transfer-preview').addEventListener('click', previewExport);
+    _container.querySelector('#btn-transfer-download').addEventListener('click', downloadExport);
 }
 
 function attachImportListeners() {
-    const fileInput  = _container.querySelector('#transfer-file-input');
-    if (fileInput) fileInput.onchange = () => {
-        setImportFile(fileInput.files?.[0]);
+    const fileInput = _container.querySelector('#transfer-file-input');
+    fileInput.onchange = () => {
+        _state.import = { ...defaultState().import, generation: _state.import.generation + 1, file: fileInput.files[0] };
         renderPage();
     };
-    _container.querySelector('#btn-transfer-inspect')?.addEventListener('click', inspectImportFile);
+    _container.querySelector('#btn-transfer-inspect').addEventListener('click', inspectImportFile);
     _container.querySelector('#btn-transfer-execute')?.addEventListener('click', executeImportFile);
     const skip = _container.querySelector('#skip-invalid');
     if (skip) skip.onchange = () => {
@@ -405,20 +368,16 @@ function attachImportListeners() {
         renderPage();
     };
     _container.querySelectorAll('[data-import-type]').forEach((input) => {
-        input.onchange = () => updateImportType(input.dataset.importType, input.checked);
+        input.onchange = () => {
+            const state = _state.import;
+            state.selectedTypes = state.selectedTypes.filter((type) => type !== input.dataset.importType);
+            if (input.checked) state.selectedTypes.push(input.dataset.importType);
+            renderPage();
+        };
     });
 }
 
-function updateImportType(type, checked) {
-    const state = _state.import;
-    if (state.inspecting || state.executing || !state.inspect?.summary.types.includes(type)) return;
-    state.selectedTypes = state.selectedTypes.filter(value => value !== type);
-    if (checked) state.selectedTypes.push(type);
-    renderPage();
-}
-
 function toggleExportType(type) {
-    if (_state.export.loading || _state.export.downloading) return;
     const selected = _state.export.selectedTypes;
     if (selected.includes(type)) {
         if (selected.length === 1) return showToast('至少保留一个导出类别', 'warning');
@@ -501,10 +460,6 @@ async function inspectImportFile() {
     const state = _state;
     if (state.import.inspecting || state.import.executing) return;
     const file = state.import.file;
-    if (!file) {
-        showToast('请先选择一个 .pendo.zip 文件', 'warning');
-        return;
-    }
 
     const generation = state.import.generation;
     state.import.inspecting = true;
@@ -537,22 +492,9 @@ async function inspectImportFile() {
 async function executeImportFile() {
     const state = _state;
     if (state.import.inspecting || state.import.executing) return;
-    const file    = state.import.file;
-    const inspect = state.import.inspect;
-    if (!file || !inspect) {
-        showToast('请先完成文件预检', 'warning');
-        return;
-    }
+    const file          = state.import.file;
+    const inspect       = state.import.inspect;
     const selectedTypes = state.import.selectedTypes;
-    if (!selectedTypes.length) {
-        showToast('至少选择一个要导入的类别', 'warning');
-        return;
-    }
-    if (inspect.duplicateIds) return;
-    if (inspect.counts.errors && state.import.invalidPolicy === 'abort') {
-        showToast('请修复文件或勾选跳过校验错误的记录', 'warning');
-        return;
-    }
 
     const generation = state.import.generation;
     state.import.executing = true;
@@ -591,7 +533,6 @@ async function executeImportFile() {
 
 async function loadHistory() {
     const state = _state;
-    if (state.history.loading) return;
     state.history.loading = true;
     renderPage();
     try {

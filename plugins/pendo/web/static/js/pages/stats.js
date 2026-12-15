@@ -30,7 +30,7 @@ const MODULES = {
 
 let page = null;
 
-const count = (value) => `${Math.round(value).toLocaleString('zh-CN')}`;
+const count = (value) => Math.round(value).toLocaleString('zh-CN');
 
 /** 一张图表卡片：模块名、标题、一句说明和图。 */
 function card(module, title, subtitle, body) {
@@ -51,7 +51,8 @@ function emptyModule(module, text) {
 
 /* 各模块的卡片 */
 
-function ledgerCards(data, labels, currency) {
+function ledgerCards(data, labels) {
+    const { currency } = data;
     const { totals, trend } = data.ledger;
     if (!totals.count) return [emptyModule('ledger', `这段时间没有 ${currency} 账目。`)];
     const money   = (value) => formatAmount(value, currency);
@@ -215,8 +216,8 @@ function diaryCards(data, labels) {
 
 /* 读数、洞察和全年活动 */
 
-function tiles(data, currency) {
-    const { ledger, tasks, events, notes, diary } = data;
+function tiles(data) {
+    const { ledger, tasks, events, notes, diary, currency } = data;
     const rows = [
         ['events', '日程', `${events.total}`, '场安排'],
         ['tasks', '完成待办', `${tasks.totals.done}`, `新增 ${tasks.totals.created} 项`],
@@ -235,8 +236,8 @@ function tiles(data, currency) {
         .join('')}</div>`;
 }
 
-function insights(data, currency) {
-    const { ledger, tasks, events, notes, diary } = data;
+function insights(data) {
+    const { ledger, tasks, events, notes, diary, currency } = data;
     const lines = [];
     const top   = ledger.expense_categories[0];
     if (top && ledger.totals.expense) {
@@ -300,15 +301,15 @@ function paint(state) {
     if (data) {
         const labels = data.range.buckets;
         const wall   = [
-            ...ledgerCards(data, labels, data.currency),
+            ...ledgerCards(data, labels),
             ...taskCards(data, labels),
             ...eventCards(data, labels),
             ...noteCards(data, labels),
             ...diaryCards(data, labels),
         ];
         body = `
-            ${tiles(data, data.currency)}
-            <div class="stats-lead">${insights(data, data.currency)}${activity(data)}</div>
+            ${tiles(data)}
+            <div class="stats-lead">${insights(data)}${activity(data)}</div>
             <div class="stats-wall">${wall.join('')}</div>`;
     }
     state.root.innerHTML = `<div class="page stats-page">${header(state)}${customRange(state)}<div aria-live="polite">${body}</div></div>`;

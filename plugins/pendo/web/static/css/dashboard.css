@@ -76,7 +76,6 @@
 @media (max-width: 1200px) {
     .dashboard-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .dashboard-grid { grid-template-columns: 1fr; }
-    .dashboard-finance-top { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .dashboard-finance-metric strong { font-size: clamp(16px, 2.3vw, 20px); }
     .dashboard-event-card { grid-template-columns: 50px minmax(0, 1fr); gap: 10px; }
     .dashboard-event-title { font-size: 13px; }

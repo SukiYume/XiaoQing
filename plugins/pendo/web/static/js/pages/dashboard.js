@@ -43,14 +43,14 @@ function renderSummaryCards(summary) {
         {
             tone: 'events',
             badge: '月视图',
-            value: String(summary.events_month),
+            value: summary.events_month,
             label: '本月日程',
             meta: '包含已安排和即将到来的事项',
         },
         {
             tone: 'tasks',
             badge: '进度',
-            value: String(summary.tasks_pending),
+            value: summary.tasks_pending,
             label: '进行中任务',
             meta: `最近完成 ${summary.tasks_done_recent} 项`,
         },
@@ -64,7 +64,7 @@ function renderSummaryCards(summary) {
         {
             tone: 'diary',
             badge: '记录',
-            value: String(summary.diary_recent),
+            value: summary.diary_recent,
             label: '近 30 天日记',
             meta: '保留最近生活轨迹',
         },
@@ -107,9 +107,9 @@ function renderEventSection(title, items, emptyTitle, emptyText) {
             <div class="dashboard-agenda-list">
                 ${items
                     .map((event) => {
-                        const date        = zonedDateParts(event.start_time);
-                        const title   = event.title || '(无标题)';
-                        const heading = event.entry_kind === 'multi_node' && event.display_subtitle ? `${title} · ${event.display_subtitle}` : title;
+                        const date    = zonedDateParts(event.start_time);
+                        const name    = event.title || '(无标题)';
+                        const heading = event.entry_kind === 'multi_node' && event.display_subtitle ? `${name} · ${event.display_subtitle}` : name;
                         return `
                         <article class="card dashboard-event-card">
                             <div class="dashboard-event-date">
@@ -362,8 +362,6 @@ function buildDashboardMarkup(data) {
  */
 async function loadAndRender() {
     const container = _container;
-    if (!container) return;
-
     const isCurrent = _loadGate.begin();
     container.innerHTML = `<div class="empty empty-state"><p>加载中...</p></div>`;
 
@@ -372,16 +370,11 @@ async function loadAndRender() {
         if (!isCurrent()) return;
 
         container.innerHTML = buildDashboardMarkup(response.data);
-        const activeTasksElement = container.querySelector('#dashboard-active-tasks');
-        activeTasksElement?.addEventListener('change', async (event) => {
+        container.querySelector('#dashboard-active-tasks').addEventListener('change', async (event) => {
             const checkbox = event.target;
-            if (!checkbox?.matches?.('input[type="checkbox"][data-task-id]') || checkbox.disabled) return;
-
-            const taskId = checkbox.dataset.taskId;
-            if (!taskId) return;
             checkbox.disabled = true;
             try {
-                await api.put(`/items/${encodeURIComponent(taskId)}`, { status: 'done' });
+                await api.put(`/items/${encodeURIComponent(checkbox.dataset.taskId)}`, { status: 'done' });
                 if (_container !== container) return;
                 showToast('任务已完成', 'success');
                 await loadAndRender();
