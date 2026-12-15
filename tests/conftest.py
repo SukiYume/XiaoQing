@@ -118,14 +118,18 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 
 
 @pytest.fixture
-def dispatcher():
-    """带真实权限与会话管理的调度器，替换插件、路由和外部投递。"""
+def dispatcher(request):
+    """带真实权限与会话管理的调度器，替换插件、路由和外部投递。
+
+    间接参数化时 ``request.param`` 是覆盖默认配置的几项，例如 ``{"bot_name": " 小青 "}``。
+    """
     identity = identity_service("qq:12345")
     config   = {
         "bot_name"                 : "小青",
         "command_prefixes"         : ["/"],
         "require_bot_name_in_group": True,
         "plugins"                  : {"smalltalk_provider": "smalltalk"},
+        **getattr(request, "param", {}),
     }
     return Dispatcher(
         router=Mock(spec=CommandRouter, wraps=CommandRouter()),

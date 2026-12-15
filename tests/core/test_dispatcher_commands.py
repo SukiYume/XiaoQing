@@ -307,11 +307,25 @@ class TestProcessEventLinearFlow:
         assert unknown.fields["command"] == "<redacted>"
         assert "未知命令" not in caplog.text
 
-    @pytest.mark.parametrize("at_only,private", [(False, False), (True, False), (False, True)])
+    @pytest.mark.parametrize(
+        ("dispatcher", "at_only", "private"),
+        [
+            ({}, False, False),
+            ({}, True, False),
+            ({}, False, True),
+            ({"bot_name": " 小青 "}, False, False),
+            ({"bot_name": ""}, False, False),
+            ({"bot_name": None}, False, False),
+        ],
+        indirect=["dispatcher"],
+    )
     async def test_name_call_gets_xiaoqing_chat_short_reply(
         self, dispatcher, event_template, at_only, private
     ):
-        """只喊一声是在看她在不在：交给 xiaoqing_chat 的短应答入口，不走完整聊天。"""
+        """只喊一声是在看她在不在：交给 xiaoqing_chat 的短应答入口，不走完整聊天。
+
+        配置的名字首尾有空白、为空或没写时，群里认的名字和别处一样按 ``resolve_bot_name`` 取。
+        """
 
         dispatcher.config_provider.config["plugins"]["smalltalk_provider"] = "xiaoqing_chat"
         provider                                                           = MagicMock()

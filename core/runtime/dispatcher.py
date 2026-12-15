@@ -43,6 +43,7 @@ from core.sdk.message import (
     require_plugin_segments,
     scan_message,
 )
+from core.sdk.plugin_base import resolve_bot_name
 from core.sdk.plugin_base import text as text_segment
 from core.sdk.public_errors import command_error, log_public_error, public_error_response
 from core.sdk.router import (
@@ -187,7 +188,7 @@ class Dispatcher:
 
         # 命令前缀与 Bot 名称启动后不变。
         config                 = config_provider.config
-        self._bot_name         = config.get("bot_name", "")
+        self._bot_name         = resolve_bot_name(config.get("bot_name"))
         self._bot_name_pattern = compile_bot_name_pattern(self._bot_name)
         self._prefixes         = configured_command_prefixes(config)
 
