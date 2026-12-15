@@ -97,9 +97,6 @@ dev = [
     "uv==0.11.28",
 ]
 
-# Web 服务随核心安装，[web] 使用相同的依赖。
-web = []
-
 jupyter = [
     "jupyter-client>=8.6.0",
     "ipykernel>=6.29.0",
@@ -122,7 +119,7 @@ arxiv-ml = [
 
 # 完整运行时安装（不包含测试、审计、格式化等开发工具）
 all = [
-    "xiaoqing[plugins,ml,web,jupyter,arxiv-ml,astro,ssh,xiaoai]",
+    "xiaoqing[plugins,ml,jupyter,arxiv-ml,astro,ssh,xiaoai]",
 ]
 
 [project.urls]

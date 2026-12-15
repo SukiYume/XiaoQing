@@ -39,8 +39,6 @@ def test_feature_extras_cover_their_runtime_imports():
 
     assert {"miservice", "qrcode"} <= _names(extras["xiaoai"])
     assert {"astropy", "scipy", "requests"} <= _names(extras["astro"])
-
-    assert "web" in extras
     assert {"jupyter-client", "ipykernel"} <= _names(extras["jupyter"])
     assert {
         "torch",
@@ -58,7 +56,6 @@ def test_feature_extras_cover_their_runtime_imports():
     } <= _names(extras["arxiv-ml"])
 
     all_target = extras["all"][0]
-    assert "web" in all_target
     assert "jupyter" in all_target
     assert "arxiv-ml" in all_target
 
