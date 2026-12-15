@@ -282,24 +282,24 @@ function renderSummaryCards() {
     return `
         <section class="diary-summary-grid">
             <article class="tile diary-summary-card">
-                <div class="diary-summary-label">本月记录</div>
-                <div class="readout diary-summary-value">${summary.entry_count || 0}</div>
-                <div class="diary-summary-meta">${summary.active_days || 0} 天有写作痕迹</div>
+                <div class="tile-label">本月记录</div>
+                <div class="readout tile-value">${summary.entry_count || 0}</div>
+                <div class="tile-meta">${summary.active_days || 0} 天有写作痕迹</div>
             </article>
             <article class="tile diary-summary-card">
-                <div class="diary-summary-label">连续记录</div>
-                <div class="readout diary-summary-value">${summary.current_streak || 0}</div>
-                <div class="diary-summary-meta">最长连续 ${summary.longest_streak || 0} 天</div>
+                <div class="tile-label">连续记录</div>
+                <div class="readout tile-value">${summary.current_streak || 0}</div>
+                <div class="tile-meta">最长连续 ${summary.longest_streak || 0} 天</div>
             </article>
             <article class="tile diary-summary-card">
-                <div class="diary-summary-label">平均字数</div>
-                <div class="readout diary-summary-value">${Math.round(summary.average_length || 0)}</div>
-                <div class="diary-summary-meta">总计 ${summary.total_words || 0} 字</div>
+                <div class="tile-label">平均字数</div>
+                <div class="readout tile-value">${Math.round(summary.average_length || 0)}</div>
+                <div class="tile-meta">总计 ${summary.total_words || 0} 字</div>
             </article>
             <article class="tile diary-summary-card">
-                <div class="diary-summary-label">月度填充率</div>
-                <div class="readout diary-summary-value">${fillRate}%</div>
-                <div class="diary-summary-meta">${fillRate >= 50 ? '这个月已经形成节奏' : '还可以多留下一些片段'}</div>
+                <div class="tile-label">月度填充率</div>
+                <div class="readout tile-value">${fillRate}%</div>
+                <div class="tile-meta">${fillRate >= 50 ? '这个月已经形成节奏' : '还可以多留下一些片段'}</div>
             </article>
         </section>
     `;

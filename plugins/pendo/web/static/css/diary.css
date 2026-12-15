@@ -6,9 +6,6 @@
 .diary-summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .diary-summary-card, .diary-panel, .diary-workspace { min-width: 0; overflow: hidden; }
 .diary-summary-card { padding: 18px; }
-.diary-summary-label { font-size: 12px; font-weight: 700; color: var(--muted); }
-.diary-summary-value { margin-top: 10px; font-size: clamp(24px, 1.9vw, 30px); line-height: 1.04; overflow-wrap: anywhere; word-break: break-word; }
-.diary-summary-meta { margin-top: 8px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; word-break: break-word; }
 .diary-layout { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(300px, 0.92fr); gap: 16px; min-width: 0; }
 .diary-side-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .diary-panel-head, .diary-workspace-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 20px 0; }
@@ -104,8 +101,8 @@
 @media (max-width: 720px) {
     .diary-summary-grid { grid-template-columns: 1fr; }
     .diary-summary-card { padding: 14px 16px; }
-    .diary-summary-value { margin-top: 6px; font-size: 22px; }
-    .diary-summary-meta { margin-top: 4px; font-size: 11px; }
+    .diary-summary-card .tile-value { margin-top: 6px; font-size: 22px; }
+    .diary-summary-card .tile-meta { margin-top: 4px; font-size: 11px; }
     .diary-panel-body { padding: 14px 12px 16px; min-width: 0; }
     .diary-calendar-weekdays, .diary-calendar-grid { gap: 6px; }
     .diary-day { width: 100%; max-width: 100%; min-height: 78px; padding: 6px 5px; gap: 2px; }

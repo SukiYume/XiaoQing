@@ -247,6 +247,11 @@ p { line-height: 1.6; }
     color: var(--cream);
 }
 
+/* 读数卡里的小标题、数值和一行说明。 */
+.tile-label { font-size: 12px; font-weight: 700; color: var(--muted); }
+.tile-value { margin-top: 10px; font-size: clamp(24px, 1.9vw, 30px); line-height: 1.04; overflow-wrap: anywhere; word-break: break-word; }
+.tile-meta { margin-top: 8px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; word-break: break-word; }
+
 /* 标签：只读的小块说明文字。 */
 .tag {
     display: inline-flex;

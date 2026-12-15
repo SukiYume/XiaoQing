@@ -292,24 +292,24 @@ function renderSummary() {
     return `
         <section class="notes-summary-grid">
             <div class="tile notes-summary-card">
-                <div class="notes-summary-label">${escapeHtml(rangeLabel())}笔记数</div>
-                <div class="readout notes-summary-value">${summary.total_count || 0}</div>
-                <div class="notes-summary-meta">当前时间范围内的累计条目</div>
+                <div class="tile-label">${escapeHtml(rangeLabel())}笔记数</div>
+                <div class="readout tile-value">${summary.total_count || 0}</div>
+                <div class="tile-meta">当前时间范围内的累计条目</div>
             </div>
             <div class="tile notes-summary-card">
-                <div class="notes-summary-label">近 7 天新增</div>
-                <div class="readout notes-summary-value">${summary.week_new_count || 0}</div>
-                <div class="notes-summary-meta">以当前范围结束日为参照计算</div>
+                <div class="tile-label">近 7 天新增</div>
+                <div class="readout tile-value">${summary.week_new_count || 0}</div>
+                <div class="tile-meta">以当前范围结束日为参照计算</div>
             </div>
             <div class="tile notes-summary-card">
-                <div class="notes-summary-label">平均字数</div>
-                <div class="readout notes-summary-value">${Math.round(summary.average_length || 0)}</div>
-                <div class="notes-summary-meta">${escapeHtml(rangeLabel())}内笔记概况</div>
+                <div class="tile-label">平均字数</div>
+                <div class="readout tile-value">${Math.round(summary.average_length || 0)}</div>
+                <div class="tile-meta">${escapeHtml(rangeLabel())}内笔记概况</div>
             </div>
             <div class="tile notes-summary-card">
-                <div class="notes-summary-label">已打标签</div>
-                <div class="readout notes-summary-value">${taggedRate}%</div>
-                <div class="notes-summary-meta">${escapeHtml(rangeLabel())}内便于后续回看与筛选</div>
+                <div class="tile-label">已打标签</div>
+                <div class="readout tile-value">${taggedRate}%</div>
+                <div class="tile-meta">${escapeHtml(rangeLabel())}内便于后续回看与筛选</div>
             </div>
         </section>
     `;

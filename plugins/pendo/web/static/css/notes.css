@@ -15,9 +15,6 @@
 .notes-range-meta { font-size: 12px; color: var(--muted); font-weight: 700; }
 .notes-summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .notes-summary-card { padding: 18px; min-width: 0; }
-.notes-summary-label { font-size: 12px; font-weight: 700; color: var(--muted); }
-.notes-summary-value { margin-top: 10px; font-size: clamp(24px, 1.9vw, 30px); line-height: 1.04; overflow-wrap: anywhere; word-break: break-word; }
-.notes-summary-meta { margin-top: 8px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; word-break: break-word; }
 
 /* 概览图表与筛选区 */
 .notes-layout { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(300px, 0.92fr); gap: 16px; align-items: start; }

@@ -305,24 +305,24 @@ function renderInsights(model) {
                 <div class="tasks-panel-body">
                     <div class="tasks-stat-grid">
                         <div class="tile tasks-stat-card">
-                            <div class="tasks-stat-label">未完成</div>
-                            <div class="readout tasks-stat-value">${summary.active_count}</div>
-                            <div class="tasks-stat-meta">包含所有仍需处理的任务</div>
+                            <div class="tile-label">未完成</div>
+                            <div class="readout tile-value">${summary.active_count}</div>
+                            <div class="tile-meta">包含所有仍需处理的任务</div>
                         </div>
                         <div class="tile tasks-stat-card">
-                            <div class="tasks-stat-label">今天与滞后</div>
-                            <div class="readout tasks-stat-value">${summary.focus_count}</div>
-                            <div class="tasks-stat-meta">优先看今天计划和已经拖后的事项</div>
+                            <div class="tile-label">今天与滞后</div>
+                            <div class="readout tile-value">${summary.focus_count}</div>
+                            <div class="tile-meta">优先看今天计划和已经拖后的事项</div>
                         </div>
                         <div class="tile tasks-stat-card">
-                            <div class="tasks-stat-label">已滞后</div>
-                            <div class="readout tasks-stat-value">${summary.overdue_count}</div>
-                            <div class="tasks-stat-meta">计划日期早于今天的未完成任务</div>
+                            <div class="tile-label">已滞后</div>
+                            <div class="readout tile-value">${summary.overdue_count}</div>
+                            <div class="tile-meta">计划日期早于今天的未完成任务</div>
                         </div>
                         <div class="tile tasks-stat-card">
-                            <div class="tasks-stat-label">已结束</div>
-                            <div class="readout tasks-stat-value">${summary.closed_count}</div>
-                            <div class="tasks-stat-meta">完成 ${summary.done_count} 项，取消 ${summary.cancelled_count} 项</div>
+                            <div class="tile-label">已结束</div>
+                            <div class="readout tile-value">${summary.closed_count}</div>
+                            <div class="tile-meta">完成 ${summary.done_count} 项，取消 ${summary.cancelled_count} 项</div>
                         </div>
                     </div>
                     <div class="tasks-meter">

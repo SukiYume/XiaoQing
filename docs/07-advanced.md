@@ -223,7 +223,7 @@ async def my_notes(request):
 
 登录的人发来的写请求要在 `X-CSRF-Token` 头里带上 `csrf_token`，Core 在请求到达插件之前检查，不对就返回 403。登录码由插件的命令私聊发给用户，见 [`capabilities.web`](05-api-reference.md#web)。
 
-页面地址都写成相对地址，例如 `api/notes`、`../session`，放在反向代理的子路径下也能用。每个站点的 `shared/` 下有共用的像素字体和 `theme.css`：颜色、基础元素、按钮，以及页面骨架 `.page`、页头 `.page-header`、面板 `.panel`、卡片 `.card`、读数卡 `.tile`、标签 `.tag`、分段按钮 `.seg`、空状态 `.empty` 和开关 `.switch`。登录页面都用这一套，样子才一致。`core.sdk.web` 的完整接口见 [API 参考](05-api-reference.md#网页接口coresdkweb)。
+页面地址都写成相对地址，例如 `api/notes`、`../session`，放在反向代理的子路径下也能用。每个站点的 `shared/` 下有共用的像素字体和 `theme.css`：颜色、基础元素、按钮，以及页面骨架 `.page`、页头 `.page-header`、面板 `.panel`、卡片 `.card`、读数卡 `.tile`（里面的小标题、数值和说明用 `.tile-label`、`.tile-value`、`.tile-meta`）、标签 `.tag`、分段按钮 `.seg`、空状态 `.empty` 和开关 `.switch`。登录页面都用这一套，样子才一致。`core.sdk.web` 的完整接口见 [API 参考](05-api-reference.md#网页接口coresdkweb)。
 
 完整例子见 `plugins/xiaoqing_companion/website.py` 和 [Pendo 架构说明](../plugins/pendo/ARCHITECTURE.md)。
 

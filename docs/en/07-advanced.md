@@ -223,7 +223,7 @@ Two points matter for page code: `account` is the account used to log in, so sto
 
 Write requests from a logged-in browser must send `csrf_token` in the `X-CSRF-Token` header. Core checks it before the request reaches the plugin and returns 403 if it is wrong. A plugin command sends the login code privately. See [`capabilities.web`](05-api-reference.md#web).
 
-Use relative addresses in pages, such as `api/notes` and `../session`, so they also work under a reverse proxy's subpath. Every site has a shared pixel font and `theme.css` under `shared/`: colors, base elements and buttons, plus the page container `.page`, page header `.page-header`, panel `.panel`, card `.card`, readout tile `.tile`, tag `.tag`, segmented button `.seg`, empty state `.empty` and switch `.switch`. All login pages use this set so they look the same. See the [API reference](05-api-reference.md#web-interface-coresdkweb) for everything in `core.sdk.web`.
+Use relative addresses in pages, such as `api/notes` and `../session`, so they also work under a reverse proxy's subpath. Every site has a shared pixel font and `theme.css` under `shared/`: colors, base elements and buttons, plus the page container `.page`, page header `.page-header`, panel `.panel`, card `.card`, readout tile `.tile` (with `.tile-label`, `.tile-value` and `.tile-meta` for its caption, number and note), tag `.tag`, segmented button `.seg`, empty state `.empty` and switch `.switch`. All login pages use this set so they look the same. See the [API reference](05-api-reference.md#web-interface-coresdkweb) for everything in `core.sdk.web`.
 
 For complete examples, see `plugins/xiaoqing_companion/website.py` and the [Pendo architecture (Chinese)](../../plugins/pendo/ARCHITECTURE.md).
 
