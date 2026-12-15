@@ -65,9 +65,7 @@ def update_collection(
     new_nodes: Sequence[EventItem]                                          = (),
 ) -> None:
     """在持有写锁时校验整个集合，并原子提交元信息和叶子更新。"""
-    clean = {
-        key: value for key, value in updates.items() if key in db._EVENT_COLLECTION_UPDATE_FIELDS
-    }
+    clean            = dict(updates)
     pending_children = child_updates or {}
     if not clean and not pending_children and not new_nodes:
         return

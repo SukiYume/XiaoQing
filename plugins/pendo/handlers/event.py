@@ -786,9 +786,10 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
             end_time              = collection["end_time"],
             event_collection_kind = collection["kind"],
         )
-        zone               = await self._user_zone(user_id)
-        updates            = await self._parse_updates(changes, pseudo, zone)
-        allowed            = {"title", "content", "category", "location", "tags", "notes"}
+        zone    = await self._user_zone(user_id)
+        updates = await self._parse_updates(changes, pseudo, zone)
+        # 集合的提醒规则在提醒命令里改，这里只收其余共用字段
+        allowed            = set(item_operations.SHARED_EVENT_FIELDS) - {"reminder_rules"}
         collection_updates = {k: v for k, v in updates.items() if k in allowed}
 
         new_nodes: list[dict[str, Any]] = []

@@ -108,17 +108,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         for item_class in ITEM_TYPE_CLASS_MAP.values()
         for field_name in item_class.__dataclass_fields__
     )
-    _EVENT_COLLECTION_JSON_FIELDS   = frozenset({"tags", "context", "reminder_rules"})
-    _EVENT_COLLECTION_UPDATE_FIELDS = EVENT_COLLECTION_FIELDS - {
-        "id",
-        "owner_id",
-        "kind",
-        "version",
-        "created_at",
-        "updated_at",
-        "deleted",
-        "deleted_at",
-    }
+    _EVENT_COLLECTION_JSON_FIELDS = frozenset({"tags", "context", "reminder_rules"})
 
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path

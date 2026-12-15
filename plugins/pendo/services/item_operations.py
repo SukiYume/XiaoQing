@@ -49,7 +49,7 @@ _LINKED_FIELDS: Final[dict[str, tuple[tuple[set[str], set[str]], ...]]] = {
 }
 
 # 集合头和它的节点共用的字段。
-_SHARED_EVENT_FIELDS: Final = (
+SHARED_EVENT_FIELDS: Final = (
     "title",
     "content",
     "category",
@@ -309,7 +309,7 @@ def create_collection(
     collection_id = new_internal_id()
     db.create_event_collection(
         {
-            **{name: header[name] for name in _SHARED_EVENT_FIELDS},
+            **{name: header[name] for name in SHARED_EVENT_FIELDS},
             "id"        : collection_id,
             "owner_id"  : owner_id,
             "kind"      : kind,
@@ -338,7 +338,7 @@ def update_collection(
         {"start_time": collection["start_time"], **updates}, partial=True
     )
     updates = {name: normalized[name] for name in updates}
-    shared  = {name: updates.get(name, collection[name]) for name in _SHARED_EVENT_FIELDS}
+    shared  = {name: updates.get(name, collection[name]) for name in SHARED_EVENT_FIELDS}
     zone    = TimezoneHelper.get_user_timezone(owner_id, db)
     added   = [
         EventItem(**_event_node({**shared, "content": "", "notes": ""}, node, zone))
