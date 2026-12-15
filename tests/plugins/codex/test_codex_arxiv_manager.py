@@ -11,7 +11,6 @@ from core.sdk.interfaces import (
 )
 from plugins.codex import main as codex_main
 from plugins.codex import manager as codex_manager
-from plugins.codex.arxiv_summary import ArxivSummaryAddon
 from tests.helpers import group_scope, private_scope
 from tests.helpers.codex_test_support import (
     FakeRunner,
@@ -38,13 +37,8 @@ async def test_system_arxiv_summary_fans_out_once_and_never_uses_old_session_own
     await manager.create_session("astro-ph", None, user_id=999, group_id=333)
     manager.sessions["astro-ph"].thread_id = "existing-thread"
 
-    result = await ArxivSummaryAddon(manager).enqueue_or_replay(
-        date             = "2026-07-11",
-        links            = ["https://arxiv.org/abs/2607.00001"],
-        user_id          = None,
-        group_id         = None,
-        context          = context,
-        delivery_targets = targets,
+    result = await codex_main.enqueue_arxiv_summary_service(
+        {"date": "2026-07-11", "links": ["https://arxiv.org/abs/2607.00001"]}, context
     )
     await wait_manager_idle(manager)
 
@@ -61,13 +55,9 @@ async def test_system_arxiv_summary_fans_out_once_and_never_uses_old_session_own
 
     context.send_action.reset_mock()
     replay_targets = (DeliveryTarget("group", 44), DeliveryTarget("group", 55))
-    replay         = await ArxivSummaryAddon(manager).enqueue_or_replay(
-        date             = "2026-07-11",
-        links            = ["https://arxiv.org/abs/2607.00001"],
-        user_id          = None,
-        group_id         = None,
-        context          = context,
-        delivery_targets = replay_targets,
+    context.principal = PluginPrincipal(kind="scheduled_system", delivery_targets=replay_targets)
+    replay = await codex_main.enqueue_arxiv_summary_service(
+        {"date": "2026-07-11", "links": ["https://arxiv.org/abs/2607.00001"]}, context
     )
     assert "已重发" in replay
     assert len(runner.calls) == 1
@@ -77,13 +67,9 @@ async def test_system_arxiv_summary_fans_out_once_and_never_uses_old_session_own
     ]
 
     context.send_action.reset_mock()
-    await ArxivSummaryAddon(manager).enqueue_or_replay(
-        date             = "2026-07-12",
-        links            = ["https://arxiv.org/abs/2607.00002"],
-        user_id          = None,
-        group_id         = None,
-        context          = context,
-        delivery_targets = (),
+    context.principal = PluginPrincipal(kind="scheduled_system")
+    await codex_main.enqueue_arxiv_summary_service(
+        {"date": "2026-07-12", "links": ["https://arxiv.org/abs/2607.00002"]}, context
     )
     await wait_manager_idle(manager)
     assert len(runner.calls) == 2
@@ -97,38 +83,34 @@ async def test_same_date_replays_only_when_canonical_link_set_matches(context):
         result_text=valid_arxiv_summary("2026-08-06", first_link, "first listing summary")
     )
     manager = install_fake_manager(context, runner)
-    origin  = {
-        "user_id"         : 1,
-        "group_id"        : 2,
-        "context"         : context,
-        "delivery_targets": (DeliveryTarget("group", 2),),
-    }
+    context.principal = PluginPrincipal(kind="user", user_id=1, group_id=2, is_bot_admin=True)
 
-    await ArxivSummaryAddon(manager).enqueue_or_replay(
-        date="2026-08-06", links=[first_link], **origin
-    )
+    async def summarize(links: list[str]) -> str:
+        return await codex_main.enqueue_arxiv_summary_service(
+            {"date": "2026-08-06", "links": links}, context
+        )
+
+    await summarize([first_link])
     await wait_manager_idle(manager)
     assert len(runner.calls) == 2  # 初始化 + 第一份摘要
 
     context.send_action.reset_mock()
-    replay = await ArxivSummaryAddon(manager).enqueue_or_replay(
-        date="2026-08-06", links=["http://arxiv.org/pdf/2608.00001v3.pdf?download=1"], **origin
-    )
+    replay = await summarize(["http://arxiv.org/pdf/2608.00001v3.pdf?download=1"])
     assert "已重发" in replay
     assert len(runner.calls) == 2
 
     runner.result_text = valid_arxiv_summary("2026-08-06", second_link, "updated listing summary")
     context.send_action.reset_mock()
-    updated = await ArxivSummaryAddon(manager).enqueue_or_replay(
-        date="2026-08-06", links=[second_link], **origin
-    )
+    updated = await summarize([second_link])
     await wait_manager_idle(manager)
 
     assert "已投递" in updated
     assert len(runner.calls) == 3
     assert second_link in runner.calls[-1][1]
     assert first_link not in runner.calls[-1][1]
-    assert "updated listing summary" in str(context.send_action.await_args_list)
+    (sent,) = context.send_action.await_args_list
+    assert sent.args[0].target.group_id == "2"
+    assert "updated listing summary" in str(sent)
 
 
 async def test_arxiv_summary_public_entrypoint_rejects_wrong_context(tmp_path):
@@ -160,14 +142,7 @@ async def test_finished_summary_is_offered_to_the_ledger_of_every_chat_it_went_t
     manager = install_fake_manager(context, runner)
 
     async def summarize(day: str, link: str) -> None:
-        await ArxivSummaryAddon(manager).enqueue_or_replay(
-            date             = day,
-            links            = [link],
-            user_id          = None,
-            group_id         = None,
-            context          = context,
-            delivery_targets = targets,
-        )
+        await codex_main.enqueue_arxiv_summary_service({"date": day, "links": [link]}, context)
         await wait_manager_idle(manager)
 
     await summarize("2026-07-11", "https://arxiv.org/abs/2607.00001")

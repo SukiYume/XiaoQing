@@ -78,6 +78,233 @@ def _summary_identity_matches(metadata: Mapping[str, Any], *, date: str, links: 
     )
 
 
+def _conversation_events(manager: CodexQueueManager, label: str) -> list[dict[str, Any]]:
+    """会话记录只增不减，只读末尾 ``MAX_CONVERSATION_READ_BYTES`` 字节里的完整行。"""
+
+    events: list[dict[str, Any]] = []
+    try:
+        with manager._conversation_path(label).open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            if size > MAX_CONVERSATION_READ_BYTES:
+                handle.seek(size - MAX_CONVERSATION_READ_BYTES)
+                handle.readline()  # 丢弃从文件中部截到的半行。
+            else:
+                handle.seek(0)
+            for raw_line in handle:
+                with suppress(ValueError):
+                    events.append(json.loads(raw_line))
+    except OSError:
+        return []
+    return events
+
+
+def _latest_successful_summary(
+    manager: CodexQueueManager, label: str, date: str, links: list[str]
+) -> dict[str, Any]:
+    """最近一次写成的同一份摘要；没有时为空字典。"""
+
+    for event in _conversation_events(manager, label)[::-1]:
+        # assistant 事件都由 _append_job_history 写入，metadata、退出状态和正文总在
+        if event.get("role") != "assistant" or not _summary_identity_matches(
+            event["metadata"], date=date, links=links
+        ):
+            continue
+        if event["cancelled"] or event["timed_out"] or event["exit_code"] not in (0, None):
+            continue
+        if event["content"].strip():
+            return event
+    return {}
+
+
+def _build_link_prompt(methodology: str, date: str, links: list[str]) -> str:
+    link_block = f"## {date}\n" + "\n".join(links)
+    return (
+        f"请先读取当前工作目录下的 `{methodology}`，并严格遵守该文件中的输出格式要求。\n"
+        "不要把方法论文件内容复述出来，只输出最终 Markdown 摘要。\n\n"
+        "本次要总结的 arXiv 链接：\n"
+        f"{link_block}"
+    )
+
+
+def _build_init_prompt(methodology: str) -> str:
+    return (
+        "你是我的 astro-ph 每日论文摘要会话。请记住：后续我会发送形如 "
+        "`## YYYY-MM-DD` 加 arXiv links 的消息。\n"
+        f"每次收到这种消息时，请立即读取当前工作目录下的 `{methodology}`，"
+        "严格按照其中格式输出 Markdown 摘要。"
+        "只总结输入中的所有论文，不输出过程日志、检索日志、确认语、寒暄或额外前言。\n"
+        "这条消息只用于初始化会话规则，请简短确认。"
+    )
+
+
+def _ensure_session_locked(
+    manager: CodexQueueManager, *, user_id: int | str | None, group_id: int | str | None
+) -> CodexSession:
+    config  = manager.config
+    session = manager.sessions.get(config.arxiv_summary_label)
+    if session is not None:
+        return session
+
+    cwd_text = None if config.arxiv_summary_cwd == config.default_cwd else config.arxiv_summary_cwd
+    cwd      = normalize_cwd(cwd_text, config)
+    return manager._create_session_record_locked(
+        config.arxiv_summary_label,
+        cwd,
+        user_id  = user_id,
+        group_id = group_id,
+        metadata = {"source": ARXIV_SUMMARY_SOURCE, "kind": "session"},
+    )
+
+
+async def _send_text_to_targets(
+    content: str, *, context: PluginContextProtocol, delivery_targets: tuple[DeliveryTarget, ...]
+) -> bool | None:
+    """发给全部目标并汇总回执：任一分片失败为 False，全部确认为 True，其余为 None。"""
+
+    if not delivery_targets:
+        return False
+    batches              = split_message_segments(segments(content))
+    outcome: bool | None = True
+    for target in delivery_targets:
+        for batch in batches:
+            action = build_action(batch, target.user_id, target.group_id, target.channel_id)
+            if not action:
+                return False
+            action.bypass_sink = True
+            sent               = await context.send_action(action)
+            if sent is False:
+                return False
+            if sent is not True:
+                outcome = None
+    return outcome
+
+
+async def _enqueue_or_replay(
+    manager: CodexQueueManager,
+    *,
+    date: str,
+    links: list[str],
+    user_id: int | str | None,
+    group_id: int | str | None,
+    context: PluginContextProtocol,
+    delivery_targets: tuple[DeliveryTarget, ...],
+) -> str:
+    normalized_date = _normalize_date(date)
+    if normalized_date is None:
+        return "arXiv 总结日期必须是有效的 YYYY-MM-DD。"
+    normalized_links, link_error = _normalize_arxiv_links(links)
+    if link_error:
+        return link_error
+    if not normalized_links:
+        return "arXiv 总结任务缺少链接。"
+    date = normalized_date
+
+    label = manager.config.arxiv_summary_label
+    log.info(LogEvent("summary.request", label=label, date=date, links=len(normalized_links)))
+    disk_usage_bytes = await manager._measure_disk_usage_bytes(
+        max_bytes=manager.config.emergency_disk_bytes
+    )
+
+    async with manager.lock:
+        session = _ensure_session_locked(manager, user_id=user_id, group_id=group_id)
+        running                = manager.running.get(label)
+        jobs                   = [*([running] if running else []), *manager.queues.get(label, ())]
+        replay: dict[str, Any] = {}
+        inflight               = next(
+            (
+                job
+                for job in jobs
+                if _summary_identity_matches(job.metadata, date=date, links=normalized_links)
+            ),
+            None,
+        )
+        if inflight is None:
+            replay = await asyncio.to_thread(
+                _latest_successful_summary, manager, label, date, normalized_links
+            )
+        if inflight is None and not replay:
+            needs_init = session.thread_id is None and not any(
+                job.metadata.get("kind") == ARXIV_SUMMARY_INIT_KIND for job in jobs
+            )
+            methodology                = manager.config.arxiv_summary_methodology
+            init_job                   = None
+            submission: dict[str, Any] = {
+                "user_id"         : user_id,
+                "group_id"        : group_id,
+                "context"         : context,
+                "delivery_targets": delivery_targets,
+                "disk_usage_bytes": disk_usage_bytes,
+            }
+            try:
+                if needs_init:
+                    init_job, _ = manager._enqueue_job_locked(
+                        session,
+                        _build_init_prompt(methodology),
+                        metadata={
+                            "source"           : ARXIV_SUMMARY_SOURCE,
+                            "kind"             : ARXIV_SUMMARY_INIT_KIND,
+                            "suppress_delivery": True,
+                            "queue_overhead"   : True,
+                        },
+                        **submission,
+                    )
+                job, _ = manager._enqueue_job_locked(
+                    session,
+                    _build_link_prompt(methodology, date, normalized_links),
+                    metadata={
+                        "source"       : ARXIV_SUMMARY_SOURCE,
+                        "kind"         : ARXIV_SUMMARY_KIND,
+                        "date"         : date,
+                        "links"        : normalized_links,
+                        "failure_title": f"{date} arXiv 总结",
+                        # 写完后摘要也递进收到它的会话的账本，她可以挑和手头的事有关的一段说
+                        "offer": {
+                            "kind"      : ARXIV_SUMMARY_KIND,
+                            "title"     : f"{date} 的 arXiv 论文摘要",
+                            "dedupe_key": f"{ARXIV_SUMMARY_KIND}:{date}",
+                            "tags"      : ["arxiv", "astro-ph"],
+                        },
+                    },
+                    **submission,
+                )
+            except RuntimeError as exc:
+                return str(exc)
+            log.info(
+                LogEvent(
+                    "summary.queued",
+                    label       = label,
+                    date        = date,
+                    init_job_id = init_job.job_id if init_job else None,
+                    job_id      = job.job_id,
+                    links       = len(normalized_links),
+                )
+            )
+            if init_job is not None:
+                return (
+                    f"已投递 {date} arXiv 初始化和总结任务: "
+                    f"{label} #{init_job.job_id} -> #{job.job_id}"
+                )
+            return f"已投递 {date} arXiv 总结任务: {label} #{job.job_id}"
+
+    if inflight is not None:
+        state = "运行" if inflight.status == "running" else "队列"
+        text  = f"[codex:{label} #{inflight.job_id}] {date} arXiv 总结任务已在{state}中。"
+        await _send_text_to_targets(text, context=context, delivery_targets=delivery_targets)
+        return f"{date} arXiv 总结任务已在队列或运行中。"
+    sent = await _send_text_to_targets(
+        f"[codex:{label} #{replay['job_id']}] 完成:\n{replay['content'].strip()}",
+        context          = context,
+        delivery_targets = delivery_targets,
+    )
+    # 成功文案只对应实际回执：明确失败与结果未知分别如实说明。
+    if sent is False:
+        log.warning(LogEvent("summary.replay_failed", label=label, date=date))
+        return f"{date} arXiv 历史总结重发失败，请稍后重试。"
+    if sent is None:
+        return f"{date} arXiv 历史总结已提交发送，是否送达未确认。"
+    return f"已重发 {date} arXiv 历史总结。"
+
+
 async def enqueue_arxiv_summary_service(
     payload: dict[str, Any], context: PluginContextProtocol
 ) -> str:
@@ -88,7 +315,8 @@ async def enqueue_arxiv_summary_service(
     user_id   = principal.user_id if principal.kind == "user" else None
     group_id  = principal.group_id if principal.kind == "user" else None
     manager   = await get_manager(context)
-    return await ArxivSummaryAddon(manager).enqueue_or_replay(
+    return await _enqueue_or_replay(
+        manager,
         date             = payload["date"],
         links            = payload["links"],
         user_id          = user_id,
@@ -96,238 +324,3 @@ async def enqueue_arxiv_summary_service(
         context          = context,
         delivery_targets = principal.delivery_targets or targets_from_ids(user_id, group_id),
     )
-
-
-class ArxivSummaryAddon:
-    def __init__(self, manager: CodexQueueManager) -> None:
-        self.manager = manager
-
-    async def enqueue_or_replay(
-        self,
-        *,
-        date: str,
-        links: list[str],
-        user_id: int | str | None,
-        group_id: int | str | None,
-        context: PluginContextProtocol,
-        delivery_targets: tuple[DeliveryTarget, ...],
-    ) -> str:
-        normalized_date = _normalize_date(date)
-        if normalized_date is None:
-            return "arXiv 总结日期必须是有效的 YYYY-MM-DD。"
-        normalized_links, link_error = _normalize_arxiv_links(links)
-        if link_error:
-            return link_error
-        if not normalized_links:
-            return "arXiv 总结任务缺少链接。"
-        date = normalized_date
-
-        label = self.manager.config.arxiv_summary_label
-        log.info(LogEvent("summary.request", label=label, date=date, links=len(normalized_links)))
-        disk_usage_bytes = await self.manager._measure_disk_usage_bytes(
-            max_bytes=self.manager.config.emergency_disk_bytes
-        )
-
-        async with self.manager.lock:
-            session = self._ensure_session_locked(user_id=user_id, group_id=group_id)
-            running = self.manager.running.get(label)
-            jobs = [*([running] if running else []), *self.manager.queues.get(label, ())]
-            replay: dict[str, Any] = {}
-            inflight = next(
-                (
-                    job
-                    for job in jobs
-                    if _summary_identity_matches(job.metadata, date=date, links=normalized_links)
-                ),
-                None,
-            )
-            if inflight is None:
-                replay = await asyncio.to_thread(
-                    self._latest_successful_summary, label, date, normalized_links
-                )
-            if inflight is None and not replay:
-                needs_init = session.thread_id is None and not any(
-                    job.metadata.get("kind") == ARXIV_SUMMARY_INIT_KIND for job in jobs
-                )
-                init_job                   = None
-                submission: dict[str, Any] = {
-                    "user_id"         : user_id,
-                    "group_id"        : group_id,
-                    "context"         : context,
-                    "delivery_targets": delivery_targets,
-                    "disk_usage_bytes": disk_usage_bytes,
-                }
-                try:
-                    if needs_init:
-                        init_job, _ = self.manager._enqueue_job_locked(
-                            session,
-                            self._build_init_prompt(),
-                            metadata={
-                                "source"           : ARXIV_SUMMARY_SOURCE,
-                                "kind"             : ARXIV_SUMMARY_INIT_KIND,
-                                "suppress_delivery": True,
-                                "queue_overhead"   : True,
-                            },
-                            **submission,
-                        )
-                    job, _ = self.manager._enqueue_job_locked(
-                        session,
-                        self._build_link_prompt(date, normalized_links),
-                        metadata={
-                            "source"       : ARXIV_SUMMARY_SOURCE,
-                            "kind"         : ARXIV_SUMMARY_KIND,
-                            "date"         : date,
-                            "links"        : normalized_links,
-                            "failure_title": f"{date} arXiv 总结",
-                            # 写完后摘要也递进收到它的会话的账本，她可以挑和手头的事有关的一段说
-                            "offer": {
-                                "kind"      : ARXIV_SUMMARY_KIND,
-                                "title"     : f"{date} 的 arXiv 论文摘要",
-                                "dedupe_key": f"{ARXIV_SUMMARY_KIND}:{date}",
-                                "tags"      : ["arxiv", "astro-ph"],
-                            },
-                        },
-                        **submission,
-                    )
-                except RuntimeError as exc:
-                    return str(exc)
-                log.info(
-                    LogEvent(
-                        "summary.queued",
-                        label       = label,
-                        date        = date,
-                        init_job_id = init_job.job_id if init_job else None,
-                        job_id      = job.job_id,
-                        links       = len(normalized_links),
-                    )
-                )
-                if init_job is not None:
-                    return (
-                        f"已投递 {date} arXiv 初始化和总结任务: "
-                        f"{label} #{init_job.job_id} -> #{job.job_id}"
-                    )
-                return f"已投递 {date} arXiv 总结任务: {label} #{job.job_id}"
-
-        if inflight is not None:
-            state = "运行" if inflight.status == "running" else "队列"
-            text  = f"[codex:{label} #{inflight.job_id}] {date} arXiv 总结任务已在{state}中。"
-            await self._send_text_to_target(
-                text, context=context, delivery_targets=delivery_targets
-            )
-            return f"{date} arXiv 总结任务已在队列或运行中。"
-        sent = await self._send_text_to_target(
-            f"[codex:{label} #{replay['job_id']}] 完成:\n{replay['content'].strip()}",
-            context          = context,
-            delivery_targets = delivery_targets,
-        )
-        # 成功文案只对应实际回执：明确失败与结果未知分别如实说明。
-        if sent is False:
-            log.warning(LogEvent("summary.replay_failed", label=label, date=date))
-            return f"{date} arXiv 历史总结重发失败，请稍后重试。"
-        if sent is None:
-            return f"{date} arXiv 历史总结已提交发送，是否送达未确认。"
-        return f"已重发 {date} arXiv 历史总结。"
-
-    async def _send_text_to_target(
-        self,
-        content: str,
-        *,
-        context: PluginContextProtocol,
-        delivery_targets: tuple[DeliveryTarget, ...],
-    ) -> bool | None:
-        """发给全部目标并汇总回执：任一分片失败为 False，全部确认为 True，其余为 None。"""
-
-        if not delivery_targets:
-            return False
-        batches              = split_message_segments(segments(content))
-        outcome: bool | None = True
-        for target in delivery_targets:
-            for batch in batches:
-                action = build_action(batch, target.user_id, target.group_id, target.channel_id)
-                if not action:
-                    return False
-                action.bypass_sink = True
-                sent               = await context.send_action(action)
-                if sent is False:
-                    return False
-                if sent is not True:
-                    outcome = None
-        return outcome
-
-    def _conversation_events(self, label: str) -> list[dict[str, Any]]:
-        """会话记录只增不减，只读末尾 ``MAX_CONVERSATION_READ_BYTES`` 字节里的完整行。"""
-
-        events: list[dict[str, Any]] = []
-        try:
-            with self.manager._conversation_path(label).open("rb") as handle:
-                size = handle.seek(0, os.SEEK_END)
-                if size > MAX_CONVERSATION_READ_BYTES:
-                    handle.seek(size - MAX_CONVERSATION_READ_BYTES)
-                    handle.readline()  # 丢弃从文件中部截到的半行。
-                else:
-                    handle.seek(0)
-                for raw_line in handle:
-                    with suppress(ValueError):
-                        events.append(json.loads(raw_line))
-        except OSError:
-            return []
-        return events
-
-    def _latest_successful_summary(self, label: str, date: str, links: list[str]) -> dict[str, Any]:
-        """最近一次写成的同一份摘要；没有时为空字典。"""
-
-        for event in self._conversation_events(label)[::-1]:
-            if event.get("role") != "assistant" or not _summary_identity_matches(
-                event.get("metadata") or {}, date=date, links=links
-            ):
-                continue
-            if event.get("cancelled") or event.get("timed_out"):
-                continue
-            if event.get("exit_code") not in (0, None):
-                continue
-            if event["content"].strip():
-                return event
-        return {}
-
-    def _build_link_prompt(self, date: str, links: list[str]) -> str:
-        methodology = self.manager.config.arxiv_summary_methodology
-        link_block  = f"## {date}\n" + "\n".join(links)
-        return (
-            f"请先读取当前工作目录下的 `{methodology}`，并严格遵守该文件中的输出格式要求。\n"
-            "不要把方法论文件内容复述出来，只输出最终 Markdown 摘要。\n\n"
-            "本次要总结的 arXiv 链接：\n"
-            f"{link_block}"
-        )
-
-    def _build_init_prompt(self) -> str:
-        methodology = self.manager.config.arxiv_summary_methodology
-        return (
-            "你是我的 astro-ph 每日论文摘要会话。请记住：后续我会发送形如 "
-            "`## YYYY-MM-DD` 加 arXiv links 的消息。\n"
-            f"每次收到这种消息时，请立即读取当前工作目录下的 `{methodology}`，"
-            "严格按照其中格式输出 Markdown 摘要。"
-            "只总结输入中的所有论文，不输出过程日志、检索日志、确认语、寒暄或额外前言。\n"
-            "这条消息只用于初始化会话规则，请简短确认。"
-        )
-
-    def _ensure_session_locked(
-        self, *, user_id: int | str | None, group_id: int | str | None
-    ) -> CodexSession:
-        label   = self.manager.config.arxiv_summary_label
-        session = self.manager.sessions.get(label)
-        if session is not None:
-            return session
-
-        cwd_text = (
-            None
-            if self.manager.config.arxiv_summary_cwd == self.manager.config.default_cwd
-            else self.manager.config.arxiv_summary_cwd
-        )
-        cwd = normalize_cwd(cwd_text, self.manager.config)
-        return self.manager._create_session_record_locked(
-            label,
-            cwd,
-            user_id  = user_id,
-            group_id = group_id,
-            metadata = {"source": ARXIV_SUMMARY_SOURCE, "kind": "session"},
-        )
