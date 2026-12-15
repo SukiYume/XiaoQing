@@ -56,10 +56,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         records = []
         for row in cursor:
             values               = dict(row)
-            timestamp            = values["created_at"]
-            values["created_at"] = (
-                datetime.fromisoformat(timestamp) if timestamp else pet_time.utc_now()
-            )
+            values["created_at"] = datetime.fromisoformat(values["created_at"])
             records.append(OperationLog(**values))
         return records
 

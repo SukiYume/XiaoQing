@@ -8,7 +8,6 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from .. import utils as pet_time
 from ..models import (
     MAX_MULTIPLIER,
     MAX_SENSITIVE_WORD_LENGTH,
@@ -26,7 +25,6 @@ from .database_support import (
     _adjust_item_count,
     _failsafe,
     _log_database_failure,
-    _parse_inventory_items,
 )
 
 
@@ -47,12 +45,9 @@ def _sql_values(entity: Pet | User) -> dict[str, Any]:
 def _insert_entity(
     conn: sqlite3.Connection, operation: str, entity: Pet | User, columns: str
 ) -> sqlite3.Cursor:
-    names      = columns.split()
-    parameters = _sql_values(entity)
-    if isinstance(entity, Pet):
-        parameters["likes"] = 0
+    names  = columns.split()
     values = ", ".join(":" + name for name in names)
-    return conn.execute(f"{operation} ({', '.join(names)}) VALUES ({values})", parameters)
+    return conn.execute(f"{operation} ({', '.join(names)}) VALUES ({values})", _sql_values(entity))
 
 
 def _write_row(
@@ -78,9 +73,6 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
         for name in dates:
             raw          = values[name]
             values[name] = datetime.fromisoformat(raw) if raw else None
-        for name in ("created_at", "last_update" if model is Pet else "last_active"):
-            if values[name] is None:
-                values[name] = pet_time.utc_now()
         return values
 
     @classmethod
@@ -117,7 +109,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
             ),
         )
         values.update(
-            titles    = json.loads(row["titles"]) if row["titles"] else [],
+            titles    = json.loads(row["titles"]),
             is_banned = bool(row["is_banned"]),
         )
         user = User(**values)
@@ -264,7 +256,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
                     owner,
                 )
                 row = conn.execute(query, owner).fetchone()
-        inventory = Inventory(user_id, group_id, _parse_inventory_items(row["items"]))
+        inventory = Inventory(user_id, group_id, json.loads(row["items"]))
         inventory.mark_persisted()
         return inventory
 
@@ -276,7 +268,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
         row = conn.execute(
             "SELECT items FROM inventories WHERE user_id = ? AND group_id = ?", (user_id, group_id)
         ).fetchone()
-        return _parse_inventory_items(row["items"]) if row else {}
+        return json.loads(row["items"]) if row else {}
 
     @classmethod
     def _add_inventory_item_in_transaction(

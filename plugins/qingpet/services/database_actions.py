@@ -164,7 +164,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         ).fetchone()
         if row is None:
             return False
-        titles = json.loads(row["titles"] or "[]")
+        titles = json.loads(row["titles"])
         if title not in titles:
             titles.append(title)
             updated = conn.execute(

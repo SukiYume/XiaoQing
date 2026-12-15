@@ -173,13 +173,11 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
             rows = conn.execute(
                 """SELECT e.user_id,e.group_id,u.titles,json_group_array(e.title) AS expired FROM title_expiry e
                    JOIN users u USING(user_id, group_id)
-                   WHERE e.expires_at<=? AND u.titles IS NOT NULL GROUP BY e.user_id,e.group_id""",
+                   WHERE e.expires_at<=? GROUP BY e.user_id,e.group_id""",
                 (now,),
             )
             count = 0
             for row in rows.fetchall():
-                if not row["titles"]:
-                    continue
                 titles  = json.loads(row["titles"])
                 removed = 0
                 for title in json.loads(row["expired"]):
