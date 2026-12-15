@@ -624,12 +624,12 @@ async def _handle_palette_request(
         return await _handle_name(request, colors, context)
     if request.action in {"rgb", "hex", "cmyk"}:
         return await _handle_color_value(request, colors, context)
-    if request.action == "keyword":
-        return _handle_keyword(request, colors)
     if request.action == "write":
         return await _add_custom_color(request.value, colors, context)
-    # 剩下的只有 delete；help、spectype、stellar 在 handle 里已经回复
-    return await _delete_custom_color(request.value, context)
+    if request.action == "delete":
+        return await _delete_custom_color(request.value, context)
+    # 剩下的只有 keyword；help、spectype、stellar 在 handle 里已经回复
+    return _handle_keyword(request, colors)
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:

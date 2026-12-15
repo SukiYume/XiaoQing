@@ -180,8 +180,7 @@ CMYK 会先用不针对特定打印机的标准近似公式转换成 sRGB（常�
 | `❌ 第 … 页超出范围（共 … 页）` | 按提示中的总页数重试。颜色搜索用 `--page` 写页码 |
 | 自定义色写入被拒绝 | 核对 Bot 管理员身份、群号或用户 ID、颜色名和容量上限 |
 | 只有文字，没有色卡 | 安装 `matplotlib` 与 `numpy`，检查数据目录写权限和日志中的 `image.dependency_missing`、`image.cache_budget_exceeded` 与 `public_error` |
-| `❌ 颜色数据加载失败，请检查插件资源` | 核对发行版中的 `color.json` |
-| 恒星色查询回复 `操作失败：…` | 用 request ID 查日志，并核对发行版中的 `stellar_colors.txt` |
+| 颜色或恒星色查询回复 `操作失败：…` | 用 request ID 查日志，并核对发行版中的 `color.json` 和 `stellar_colors.txt` |
 
 ---
 
