@@ -16,6 +16,7 @@ import pytest
 from core.sdk.interfaces import PluginCapabilities
 from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
 from plugins.pendo.commands.operations import handle_undo
+from plugins.pendo.config import PendoConfig
 from plugins.pendo.core.exceptions import ItemNotFoundException
 from plugins.pendo.handlers.diary import DiaryHandler
 from plugins.pendo.handlers.event import EventHandler
@@ -774,3 +775,8 @@ async def test_chat_command_edits_a_series_reminder_without_losing_other_occurre
     await send(f"event delete {first.display_id}")
     assert db.get_item(first.id, "qq:1001") is None
     assert db.get_item(second.id, "qq:1001").title == "观测值班"
+
+    # 整组改名能撤销，回复说出集合的名字。
+    await send(f"event edit {series} 标题改为观测轮值")
+    assert db.get_event_collection(second.event_collection_id, "qq:1001")["title"] == "观测轮值"
+    assert "观测值班" in await send("undo")

@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime, tzinfo
-from typing import Final, cast
+from typing import Any, Final, cast
 
 from core.sdk.args import parse, parse_int
 from core.sdk.plugin_base import run_sync
 
 from ..config import PendoConfig
 from ..core.types import CommandMessage
-from ..models.item import EventItem, TaskItem
+from ..models.item import EventItem, Item, TaskItem
 from ..services.db import Database
 from ..utils.db_ops import DbOpsMixin
 from ..utils.error_handlers import error_result, success_result
@@ -142,11 +142,13 @@ async def _undo_edit(user_id: str, minutes: int, db: Database) -> CommandMessage
     result = await run_sync(db.undo_edit, user_id, minutes)
     if result["status"] != "success":
         return error_result(result["message"])
-    item    = await run_sync(db.get_item, result["item_id"], user_id)
-    message = (
-        f"✅ 已撤销{_EDIT_ACTION_NAMES.get(result['action'], '条目')}编辑: "
-        f"{item.title if item else '未知'}"
-    )
+    # 撤销刚恢复了这个集合或条目，它一定还在
+    if result["action"] == "edit_event_collection":
+        collection = await run_sync(db.get_event_collection, result["item_id"], user_id)
+        message    = f"✅ 已撤销日程集合编辑: {cast(dict[str, Any], collection)['title']}"
+    else:
+        item    = cast(Item, await run_sync(db.get_item, result["item_id"], user_id))
+        message = f"✅ 已撤销{_EDIT_ACTION_NAMES[result['action']]}编辑: {item.title}"
     if result.get("instance_count", 1) > 1:
         message += f"\n📊 共恢复 {result['affected']} 个实例"
     return success_result(message)
