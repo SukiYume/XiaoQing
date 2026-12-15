@@ -265,8 +265,8 @@ class AgentRuntime:
             return ""
         if config.max_member_tasks <= 0:
             return "这类事我现在帮不了你。"
-        mine = [task for task in pool if task.chat.owner == chat.owner]
-        if len(mine) >= config.max_tasks_per_member:
+        mine = sum(1 for task in pool if task.chat.owner == chat.owner)
+        if mine >= config.max_tasks_per_member:
             return "我手上还在帮你办上一件，等它好了再找我这个吧；不想等了就跟我说一声停下。"
         if len(pool) >= config.max_member_tasks:
             return "这会儿手上帮大家办的事太多了，过一会儿再找我吧。"
