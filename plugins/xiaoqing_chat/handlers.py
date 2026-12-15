@@ -509,8 +509,8 @@ async def _group_audience(
 ) -> tuple[bool, bool]:
     """返回是否在叫别的群友、是否在接她刚才的话；已确认叫她的消息不经过这里。
 
-    接她的话：紧跟在她的发言后面，而且说话的就是她刚才回的那个人（她先开口时谁接都算）。
-    别人紧跟着她说的多半在接别人的话或换了话题，照常掷骰子。
+    接她的话：紧跟在她的发言后面，而且说话的就是她刚才回的那个人；她前面一阵没人说话、是她先开的口
+    （比如主动开口）时谁接都算。别人紧跟着她说的多半在接别人的话或换了话题，照常掷骰子。
     """
     if other_mentions(event) or reply_message_ids(event):
         return True, False
@@ -533,8 +533,10 @@ async def _group_audience(
         or time.time() - earlier[-1].ts > _FOLLOW_UP_WINDOW_SECONDS
     ):
         return False, False
+    said     = earlier[-1]
     answered = next((msg for msg in reversed(earlier[:-1]) if msg.role == "user"), None)
-    return False, answered is None or str(answered.user_id) == sender
+    opened   = answered is None or said.ts - answered.ts > _FOLLOW_UP_WINDOW_SECONDS
+    return False, opened or str(answered.user_id) == sender
 
 
 def _apply_routine(event: dict[str, Any], hctx: HandlerContext) -> float:

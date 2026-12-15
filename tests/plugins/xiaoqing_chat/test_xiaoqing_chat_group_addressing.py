@@ -242,11 +242,20 @@ async def test_group_turns_addressed_to_her_get_a_direct_reply(
     assert result == [{"type": "text", "data": {"text": "接话内容"}}]
 
 
-@pytest.mark.parametrize(("speaker", "taken_up"), [(2, True), (3, False)])
+@pytest.mark.parametrize(
+    ("speaker", "asked_ago", "taken_up"),
+    [
+        pytest.param(2, 30, True, id="the-member-she-answered"),
+        pytest.param(3, 30, False, id="someone-else"),
+        pytest.param(3, 3600, True, id="she-opened"),
+    ],
+)
 async def test_only_the_member_she_answered_counts_as_talking_back_to_her(
-    mock_context, sample_group_event, speaker, taken_up
+    mock_context, sample_group_event, speaker, asked_ago, taken_up
 ):
-    """她刚回了甲：甲紧接着说的算在接她的话，不掷骰子也接；乙紧接着说的照常掷骰子（这里必不接）。"""
+    """她刚回了甲：甲紧接着说的算在接她的话，不掷骰子也接；乙紧接着说的照常掷骰子（这里必不接）。
+    她前面一阵没人说话、是她先开的口时，谁紧接着说都算在接她的话。
+    """
 
     from plugins.xiaoqing_chat.handlers import handle_smalltalk
 
@@ -255,7 +264,9 @@ async def test_only_the_member_she_answered_counts_as_talking_back_to_her(
     chat_id = group_scope(67890)
     store   = bound_state(mock_context).memory_store
     now     = time.time()
-    store.append(chat_id, role="user", name="甲", user_id=2, ts=now - 30, content="周末去哪玩好")
+    store.append(
+        chat_id, role="user", name="甲", user_id=2, ts=now - asked_ago, content="周末去哪玩好"
+    )
     store.append(
         chat_id,
         role          = "assistant",
