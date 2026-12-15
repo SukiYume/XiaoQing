@@ -1,6 +1,4 @@
-"""
-Pydantic Models 单元测试
-"""
+"""plugin.json 各部分的校验规则。"""
 
 import pytest
 from pydantic import ValidationError
@@ -34,7 +32,7 @@ class TestPluginScheduleManifest:
         assert (
             PluginScheduleManifest(handler="job", cron={"hour": "*"}, group_ids=[]).group_ids == []
         )
-        for group_ids in ([0], [-1], [True], [123, 123]):
+        for group_ids in ([0], [True], ["123"], ["qq:123", "qq:123"]):
             with pytest.raises(ValidationError):
                 PluginScheduleManifest(handler="job", cron={"hour": "*"}, group_ids=group_ids)
 

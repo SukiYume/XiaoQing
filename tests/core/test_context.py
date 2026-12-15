@@ -1,16 +1,14 @@
-"""
-PluginContext 单元测试
-"""
+"""PluginContext 的配置、会话和静音接口，以及插件主体和投递目标的校验。"""
 
 import asyncio
 from dataclasses import FrozenInstanceError
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
 from core.runtime.config import freeze_config_mapping
 from core.runtime.context import PluginContext
+from core.runtime.dispatcher import Dispatcher
 from core.sdk.interfaces import (
     DeliveryTarget,
     PluginCapabilities,
@@ -126,21 +124,18 @@ class TestPluginContextAccess:
 class TestPluginContextMethods:
     """PluginContext 方法调用测试"""
 
-    def test_mute_control_delegates_exact_group_duration_and_result(
-        self, sample_context: PluginContext
+    def test_plugin_mutes_and_unmutes_a_group_through_the_dispatcher(
+        self, sample_context: PluginContext, dispatcher: Dispatcher
     ):
-        mute_control                                 = MagicMock()
-        mute_control.unmute_group.return_value       = True
-        mute_control.get_mute_remaining.return_value = 12.5
-        sample_context.mute_control                  = mute_control
+        sample_context.mute_control = dispatcher
 
-        sample_context.mute_group(67890, 30.5)
+        sample_context.mute_group(67890, 30)
 
-        mute_control.mute_group.assert_called_once_with(67890, 30.5)
+        assert dispatcher.is_muted(67890)
+        assert 29 < sample_context.get_mute_remaining(67890) <= 30
         assert sample_context.unmute_group(67890) is True
-        mute_control.unmute_group.assert_called_once_with(67890)
-        assert sample_context.get_mute_remaining(67890) == 12.5
-        mute_control.get_mute_remaining.assert_called_once_with(67890)
+        assert sample_context.get_mute_remaining(67890) == 0
+        assert sample_context.unmute_group(67890) is False
 
     async def test_session_helpers_use_isolated_snapshots(self, sample_context: PluginContext):
         manager = SessionManager()
