@@ -471,7 +471,7 @@ agent 不需要认识具体插件，所有插件都通过通用命令使用。�
 |---|---|
 | `triage` | 一次判断的结果：会话 `chat`、动作 `action`、在跑的任务数 `running`、耗时 `elapsed_s` |
 | `task.started` | 任务登记并开始，带任务 `task`、会话 `chat`、来源 `source`（`chat`、`command`、`schedule`、`wake`）和请求字数 |
-| `model.call` | 每次执行模型调用一行：任务 `task`、第几次 `n`、`model`、耗时 `elapsed_s`，以及提示、缓存命中和输出的 token 数。你可以据此判断慢在流程还是慢在模型 |
+| `model.call` | 每次执行模型调用一行：任务 `task`、第几次 `n`、用的模型 `profile`（配置里的模型名）、耗时 `elapsed_s`，以及提示、缓存命中和输出的 token 数。你可以据此判断慢在流程还是慢在模型 |
 | `task.finished` | 任务结束，状态 `status`（失败时是 WARNING）、步数、总耗时，以及模型调用次数 `model_calls`、模型总耗时 `model_s` 和工具总耗时 `tool_s`。`tool_s` 已扣除工具内部执行模型调用的时间 |
 | `model.call.failed`、`turn.fallback` | WARNING。任务里的模型调用失败；判断阶段或 agent 内部出错，这一轮回到普通聊天 |
 | `approval.decided` | 一条待批准项被决定，带途径 `via`（`chat`、`command`、`web`）、是否同意 `approve` 和结果 `state` |

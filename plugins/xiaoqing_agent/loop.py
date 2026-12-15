@@ -223,7 +223,7 @@ async def complete(
             "model.call",
             task              = env.task.task_id,
             n                 = env.model_calls,
-            model             = getattr(result, "model", "") or None,
+            profile           = result.profile,
             elapsed_s         = round(elapsed, 2),
             prompt_tokens     = usage.get("prompt_tokens"),
             cached_tokens     = (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
