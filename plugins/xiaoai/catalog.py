@@ -99,6 +99,23 @@ def device_key(did: str) -> str:
     return "d" + hashlib.sha256(did.encode()).hexdigest()[:12]
 
 
+async def _model_spec(
+    session: Any, semaphore: asyncio.Semaphore, instances: list[dict[str, Any]], model: str
+) -> dict[str, Any]:
+    """读取一个型号的规格并整理成能力表；读不到时记一条警告，返回带错误说明的空能力表。"""
+
+    try:
+        async with semaphore:
+            spec = await fetch_spec(session, model, instances)
+        return {"urn": spec["type"], "capabilities": normalize_spec(spec)}
+    except BridgeError as exc:
+        log.warning(LogEvent("spec.fetch.failed", error=exc))
+        return {"capabilities": {}, "error": str(exc)}
+    except Exception as exc:
+        log.warning(LogEvent("spec.fetch.failed", error=exc))
+        return {"capabilities": {}, "error": "规格读取失败，可用“刷新设备”重试"}
+
+
 async def discover(
     context: Any, io: Any, account_id: str, region: str, *, refresh: bool
 ) -> dict[str, Any]:
@@ -119,20 +136,11 @@ async def discover(
         )
         instances = catalog.get("instances", [])
         semaphore = asyncio.Semaphore(4)
-
-        async def fetch(model: str) -> None:
-            try:
-                async with semaphore:
-                    spec = await fetch_spec(context.http_session, model, instances)
-                specs[model] = {"urn": spec["type"], "capabilities": normalize_spec(spec)}
-            except BridgeError as exc:
-                log.warning(LogEvent("spec.fetch.failed", error=exc))
-                specs[model] = {"capabilities": {}, "error": str(exc)}
-            except Exception as exc:
-                log.warning(LogEvent("spec.fetch.failed", error=exc))
-                specs[model] = {"capabilities": {}, "error": "规格读取失败，可用“刷新设备”重试"}
-
-        await asyncio.gather(*(fetch(model) for model in sorted(missing)))
+        wanted    = sorted(missing)
+        fetched   = await asyncio.gather(
+            *(_model_spec(context.http_session, semaphore, instances, model) for model in wanted)
+        )
+        specs.update(zip(wanted, fetched, strict=True))
     output = {}
     for d in devices:
         if not isinstance(d, dict) or not d.get("did") or not d.get("model"):

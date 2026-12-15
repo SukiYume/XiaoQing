@@ -25,6 +25,12 @@ from .client import (
 )
 
 
+async def _read_otp(method: str) -> str:
+    """小米登录要求验证码时在终端隐藏输入；getpass 会阻塞，放到工作线程里读。"""
+
+    return await asyncio.to_thread(getpass.getpass, f"{method} 验证码（隐藏输入）：")
+
+
 async def setup(directory: Path, region: str, audible: bool) -> None:
     try:
         from miservice import MiAccount
@@ -37,11 +43,8 @@ async def setup(directory: Path, region: str, audible: bool) -> None:
     if not username or not password:
         raise BridgeError("请填写小米账号和密码。")
 
-    async def otp(method: str) -> str:
-        return await asyncio.to_thread(getpass.getpass, f"{method} 验证码（隐藏输入）：")
-
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-        account = MiAccount(session, username, password, token_store=None, otp_callback=otp)
+        account = MiAccount(session, username, password, token_store=None, otp_callback=_read_otp)
         for sid in SERVICES:
             if not await account.login(sid):
                 raise BridgeError("小米登录失败，请核对账号、密码及验证码后重试。")
