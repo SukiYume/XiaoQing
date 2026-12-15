@@ -100,12 +100,11 @@ def build_diary_overview(
     month: int | None      = None,
     start_date: str | None = None,
     end_date: str | None   = None,
-    today: str | None      = None,
 ) -> dict[str, Any]:
-    """生成指定自然月或显式日期范围的日记概览。"""
+    """生成指定自然月或显式日期范围的日记概览；连续天数按用户时区的今天计算。"""
 
     start, end = _resolve_period(year=year, month=month, start_date=start_date, end_date=end_date)
-    today_day = resolve_today(db, owner_id, today)
+    today_day = resolve_today(db, owner_id)
 
     queried_items = db.query_items_by_date_range(
         owner_id, ItemType.DIARY.value, "diary_date", start.isoformat(), end.isoformat()

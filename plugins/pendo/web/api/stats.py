@@ -186,7 +186,6 @@ def diary_overview(
     month: Annotated[int | None, Query(ge=1, le=12)] = None,
     start_date: DateQuery = None,
     end_date: DateQuery   = None,
-    today: DateQuery      = None,
     owner_id: str         = Depends(get_current_user),
     db: Database          = Depends(get_db),
 ) -> JsonObject:
@@ -200,7 +199,6 @@ def diary_overview(
             month      = month,
             start_date = start_date,
             end_date   = end_date,
-            today      = today,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

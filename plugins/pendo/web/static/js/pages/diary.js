@@ -196,11 +196,7 @@ async function fetchItems(year, month) {
 }
 
 async function fetchOverview(year, month) {
-    const { data } = await api.get('/stats/diary/overview', {
-        year,
-        month,
-        today: todayInUserTimeZone(),
-    });
+    const { data } = await api.get('/stats/diary/overview', { year, month });
     return data;
 }
 
