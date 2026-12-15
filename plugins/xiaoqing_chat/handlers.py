@@ -527,13 +527,13 @@ async def _group_audience(
         for msg in recent
         if not (current is not None and msg.role == "user" and msg.message_id == current)
     ]
+    said = earlier[-1] if earlier else None
     if (
-        not earlier
-        or not is_conversation_reply(earlier[-1])
-        or time.time() - earlier[-1].ts > _FOLLOW_UP_WINDOW_SECONDS
+        said is None
+        or not is_conversation_reply(said)
+        or time.time() - said.ts > _FOLLOW_UP_WINDOW_SECONDS
     ):
         return False, False
-    said     = earlier[-1]
     answered = next((msg for msg in reversed(earlier[:-1]) if msg.role == "user"), None)
     opened   = answered is None or said.ts - answered.ts > _FOLLOW_UP_WINDOW_SECONDS
     return False, opened or str(answered.user_id) == sender
