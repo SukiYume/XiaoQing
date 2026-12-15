@@ -404,6 +404,7 @@ class Adapter:
         groups: list[list[CanonicalSegment]] = []
         media : CanonicalSegment | None      = None
         text                                 = ""
+        limit                                = self.capabilities.max_text_length
 
         def flush() -> None:
             nonlocal text
@@ -415,8 +416,8 @@ class Adapter:
                     else [media]
                 )
                 text = text[len(caption) :]
-            for i in range(0, len(text), 4096):
-                groups.append([CanonicalSegment(type="text", data={"text": text[i : i + 4096]})])
+            for i in range(0, len(text), limit):
+                groups.append([CanonicalSegment(type="text", data={"text": text[i : i + limit]})])
             text = ""
 
         for segment in action.segments:
