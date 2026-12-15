@@ -3,28 +3,10 @@ import asyncio
 import logging
 import signal
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
-
-
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog        = "xiaoqing",
-        description = "XiaoQing multi-channel bot framework",
-    )
-    parser.add_argument(
-        "--root",
-        type    = Path,
-        default = None,
-        help    = (
-            "运行目录：配置读 ROOT/config/，日志写到 ROOT/logs/，数据默认写到 ROOT/data/；"
-            "配置项 data_root 写相对路径时从 ROOT 算起，写绝对路径时就用那个目录。"
-            "默认在源码目录里运行时是源码目录，装成包以后是当前目录。"
-        ),
-    )
-    return parser
 
 
 def _plugins_dir() -> Path:
@@ -35,35 +17,12 @@ def _plugins_dir() -> Path:
     return Path(plugins.__file__).resolve().parent
 
 
-def _prepare_runtime() -> None:
-    """Load optional runtime dependencies without changing operator environment."""
-    # 在其他数值库前加载 torch，让 Windows 插件沿用相同的 DLL 加载顺序。
+async def main(root: Path | None = None) -> None:
+    # 在其他数值库前加载 torch，让 Windows 插件沿用相同的 DLL 加载顺序
     try:
         import torch  # noqa: F401
     except ImportError:
         pass
-
-
-def _install_stop_signal_handlers(
-    loop: asyncio.AbstractEventLoop,
-    request_stop: Callable[[], None],
-) -> None:
-    if sys.platform != "win32":
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            loop.add_signal_handler(sig, request_stop)
-        return
-
-    def schedule_stop(*_: object) -> None:
-        loop.call_soon_threadsafe(request_stop)
-
-    signal.signal(signal.SIGINT, schedule_stop)
-    sigbreak = getattr(signal, "SIGBREAK", None)
-    if sigbreak is not None:
-        signal.signal(sigbreak, schedule_stop)
-
-
-async def main(root: Path | None = None) -> None:
-    _prepare_runtime()
     from core.app import XiaoQingApp
     from core.shared.config import default_root
 
@@ -76,8 +35,14 @@ async def main(root: Path | None = None) -> None:
         print("\n收到退出信号，正在优雅关闭...")
         stop_event.set()
 
+    # Windows 的事件循环装不了信号处理器：在主线程收到信号后交回事件循环
     loop = asyncio.get_running_loop()
-    _install_stop_signal_handlers(loop, request_stop)
+    if sys.platform == "win32":
+        for sig in (signal.SIGINT, signal.SIGBREAK):
+            signal.signal(sig, lambda *_: loop.call_soon_threadsafe(request_stop))
+    else:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, request_stop)
 
     try:
         await app.start()
@@ -95,7 +60,20 @@ def cli(argv: Sequence[str] | None = None) -> None:
     印到标准输出或标准错误。
     """
 
-    args = _build_parser().parse_args(argv)
+    parser = argparse.ArgumentParser(
+        prog        = "xiaoqing",
+        description = "XiaoQing multi-channel bot framework",
+    )
+    parser.add_argument(
+        "--root",
+        type = Path,
+        help = (
+            "运行目录：配置读 ROOT/config/，日志写到 ROOT/logs/，数据默认写到 ROOT/data/；"
+            "配置项 data_root 写相对路径时从 ROOT 算起，写绝对路径时就用那个目录。"
+            "默认在源码目录里运行时是源码目录，装成包以后是当前目录。"
+        ),
+    )
+    args = parser.parse_args(argv)
     from core.shared.log import LogEvent, bootstrap_logging
 
     bootstrap_logging()

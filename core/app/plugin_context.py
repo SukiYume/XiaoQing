@@ -424,9 +424,10 @@ class PluginContextFactory:
 
             return call
 
+        book = self.app.user_schedules
         return SimpleNamespace(
             create  = checked(self.app.create_user_schedule),
-            entries = checked(self.app.list_user_schedules),
+            entries = checked(lambda person: asyncio.to_thread(book.entries, person)),
             cancel  = checked(self.app.cancel_user_schedule),
         )
 

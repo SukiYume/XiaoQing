@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from typing import TYPE_CHECKING
 
@@ -136,32 +137,23 @@ class AppDeliveryMixin:
             logger.debug(LogEvent("observer.unavailable", error=exc))
             return
 
-        group_id = action.target.group_id
-        user_id  = action.target.user_id
         try:
+            payload = {
+                "action": {**action.model_dump(), "result_message_id": action.result_message_id},
+                "source_plugin": source_plugin,
+            }
             context = self.plugin_manager.build_context(
                 observer_service.owner,
-                user_id  = user_id if group_id in (None, "") else None,
-                group_id = group_id,
+                user_id  = action.target.user_id,
+                group_id = action.target.group_id,
                 # 路由范围由上下文参数提供；生命周期主体不能伪装成用户主体携带群范围。
                 principal=self.identity_service.issue(
                     kind="lifecycle", channel_id=action.channel_id
                 ),
             )
-
-            async def run_observer() -> None:
-                await observer_service.callback(
-                    {
-                        "action": {
-                            **action.model_dump(),
-                            "result_message_id": action.result_message_id,
-                        },
-                        "source_plugin": source_plugin,
-                    },
-                    context,
-                )
-
-            await invoke_loaded_plugin(loaded, run_observer)
+            await invoke_loaded_plugin(
+                loaded, functools.partial(observer_service.callback, payload, context)
+            )
         except (PluginExecutionClosed, PluginExecutionTimeout, PluginExecutionUnavailable):
             logger.debug(LogEvent("observer.skip.unload"))
         except Exception as exc:

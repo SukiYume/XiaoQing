@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import platform
 import stat
 import tempfile
 import threading
@@ -216,14 +215,6 @@ def _field_errors(error: BaseException) -> list[tuple[str, str]]:
     return []
 
 
-def _check_secrets_file_permissions(path: Path) -> None:
-    """Unix 上密钥文件对组或其他用户可读时记一条警告；Windows 用 ACL 保护，不检查。"""
-
-    if platform.system() != "Windows" and path.exists():
-        if path.stat().st_mode & (stat.S_IRGRP | stat.S_IROTH):
-            logger.warning(LogEvent("config.secrets_permissions.too_open"))
-
-
 @dataclass(frozen=True, slots=True)
 class _SourceRead:
     status: ConfigSourceStatus
@@ -272,7 +263,8 @@ class ConfigManager:
         self.on_secrets_committed: Callable[[Mapping[str, Any]], None] | None = None
         self._config_source = self._read_source(self.config_path)
         self._secrets_source = self._read_source(self.secrets_path)
-        self._replace_snapshot(self._config_source.value or {}, self._secrets_source.value or {})
+        self._config = freeze_config_mapping(self._config_source.value or {})
+        self._secrets = freeze_config_mapping(self._secrets_source.value or {})
         self._log_source_problem("config", self._config_source)
         self._log_source_problem("secrets", self._secrets_source)
         logger.info(
@@ -282,7 +274,10 @@ class ConfigManager:
                 secrets_status = self._secrets_source.status.value,
             )
         )
-        _check_secrets_file_permissions(self.secrets_path)
+        # Unix 上密钥文件对组或其他用户可读时记一条警告；Windows 用 ACL 保护，不检查
+        if os.name != "nt" and self.secrets_path.exists():
+            if self.secrets_path.stat().st_mode & (stat.S_IRGRP | stat.S_IROTH):
+                logger.warning(LogEvent("config.secrets_permissions.too_open"))
 
     @property
     def channel_credentials(self) -> Mapping[str, Any]:
@@ -300,9 +295,6 @@ class ConfigManager:
     @property
     def secrets(self) -> Mapping[str, Any]:
         return self._secrets
-
-    def _replace_snapshot(self, config: Mapping[str, Any], secrets: Mapping[str, Any]) -> None:
-        self._config, self._secrets = freeze_config_mapping(config), freeze_config_mapping(secrets)
 
     def snapshot(self) -> ConfigSnapshot:
         with self._lock:

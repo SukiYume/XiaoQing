@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import functools
 import logging
 from collections.abc import Mapping
 from pathlib import Path
@@ -143,8 +144,12 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
 
         # 注册回调
         self.scheduled_settlements        = ScheduledSettlements(self.plugin_manager.data_root)
-        self.plugin_manager.after_publish = self._restore_settlements
-        self.channel_manager              = ChannelManager(
+        self.plugin_manager.after_publish = functools.partial(
+            self.scheduled_settlements.replay,
+            identity = self.identity_service,
+            call     = self._call_scheduled_hook,
+        )
+        self.channel_manager = ChannelManager(
             workers          = config.get("inbound_workers", 8),
             queued           = config.get("inbound_queue_size", 200),
             process          = self._process_event,

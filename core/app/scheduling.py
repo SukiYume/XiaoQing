@@ -264,11 +264,6 @@ class AppSchedulingMixin:
         )
         return await invoke_loaded_plugin(loaded, functools.partial(callback, *args, context))
 
-    async def _restore_settlements(self, plugin: str) -> None:
-        await self.scheduled_settlements.replay(
-            plugin, self.identity_service, self._call_scheduled_hook
-        )
-
     async def _deliver_schedule_result(
         self, result: Any, plugin_name: str, principal: PluginPrincipal, request_id: str
     ) -> None:
@@ -425,9 +420,6 @@ class AppSchedulingMixin:
             self._queue_user_run(entry["id"], entry["next_run_at"])
         logger.info(LogEvent("user_schedule.created", schedule=entry["id"], owner=owner))
         return entry
-
-    async def list_user_schedules(self, owner: str) -> list[dict[str, Any]]:
-        return await asyncio.to_thread(self.user_schedules.entries, owner)
 
     async def cancel_user_schedule(self, owner: str, schedule_id: str) -> bool:
         removed = await asyncio.to_thread(self.user_schedules.cancel, owner, schedule_id)
