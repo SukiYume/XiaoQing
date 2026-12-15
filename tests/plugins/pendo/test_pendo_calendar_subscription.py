@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from icalendar import Calendar
 
 from tests.helpers.app_test_support import log_in
-from tests.helpers.pendo_test_support import insert_item
+from tests.helpers.pendo_test_support import insert_collection, insert_item
 
 
 def test_subscription_preserves_elapsed_time_across_dst(client, web, db):
@@ -120,9 +120,7 @@ def test_private_calendar_subscription_lifecycle(client, web, db):
     assert updated.decoded("DTSTART") == datetime(2031, 5, 1, 10, tzinfo=UTC)
 
     for kind, role in [("multi_node", "multi_node_child"), ("recurring", "recurring_occurrence")]:
-        db.create_event_collection(
-            {"id": kind, "owner_id": "owner", "kind": kind, "title": "年会", "location": "大会堂"}
-        )
+        insert_collection(db, "owner", kind, "年会", id=kind, location="大会堂")
         insert_item(
             db,
             "owner",

@@ -15,6 +15,7 @@ from plugins.pendo.config import PendoConfig
 from plugins.pendo.handlers.event import EventHandler
 from tests.helpers.pendo_test_support import (
     freeze_pendo_clock,
+    insert_collection,
     insert_item,
     pendo_context,
     reject_inserts,
@@ -111,14 +112,8 @@ def test_event_collection_reminder_update_rolls_back_every_child(db):
     child_ids     = ["reminder-atomic-m01", "reminder-atomic-m02"]
     old_rules     = [{"offset_seconds": 0}]
     new_rules     = [{"offset_seconds": 3600}, {"offset_seconds": 0}]
-    db.create_event_collection(
-        {
-            "id"            : collection_id,
-            "owner_id"      : owner_id,
-            "kind"          : "multi_node",
-            "title"         : "原子提醒",
-            "reminder_rules": old_rules,
-        }
+    insert_collection(
+        db, owner_id, "multi_node", "原子提醒", id=collection_id, reminder_rules=old_rules
     )
     for index, child_id in enumerate(child_ids, 1):
         start_time = f"2030-01-0{index}T10:00:00"
@@ -157,9 +152,7 @@ def test_delete_last_multi_node_child_and_undo_restores_whole_family(db):
     owner_id      = "u-last-child"
     collection_id = "last-child-collection"
     child_id      = "last-child-event"
-    db.create_event_collection(
-        {"id": collection_id, "owner_id": owner_id, "kind": "multi_node", "title": "只有一个节点"}
-    )
+    insert_collection(db, owner_id, "multi_node", "只有一个节点", id=collection_id)
     insert_item(
         db,
         owner_id,
@@ -348,10 +341,8 @@ async def test_rrule_generation_stops_iterating_at_the_configured_bound(db):
 async def test_event_and_reminder_lists_show_the_matching_collection_titles(db):
     owner = "u-event-range"
     for day, title in ((1, "项目甲"), (2, "项目乙"), (3, "项目丙")):
-        when       = f"2030-01-{day:02}T02:00:00+00:00"
-        collection = db.create_event_collection(
-            {"owner_id": owner, "kind": "multi_node", "title": title, "start_time": when}
-        )
+        when = f"2030-01-{day:02}T02:00:00+00:00"
+        collection = insert_collection(db, owner, "multi_node", title, start_time=when)
         insert_item(
             db,
             owner,

@@ -7,12 +7,14 @@ from typing import Any, cast
 
 import pytest
 
+from plugins.pendo.models.item import EventItem
 from plugins.pendo.services.db import Database
 from plugins.pendo.utils.time_utils import TimezoneHelper, normalize_item_datetimes_for_storage
 from plugins.pendo.utils.validators import normalize_item_fields
 from plugins.pendo.web.api import items as items_api
 from tests.helpers.app_test_support import log_in
 from tests.helpers.assertions import assert_http_error as _assert_http_error
+from tests.helpers.pendo_test_support import insert_collection, insert_record
 
 
 def _normalized_item(
@@ -46,7 +48,9 @@ def _insert_item(
 ) -> str:
     """按固定 ID 写入一个有效条目。"""
 
-    return db.insert_item(_normalized_item(db, owner_id, item_type, **overrides), custom_id=item_id)
+    return insert_record(
+        db, {**_normalized_item(db, owner_id, item_type, **overrides), "id": item_id}
+    )
 
 
 def test_categories_and_accounts_list_each_value_once(db):
@@ -485,27 +489,16 @@ def test_generic_event_delete_removes_empty_multi_node_collection(db):
     """通用删除入口也必须维护多节点日程图，不能留下空集合头。"""
 
     owner_id      = "owner-generic-event-delete"
-    collection_id = db.create_event_collection(
-        {
-            "id"      : "generic-collection",
-            "owner_id": owner_id,
-            "kind"    : "multi_node",
-            "title"   : "两节点集合",
-        },
+    collection_id = insert_collection(
+        db,
+        owner_id,
+        "multi_node",
+        "两节点集合",
         [
-            (
-                "event-leaf-a",
-                _normalized_item(
-                    db, owner_id, "event", title="第一节点", start_time="2030-07-01T09:00:00"
-                ),
-            ),
-            (
-                "event-leaf-b",
-                _normalized_item(
-                    db, owner_id, "event", title="第二节点", start_time="2030-07-02T09:00:00"
-                ),
-            ),
+            EventItem(id="event-leaf-a", title="第一节点", start_time="2030-07-01T01:00:00+00:00"),
+            EventItem(id="event-leaf-b", title="第二节点", start_time="2030-07-02T01:00:00+00:00"),
         ],
+        id="generic-collection",
     )
 
     first = items_api.delete_item("event-leaf-a", owner_id=owner_id, db=db)

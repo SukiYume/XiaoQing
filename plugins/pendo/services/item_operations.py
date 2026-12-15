@@ -320,7 +320,7 @@ def create_collection(
             "start_time": min(starts),
             "end_time"  : max(ends),
         },
-        [(child.id, child) for child in children],
+        children,
     )
     return collection_id, children
 

@@ -9,7 +9,12 @@ import pytest
 from plugins.pendo.web.analytics.ledger_insights import build_ledger_insights
 from plugins.pendo.web.api import items as items_api
 from plugins.pendo.web.api import stats as stats_api
-from tests.helpers.pendo_test_support import api_client, insert_item, insert_record
+from tests.helpers.pendo_test_support import (
+    api_client,
+    insert_collection,
+    insert_item,
+    insert_record,
+)
 
 
 @pytest.mark.parametrize(
@@ -100,16 +105,15 @@ def test_event_stats_counts_graph_leaves_and_uses_trimmed_collection_category(db
     """事件图只统计叶子；未分类叶子应回退到清理后的集合分类。"""
 
     owner_id = "u-event-stats-graph"
-    db.create_event_collection(
-        {
-            "id"        : "stat-conf",
-            "owner_id"  : owner_id,
-            "kind"      : "multi_node",
-            "title"     : "统计会议",
-            "category"  : " 学术 ",
-            "start_time": "2026-03-05T01:00:00+00:00",
-            "end_time"  : "2026-03-06T02:00:00+00:00",
-        }
+    insert_collection(
+        db,
+        owner_id,
+        "multi_node",
+        "统计会议",
+        id         = "stat-conf",
+        category   = " 学术 ",
+        start_time = "2026-03-05T01:00:00+00:00",
+        end_time   = "2026-03-06T02:00:00+00:00",
     )
     for item_id, title, start_time in (
         ("stat-conf_m01", "摘要截止", "2026-03-05T09:00:00"),
@@ -209,7 +213,7 @@ def test_five_summaries_apply_owner_and_local_dates(db):
                 {"currency": "CNY", "ledger_date": day, "transaction_type": "expense", "amount": 6},
             ),
         ):
-            db.insert_item({"owner_id": user, "type": kind, "title": "合成条目", **fields})
+            insert_item(db, user, kind, "合成条目", **fields)
     with api_client(db, owner, stats_api.router) as client:
         period = {"start_date": day, "end_date": day}
         overview = client.get("/stats/overview", params={**period, "currency": "USD"}).json()[

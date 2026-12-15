@@ -13,6 +13,7 @@ from plugins.pendo.handlers.task import TaskHandler
 from plugins.pendo.utils import time_utils
 from tests.helpers.pendo_test_support import (
     freeze_pendo_clock,
+    insert_collection,
     insert_item,
     log_operation,
 )
@@ -141,18 +142,15 @@ def test_undo_delete_restores_owner_category_batch_and_audit(db, kind, category)
 def test_undo_delete_restores_event_collection_and_children_from_log(db):
     owner_id = "u-undo-collection"
 
-    db.create_event_collection(
-        {
-            "id"        : "coll-undo",
-            "owner_id"  : owner_id,
-            "kind"      : "multi_node",
-            "title"     : "项目发布",
-            "category"  : "项目",
-            "start_time": "2030-05-01T02:00:00+00:00",
-            "end_time"  : "2030-05-02T10:00:00+00:00",
-            "created_at": "2026-04-30T01:00:00+00:00",
-            "updated_at": "2026-04-30T01:00:00+00:00",
-        }
+    insert_collection(
+        db,
+        owner_id,
+        "multi_node",
+        "项目发布",
+        id         = "coll-undo",
+        category   = "项目",
+        start_time = "2030-05-01T02:00:00+00:00",
+        end_time   = "2030-05-02T10:00:00+00:00",
     )
     for item_id, index, title, start_time in (
         ("coll-undo_m01", 1, "提审", "2030-05-01T10:00:00"),

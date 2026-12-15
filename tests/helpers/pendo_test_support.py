@@ -18,13 +18,17 @@ from fastapi.testclient import TestClient
 
 from core.sdk.interfaces import PluginCapabilities
 from core.shared.log import MetricsCollector
+from plugins.pendo.config import PendoConfig
+from plugins.pendo.models.item import ITEM_TYPE_CLASS_MAP, ItemType
 from plugins.pendo.services.db import Database
 from plugins.pendo.utils import db_ops
+from plugins.pendo.utils.identifiers import new_internal_id
 from plugins.pendo.utils.time_utils import (
     TimezoneHelper,
     normalize_item_datetimes_for_storage,
     utc_now_iso,
 )
+from plugins.pendo.utils.validators import normalize_item_fields
 from plugins.pendo.web.deps import get_current_user, get_db
 from plugins.pendo.web.services.transfer_bundle import (
     BUNDLE_PATHS,
@@ -209,15 +213,36 @@ def read_scheduled_delivery(
     return dict(row) if row is not None else None
 
 
-# 写入一条完整记录，保留真实数据库的默认值、校验、事务和返回 ID；时间字段和聊天、网页写入一样，
-# 不带偏移的按用户时区读。
+# 按给出的字段写入一条条目，返回它的 ID；没给的字段取条目模型的默认值。时间字段和聊天、网页写入
+# 一样，不带偏移的按用户时区读；账目的整数分、币种和账户由账目规范化补齐。
 def insert_record(db, record):
-    zone = TimezoneHelper.get_user_timezone(record["owner_id"], db)
-    return db.insert_item(normalize_item_datetimes_for_storage(record, record["type"], zone))
+    zone      = TimezoneHelper.get_user_timezone(record["owner_id"], db)
+    data      = normalize_item_datetimes_for_storage(record, record["type"], zone)
+    item_type = ItemType(data["type"])
+    if item_type is ItemType.LEDGER:
+        data = normalize_item_fields(data)
+    item = ITEM_TYPE_CLASS_MAP[item_type](**{**data, "type": item_type})
+    db.insert_item(item)
+    return item.id
 
 
 def insert_item(db, owner_id, kind, title, **fields):
     return insert_record(db, {"owner_id": owner_id, "type": kind, "title": title, **fields})
+
+
+def insert_collection(db, owner_id, kind, title, children=(), **fields):
+    """写入一个日程集合头和给出的节点（``EventItem``），返回集合 ID；没给的共用字段取表的默认值。"""
+
+    collection = {
+        "id"      : new_internal_id(),
+        "owner_id": owner_id,
+        "kind"    : kind,
+        "title"   : title,
+        "category": PendoConfig.DEFAULT_CATEGORY,
+        **fields,
+    }
+    db.create_event_collection(collection, children)
+    return collection["id"]
 
 
 @contextmanager

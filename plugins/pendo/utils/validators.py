@@ -359,21 +359,6 @@ def _normalize_common_fields(
         normalized["tags"] = _normalize_tag_list(normalized.get("tags"), field_name="tags")
 
 
-def validate_item_data(data: dict[str, Any]) -> dict[str, Any]:
-    """存储层校验：拒绝未知字段，丢掉空值。
-
-    标题、分类、标签等由各入口在构造条目时用严格规范化器处理一次，这里不再重复，也不能
-    再次推导提醒或终态时间，否则会改变已经明确给出的业务语义。账目金额需要生成整数分
-    字段，所以账目仍在此完整规范化。
-    """
-    item_type = str(data.get("type") or "").strip()
-    if item_type in SUPPORTED_ITEM_TYPES:
-        _reject_unknown_item_fields(item_type, data)
-        if item_type == "ledger":
-            return normalize_ledger_fields(dict(data), partial=False)
-    return {key: value for key, value in data.items() if value is not None}
-
-
 def _ledger_decimal_to_cents(amount: Any) -> int:
     """Convert a decimal money value to integer cents with one rounding rule."""
     if amount is None or amount == "":

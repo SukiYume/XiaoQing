@@ -4,10 +4,16 @@ from datetime import timedelta
 
 import pytest
 
+from plugins.pendo.models.item import EventItem
 from plugins.pendo.utils.time_utils import now_in_timezone
 from plugins.pendo.web.api import search as search_api
 from tests.helpers.assertions import assert_http_error as _assert_http_error
-from tests.helpers.pendo_test_support import api_client, insert_item
+from tests.helpers.pendo_test_support import (
+    api_client,
+    insert_collection,
+    insert_item,
+    insert_record,
+)
 
 
 def test_search_presets_apply_dates_and_status_without_keyword_matches(db):
@@ -28,14 +34,15 @@ def test_search_presets_apply_dates_and_status_without_keyword_matches(db):
         ("old", (today - timedelta(days=8)).isoformat()),
         ("tomorrow", tomorrow),
     ]:
-        db.insert_item(
+        insert_record(
+            db,
             {
                 "id"        : identifier,
                 "owner_id"  : owner,
                 "type"      : "diary",
                 "content"   : "散步记录",
                 "diary_date": day,
-            }
+            },
         )
     insert_item(db, "other", "task", "其他用户", plan_date=yesterday)
     with api_client(db, owner, search_api.router) as client:
@@ -124,14 +131,8 @@ def test_event_collection_category_search_ignores_surrounding_spaces(db):
     """集合分类写入和搜索时都去掉首尾空格，总数与当前页一致。"""
 
     owner_id      = "owner-search-category"
-    collection_id = db.create_event_collection(
-        {
-            "id"      : "category-collection",
-            "owner_id": owner_id,
-            "kind"    : "multi_node",
-            "title"   : "分类会议",
-            "category": " 学术 ",
-        }
+    collection_id = insert_collection(
+        db, owner_id, "multi_node", "分类会议", id="category-collection", category=" 学术 "
     )
     insert_item(
         db,
@@ -246,17 +247,16 @@ def test_database_search_items_matches_event_collection_text(db):
     """集合标题命中时应返回其有效日程叶子。"""
 
     owner_id = "u-search-event-collection"
-    db.create_event_collection(
-        {
-            "id"        : "col-frb",
-            "owner_id"  : owner_id,
-            "kind"      : "multi_node",
-            "title"     : "FRB2026会议",
-            "category"  : "学术",
-            "notes"     : "整体会议信息",
-            "start_time": "2026-03-05T01:00:00+00:00",
-            "end_time"  : "2026-04-01T02:00:00+00:00",
-        }
+    insert_collection(
+        db,
+        owner_id,
+        "multi_node",
+        "FRB2026会议",
+        id         = "col-frb",
+        category   = "学术",
+        notes      = "整体会议信息",
+        start_time = "2026-03-05T01:00:00+00:00",
+        end_time   = "2026-04-01T02:00:00+00:00",
     )
     insert_item(
         db,
@@ -280,11 +280,12 @@ def test_database_search_items_matches_event_collection_text(db):
 
 
 def test_collection_search_filters_before_pagination(db):
-    db.create_event_collection(
-        {"owner_id": "u", "kind": "multi_node", "title": "needle"},
-        children=[
-            ("child", {"title": "leaf", "start_time": "2030-01-01T10:00:00+00:00", "tags": ["x"]})
-        ],
+    insert_collection(
+        db,
+        "u",
+        "multi_node",
+        "needle",
+        [EventItem(id="child", title="leaf", start_time="2030-01-01T10:00:00+00:00", tags=["x"])],
     )
     for filters in [
         {

@@ -10,10 +10,12 @@ import pytest
 from fastapi import HTTPException
 
 from plugins.pendo.core.exceptions import ItemNotFoundException, ItemVersionConflictException
+from plugins.pendo.models.item import EventItem
 from plugins.pendo.services.db import Database
+from plugins.pendo.utils.identifiers import is_canonical_internal_id, public_id
 from plugins.pendo.web.api import events as events_api
 from tests.helpers.app_test_support import log_in
-from tests.helpers.pendo_test_support import insert_item, reject_inserts
+from tests.helpers.pendo_test_support import insert_collection, insert_item, reject_inserts
 
 
 def _create_collection(
@@ -345,6 +347,7 @@ def test_create_collection_normalizes_shared_fields_and_orders_offset_times(db):
     collection_id = str(created["data"]["id"])
     collection    = db.get_event_collection(collection_id, owner_id)
 
+    assert is_canonical_internal_id(collection_id) and public_id(collection_id) == collection_id[:8]
     assert collection is not None
     assert collection["title"] == "跨区发布"
     assert collection["content"] == "正文"
@@ -553,21 +556,22 @@ def test_browser_follows_a_calendar_occurrence_to_its_series(client, web, db):
     owner    = "calendar-owner"
     weeks    = ("2030-06-03", "2030-06-10")
     children = [
-        (
-            f"meeting-{index}",
-            {"title": "周会", "start_time": f"{date}T01:00:00+00:00", "event_index": index},
+        EventItem(
+            id          = f"meeting-{index}",
+            title       = "周会",
+            start_time  = f"{date}T01:00:00+00:00",
+            event_index = index,
         )
         for index, date in enumerate(weeks, 1)
     ]
-    series = db.create_event_collection(
-        {
-            "owner_id"  : owner,
-            "kind"      : "recurring",
-            "title"     : "团队周会",
-            "rrule"     : "FREQ=WEEKLY",
-            "start_time": weeks[0] + "T01:00:00+00:00",
-        },
+    series = insert_collection(
+        db,
+        owner,
+        "recurring",
+        "团队周会",
         children,
+        rrule      = "FREQ=WEEKLY",
+        start_time = weeks[0] + "T01:00:00+00:00",
     )
     log_in(client, web, owner)
     overview = client.get(
@@ -582,24 +586,21 @@ def test_browser_follows_a_calendar_occurrence_to_its_series(client, web, db):
     assert leaf["event"]["collection"]["id"] == series
     assert [entry["start_time"][:10] for entry in leaf["series"]] == [weeks[1]]
 
-    trip = db.create_event_collection(
-        {
-            "owner_id"  : owner,
-            "kind"      : "multi_node",
-            "title"     : "出差",
-            "start_time": "2030-07-01T00:00:00+00:00",
-        },
+    trip = insert_collection(
+        db,
+        owner,
+        "multi_node",
+        "出差",
         [
-            (
-                f"trip-{index}",
-                {
-                    "title"      : title,
-                    "start_time" : f"2030-07-0{index}T00:00:00+00:00",
-                    "event_index": index,
-                },
+            EventItem(
+                id          = f"trip-{index}",
+                title       = title,
+                start_time  = f"2030-07-0{index}T00:00:00+00:00",
+                event_index = index,
             )
             for index, title in enumerate(("出发", "开会", "返程"), 1)
         ],
+        start_time="2030-07-01T00:00:00+00:00",
     )
     middle = next(child for child in db.get_collection_events(trip, owner) if child.title == "开会")
     nodes  = client.get(f"/api/events/{middle.id}/detail").json()["data"]["series"]

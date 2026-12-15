@@ -20,6 +20,7 @@ from tests.helpers.pendo_test_support import (
     freeze_pendo_clock,
     freeze_pendo_reminder_clock,
     insert_item,
+    insert_record,
     log_operation,
     pendo_service_context,
     read_scheduled_delivery,
@@ -268,14 +269,13 @@ def test_unconfirmed_repeat_is_leased_once_across_database_instances(
     second_db = Database(path)
     request.addfinalizer(second_db.cleanup)
     remind_time = "2030-01-01T12:00:00+00:00"
-    item_id     = first_db.insert_item(
-        {
-            "type"        : "event",
-            "owner_id"    : "qq:1001",
-            "title"       : "leased repeat",
-            "start_time"  : remind_time,
-            "remind_times": [remind_time],
-        }
+    item_id     = insert_item(
+        first_db,
+        "qq:1001",
+        "event",
+        "leased repeat",
+        start_time   = remind_time,
+        remind_times = [remind_time],
     )
     seed_sent_reminder(first_db, item_id, remind_time)
     current = datetime(2030, 1, 1, 13, 0, tzinfo=UTC)
@@ -325,7 +325,7 @@ def test_daily_briefing_outbox_prevents_duplicate_after_marker_failure(tmp_path,
             "settings_json"    : {"daily_briefing_enabled": True},
         },
     )
-    first_db.insert_item({"owner_id": "qq:1001", "type": "note", "title": "占位笔记"})
+    insert_item(first_db, "qq:1001", "note", "占位笔记")
 
     async def briefing_on(context, database):
         db_ops.detach_database_singleton()
@@ -448,8 +448,8 @@ def test_scheduled_retry_preserves_original_period_across_boundary(
     if ledger_dates is not None:
         # 账目分别落在原周期和重试时所在的新周期：摘要必须只含原周期的那笔。
         in_period, next_period = ledger_dates
-        db.insert_item(_ledger_row("in-period", "本期账目", in_period, 10_000))
-        db.insert_item(_ledger_row("next-period", "下一期账目", next_period, 99_900))
+        insert_record(db, _ledger_row("in-period", "本期账目", in_period, 10_000))
+        insert_record(db, _ledger_row("next-period", "下一期账目", next_period, 99_900))
 
     run = getattr(pendo_main, routine)
     with pendo_service_context(db, tmp_path) as context:

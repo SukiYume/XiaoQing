@@ -29,7 +29,6 @@ from ..utils.validators import (
     ledger_amount_filter_to_cents,
     sanitize_search_keyword,
     validate_category,
-    validate_item_data,
 )
 from .db_auth import WebAuthRepositoryMixin
 from .db_reminders import ReminderRepositoryMixin
@@ -237,45 +236,22 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         assert cursor.lastrowid is not None
         return cursor.lastrowid
 
-    def insert_item(
-        self,
-        item_data: dict[str, Any] | Item,
-        custom_id: str | None = None,
-        *,
-        action: str | None = None,
-    ) -> str:
-        """插入条目，支持 dict 或 Item dataclass 实例；时间字段须已是 UTC 文本。给出 ``action`` 时记一条操作日志。"""
+    def insert_item(self, item: Item, *, action: str | None = None) -> None:
+        """插入一个已规范化的条目，时间字段须已是 UTC 文本；给出 ``action`` 时记一条操作日志。"""
         conn   = self.get_connection()
         cursor = conn.cursor()
 
-        # 在事务外完成数据准备，避免持锁时间过长
-        item_dict = validate_item_data(
-            item_data.to_dict() if isinstance(item_data, Item) else item_data
-        )
-
-        if custom_id:
-            item_dict["id"] = custom_id
-        elif "id" not in item_dict:
-            item_dict["id"] = new_internal_id()
-
-        item_dict.setdefault("created_at", utc_now_iso())
-        item_dict.setdefault("updated_at", utc_now_iso())
-        item_dict.setdefault("version", 0)
-        if not item_dict.get("owner_id"):
-            raise ValueError("item owner_id is required")
-
         # 连接上下文统一管理提交与回滚，避免和 sqlite3 隐式事务冲突。
         with conn:
-            self._insert_item(conn, item_dict)
+            self._insert_item(conn, item.to_dict())
             if action:
                 self._log_operation_with_cursor(
                     cursor,
-                    user_id   = item_dict["owner_id"],
+                    user_id   = item.owner_id,
                     action    = action,
-                    item_type = item_dict["type"],
-                    item_id   = item_dict["id"],
+                    item_type = item.type.value,
+                    item_id   = item.id,
                 )
-        return str(item_dict["id"])
 
     # FTS 相关字段，只有这些字段被修改时才需要更新全文索引
     _FTS_FIELDS = frozenset({"title", "content", "tags", "category"})
@@ -345,9 +321,10 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         return True
 
     def _insert_item(self, conn: sqlite3.Connection, item: dict[str, Any]) -> None:
-        """写入一条已规范化的条目：items 行、提醒队列和全文索引。"""
+        """写入一条已规范化的条目：items 行（空值的列取表的默认值）、提醒队列和全文索引。"""
         cursor = conn.cursor()
-        self._insert_row(cursor, "items", self._prepare_data(item))
+        row    = {key: value for key, value in item.items() if value is not None}
+        self._insert_row(cursor, "items", self._prepare_data(row))
         if "remind_times" in item:
             self._sync_reminder_logs(cursor, item["id"], item["remind_times"])
         self._update_fts(item["id"], item, conn)
@@ -356,7 +333,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         self, conn: sqlite3.Connection, items: list[dict[str, Any]], owner_id: str
     ) -> None:
         for item in items:
-            data = validate_item_data({**item, "owner_id": owner_id})
+            data = {**item, "owner_id": owner_id}
             data.setdefault("created_at", utc_now_iso())
             data.setdefault("updated_at", data["created_at"])
             self._insert_item(conn, data)
@@ -492,7 +469,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 if "source_item_id" in record:
                     record["source_item_id"] = item_ids.get(record["source_item_id"])
             for group in groups:
-                data = self._prepare_new_event_collection(group, now=utc_now_iso())
+                data = self._prepare_new_event_collection(group)
                 self._insert_row(
                     cursor, "event_collections", self._prepare_event_collection_data(data)
                 )
@@ -612,22 +589,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         return self._prepare_data(data, collection=True)
 
     @staticmethod
-    def _prepare_new_event_collection(payload: dict[str, Any], *, now: str) -> dict[str, Any]:
-        """补齐新集合的存储默认值，并统一校验身份和必填字段。"""
+    def _prepare_new_event_collection(payload: dict[str, Any]) -> dict[str, Any]:
+        """写入前统一校验新集合的类型、所有者、标题和分类。"""
         collection = dict(payload)
-        if not collection.get("id"):
-            collection["id"] = new_internal_id()
-        collection.setdefault("content", "")
-        collection.setdefault("category", PendoConfig.DEFAULT_CATEGORY)
-        collection.setdefault("location", "")
-        collection.setdefault("tags", [])
-        collection.setdefault("notes", "")
-        collection.setdefault("context", {})
-        collection.setdefault("visibility", "private")
-        collection.setdefault("reminder_rules", [])
-        collection.setdefault("created_at", now)
-        collection.setdefault("updated_at", collection["created_at"])
-        collection.setdefault("deleted", 0)
         if collection.get("kind") not in EVENT_COLLECTION_KINDS:
             raise ValueError("Invalid event collection kind")
         if not collection.get("owner_id"):
@@ -647,46 +611,38 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         return data
 
     def create_event_collection(
-        self,
-        payload: dict[str, Any],
-        children: Sequence[tuple[str, dict[str, Any] | EventItem]] = (),
-    ) -> str:
-        """原子创建集合、可选的全部 leaf 条目及对应审计记录；时间字段须已是 UTC 文本。"""
-        now = utc_now_iso()
-        collection = self._prepare_new_event_collection(payload, now=now)
-        collection_data      = self._prepare_event_collection_data(collection)
-        child_ids: list[str] = []
+        self, payload: dict[str, Any], children: Sequence[EventItem]
+    ) -> None:
+        """原子创建集合头、全部节点和一条审计记录；时间字段须已是 UTC 文本。"""
+        now        = utc_now_iso()
+        collection = self._prepare_new_event_collection(
+            {**payload, "created_at": now, "updated_at": now}
+        )
         with self.transaction(immediate=True) as conn:
             cursor = conn.cursor()
-            self._insert_row(cursor, "event_collections", collection_data)
-            for child_id, child in children:
-                if not child_id:
-                    raise ValueError("event collection child id is required")
-                item_data = child.to_dict() if isinstance(child, EventItem) else dict(child)
-                item_data["id"] = child_id
-                item_data["owner_id"] = collection["owner_id"]
-                item_data["type"] = ItemType.EVENT.value
-                item_data["event_collection_id"] = collection["id"]
+            self._insert_row(
+                cursor, "event_collections", self._prepare_event_collection_data(collection)
+            )
+            for child in children:
+                item_data                          = child.to_dict()
+                item_data["owner_id"]              = collection["owner_id"]
+                item_data["event_collection_id"]   = collection["id"]
                 item_data["event_collection_kind"] = collection["kind"]
-                item_data["event_role"] = (
+                item_data["event_role"]            = (
                     "multi_node_child"
                     if collection["kind"] == "multi_node"
                     else "recurring_occurrence"
                 )
-                item_data.setdefault("created_at", now)
-                item_data.setdefault("updated_at", now)
-                self._insert_item(conn, validate_item_data(item_data))
-                child_ids.append(child_id)
+                self._insert_item(conn, item_data)
             self._log_operation_with_cursor(
                 cursor,
                 user_id    = str(collection["owner_id"]),
                 action     = "create_event_collection",
                 item_type  = ItemType.EVENT.value,
                 item_id    = str(collection["id"]),
-                details    = {"child_ids": child_ids},
+                details    = {"child_ids": [child.id for child in children]},
                 created_at = now,
             )
-        return str(collection["id"])
 
     def get_event_collection(self, collection_id: str, owner_id: str) -> dict[str, Any] | None:
         resolved_id = self.resolve_event_collection_id(owner_id, collection_id)

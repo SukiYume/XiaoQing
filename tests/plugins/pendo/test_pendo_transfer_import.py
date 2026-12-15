@@ -7,11 +7,13 @@ from typing import Any
 
 import pytest
 
+from plugins.pendo.models.item import EventItem
 from plugins.pendo.web.services.transfer_bundle import read_bundle
 from tests.helpers.app_test_support import log_in
 from tests.helpers.pendo_test_support import (
     OWNER_ID,
     build_sample_bundle_bytes,
+    insert_collection,
     insert_item,
     reject_inserts,
     seed_items,
@@ -303,29 +305,20 @@ def _import(client: Any, auth_headers: dict, bundle: bytes) -> dict[str, int]:
 
 def test_import_restores_own_backup_without_duplicates(client, db, auth_headers):
     insert_item(db, OWNER_ID, "note", "原笔记", id="own-note", content="正文")
-    collection_id = db.create_event_collection(
-        {
-            "id"        : "own-collection",
-            "owner_id"  : OWNER_ID,
-            "kind"      : "multi_node",
-            "title"     : "出差",
-            "start_time": "2031-05-01T01:00:00+00:00",
-            "end_time"  : "2031-05-03T10:00:00+00:00",
-        },
+    collection_id = insert_collection(
+        db,
+        OWNER_ID,
+        "multi_node",
+        "出差",
         [
-            (
-                f"own-node-{index}",
-                {
-                    "owner_id"  : OWNER_ID,
-                    "type"      : "event",
-                    "title"     : title,
-                    "start_time": start,
-                },
-            )
+            EventItem(id=f"own-node-{index}", owner_id=OWNER_ID, title=title, start_time=start)
             for index, (title, start) in enumerate(
                 [("出发", "2031-05-01T01:00:00+00:00"), ("返程", "2031-05-03T10:00:00+00:00")], 1
             )
         ],
+        id         = "own-collection",
+        start_time = "2031-05-01T01:00:00+00:00",
+        end_time   = "2031-05-03T10:00:00+00:00",
     )
     bundle = _export_all(client, auth_headers)
     db.delete_item("own-note", owner_id=OWNER_ID)

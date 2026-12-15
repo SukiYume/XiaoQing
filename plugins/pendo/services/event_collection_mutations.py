@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any, Literal
 from ..core.exceptions import ItemNotFoundException, ItemVersionConflictException
 from ..models.item import EventItem
 from ..utils.time_utils import utc_now_iso
-from ..utils.validators import validate_item_data
 
 if TYPE_CHECKING:
     from .db import Database
@@ -133,7 +132,8 @@ def update_collection(
                 ).fetchone()[0]
             )
             for index, node in enumerate(new_nodes, next_index + 1):
-                validated = validate_item_data(
+                db._insert_item(
+                    conn,
                     {
                         **node.to_dict(),
                         "owner_id"             : owner_id,
@@ -145,9 +145,8 @@ def update_collection(
                         "category"             : clean.get("category", current["category"]),
                         "created_at"           : now,
                         "updated_at"           : now,
-                    }
+                    },
                 )
-                db._insert_item(conn, validated)
                 changed_children[node.id] = {"created": True, "after_version": node.version}
             bounds = cursor.execute(
                 "SELECT MIN(start_time), MAX(COALESCE(end_time, start_time)) FROM items "

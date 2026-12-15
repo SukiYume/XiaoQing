@@ -23,6 +23,7 @@ from tests.helpers.pendo_test_support import (
     OWNER_ID,
     build_raw_bundle,
     build_sample_bundle_bytes,
+    insert_collection,
     insert_item,
     sample_manifest,
     seed_items,
@@ -266,17 +267,16 @@ def test_export_download_returns_bundle_with_manifest(client, db, auth_headers):
 
 
 def test_export_download_includes_event_collections_for_event_graph(client, db, auth_headers):
-    db.create_event_collection(
-        {
-            "id"        : "conf_2026",
-            "owner_id"  : OWNER_ID,
-            "kind"      : "multi_node",
-            "title"     : "FRB2026会议",
-            "category"  : "学术",
-            "notes"     : "整体会议",
-            "start_time": "2026-03-05T01:00:00+00:00",
-            "end_time"  : "2026-04-01T02:00:00+00:00",
-        }
+    insert_collection(
+        db,
+        OWNER_ID,
+        "multi_node",
+        "FRB2026会议",
+        id         = "conf_2026",
+        category   = "学术",
+        notes      = "整体会议",
+        start_time = "2026-03-05T01:00:00+00:00",
+        end_time   = "2026-04-01T02:00:00+00:00",
     )
     insert_item(
         db,

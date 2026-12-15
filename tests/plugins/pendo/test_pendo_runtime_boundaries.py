@@ -26,6 +26,7 @@ from tests.helpers.app_test_support import log_in
 from tests.helpers.assertions import logged_events
 from tests.helpers.pendo_test_support import (
     freeze_pendo_reminder_clock,
+    insert_collection,
     insert_item,
     pendo_context,
     pendo_service_context,
@@ -199,15 +200,6 @@ def test_database_resolves_short_ids_per_owner_and_mutates_canonical_row(db):
     assert db.get_item(item_b_id, owner_id=owner_b).title == "B"
 
 
-def test_database_default_event_collection_id_uses_full_uuid(db):
-    collection_id = db.create_event_collection(
-        {"owner_id": "uuid-default-collection-owner", "kind": "multi_node", "title": "默认集合 ID"}
-    )
-
-    assert is_canonical_internal_id(collection_id)
-    assert public_id(collection_id) == collection_id[:8]
-
-
 def test_database_rejects_ambiguous_short_id_without_touching_rows(db):
     owner_id  = "uuid-ambiguous-owner"
     first_id  = "deadbeef" + "0" * 24
@@ -230,9 +222,7 @@ def test_event_graph_rejects_short_id_shared_by_leaf_and_collection(db):
     leaf_id       = "badc0ffe" + "0" * 24
     collection_id = "badc0ffe" + "1" * 24
     db.insert_item(EventItem(id=leaf_id, owner_id=owner_id, title="叶子"))
-    db.create_event_collection(
-        {"id": collection_id, "owner_id": owner_id, "kind": "multi_node", "title": "集合"}
-    )
+    insert_collection(db, owner_id, "multi_node", "集合", id=collection_id)
 
     with pytest.raises(AmbiguousIdentifierException):
         load_event_family(db, owner_id, "badc0ffe")

@@ -14,7 +14,12 @@ from plugins.pendo.handlers.event import EventHandler
 from plugins.pendo.models.item import EventItem
 from plugins.pendo.services.ai_parser import AIParser, RateLimiter
 from plugins.pendo.services.reminder import ReminderService
-from tests.helpers.pendo_test_support import ScriptedAi, freeze_pendo_reminder_clock, pendo_context
+from tests.helpers.pendo_test_support import (
+    ScriptedAi,
+    freeze_pendo_reminder_clock,
+    insert_collection,
+    pendo_context,
+)
 
 
 def _handler(db) -> tuple[EventHandler, ScriptedAi]:
@@ -29,39 +34,34 @@ def _handler(db) -> tuple[EventHandler, ScriptedAi]:
 @pytest.fixture
 def event_collection(db):
     handler, ai = _handler(db)
-    collection_id = db.create_event_collection(
-        {
-            "id"            : "collection123",
-            "owner_id"      : "u1",
-            "kind"          : "multi_node",
-            "title"         : "项目发布",
-            "category"      : "工作",
-            "start_time"    : "2030-05-01T02:00:00+00:00",
-            "end_time"      : "2030-05-02T10:00:00+00:00",
-            "reminder_rules": [{"offset_seconds": 3600}, {"offset_seconds": 0}],
-        },
+    collection_id = insert_collection(
+        db,
+        "u1",
+        "multi_node",
+        "项目发布",
         [
-            (
-                "node1",
-                EventItem(
-                    owner_id       = "u1",
-                    title          = "提审",
-                    start_time     = "2030-05-01T02:00:00+00:00",
-                    event_index    = 1,
-                    event_node_key = "m01",
-                ),
+            EventItem(
+                id             = "node1",
+                owner_id       = "u1",
+                title          = "提审",
+                start_time     = "2030-05-01T02:00:00+00:00",
+                event_index    = 1,
+                event_node_key = "m01",
             ),
-            (
-                "node2",
-                EventItem(
-                    owner_id       = "u1",
-                    title          = "上线",
-                    start_time     = "2030-05-02T10:00:00+00:00",
-                    event_index    = 2,
-                    event_node_key = "m02",
-                ),
+            EventItem(
+                id             = "node2",
+                owner_id       = "u1",
+                title          = "上线",
+                start_time     = "2030-05-02T10:00:00+00:00",
+                event_index    = 2,
+                event_node_key = "m02",
             ),
         ],
+        id             = "collection123",
+        category       = "工作",
+        start_time     = "2030-05-01T02:00:00+00:00",
+        end_time       = "2030-05-02T10:00:00+00:00",
+        reminder_rules = [{"offset_seconds": 3600}, {"offset_seconds": 0}],
     )
     return db, ai, handler, collection_id
 
@@ -225,9 +225,7 @@ def test_multiple_appends_keep_unique_indices_and_undo_in_order(event_collection
 
 def test_recurring_collection_rejects_append(event_collection):
     db, ai, handler, _collection_id = event_collection
-    db.create_event_collection(
-        {"id": "recurring123", "owner_id": "u1", "kind": "recurring", "title": "例会"}
-    )
+    insert_collection(db, "u1", "recurring", "例会", id="recurring123")
     ai.say({"add_nodes": [{"name": "验收", "time": "2030-05-03T15:00:00"}]})
     result = asyncio.run(handler.edit_event("u1", "recurring123 添加节点"))
     assert result["status"] == "warning"
