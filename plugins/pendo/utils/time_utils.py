@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from calendar import monthrange
 from collections.abc import Iterator
@@ -457,16 +456,3 @@ def parse_delay_time(delay_str: str, now: datetime) -> str | None:
         return candidate.astimezone(UTC).isoformat(timespec="seconds")
 
     return None
-
-
-def parse_remind_times(raw: Any) -> list[str]:
-    """把列表或 JSON 列表规范成非空字符串列表。"""
-    parsed = raw
-    if isinstance(raw, str):
-        try:
-            parsed = json.loads(raw)
-        except (json.JSONDecodeError, TypeError):
-            return []
-    if not isinstance(parsed, list):
-        return []
-    return [value for value in parsed if isinstance(value, str) and value]

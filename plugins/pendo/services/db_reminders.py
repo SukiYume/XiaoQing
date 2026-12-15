@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from ..config import PendoConfig
 from ..models.item import Item
-from ..utils.time_utils import parse_remind_times, require_canonical_utc_timestamp, utc_now_iso
+from ..utils.time_utils import require_canonical_utc_timestamp, utc_now_iso
 from .db_schema import id_batches, set_settings_marker, unique_ids
 
 # 提醒行对应的时刻仍在条目当前的 remind_times 里（查询里条目别名 i、提醒行别名 rl）。
@@ -69,6 +69,7 @@ class ReminderRepositoryMixin:
             self, *, immediate: bool = False
         ) -> AbstractContextManager[sqlite3.Connection]: ...
         def _row_to_item(self, row: sqlite3.Row) -> Item: ...
+        def _decode_json_field(self, field: str, raw_value: str | None) -> Any: ...
 
     # ==================== 提醒相关 ====================
 
@@ -381,7 +382,9 @@ class ReminderRepositoryMixin:
                 """,
                 (item_id, owner_id),
             ).fetchone()
-            if item_row is None or remind_time not in parse_remind_times(item_row["remind_times"]):
+            if item_row is None or remind_time not in self._decode_json_field(
+                "remind_times", item_row["remind_times"]
+            ):
                 return None
 
             now_text = _utc_text(datetime.now(UTC))
@@ -456,7 +459,7 @@ class ReminderRepositoryMixin:
             f"SELECT remind_times FROM items WHERE {' AND '.join(item_where)}", item_params
         )
         row          = cursor.fetchone()
-        remind_times = parse_remind_times(row["remind_times"]) if row else []
+        remind_times = self._decode_json_field("remind_times", row["remind_times"]) if row else []
         # UTC 秒级文本可以直接比较；只有显式授权时才允许选中指定的未来提醒。
         candidates = [
             time

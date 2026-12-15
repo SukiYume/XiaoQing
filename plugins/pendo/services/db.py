@@ -19,7 +19,6 @@ from ..utils.identifiers import is_public_id_reference, new_internal_id, public_
 from ..utils.settings_utils import DEFAULT_SETTINGS_JSON, normalize_settings_patch
 from ..utils.time_utils import (
     TimezoneHelper,
-    parse_remind_times,
     require_canonical_utc_storage,
     utc_now_iso,
 )
@@ -364,8 +363,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         with self.transaction(immediate=True) as conn:
             self._insert_import_items(conn, items, owner_id)
 
-    @staticmethod
     def _assign_import_ids(
+        self,
         conn: sqlite3.Connection,
         owner_id: str,
         records: list[dict[str, Any]],
@@ -387,11 +386,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         existing: dict[tuple[str, str | tuple[str, int]], str] = {}
         for row in rows:
             existing[row["kind"], row["id"]] = row["id"]
-            try:
-                ctx = json.loads(row["context"] or "{}")
-            except (TypeError, ValueError):
-                continue
-            origin = ctx.get("import") if isinstance(ctx, dict) else None
+            origin = self._decode_json_field("context", row["context"]).get("import")
             if isinstance(origin, dict) and isinstance(origin.get("source_id"), str):
                 existing.setdefault((row["kind"], origin["source_id"]), row["id"])
             elif (
@@ -1083,7 +1078,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             for row in conn.execute(f"SELECT category, tags FROM items WHERE {condition}", params):
                 category = str(row["category"])
                 count, tags = categories.get(category, (0, set()))
-                tags.update(self._decode_json_field("tags", row["tags"]) or [])
+                tags.update(self._decode_json_field("tags", row["tags"]))
                 categories[category] = (count + 1, tags)
             return [], total, categories
         order = "updated_at DESC, created_at DESC, id DESC"
@@ -1252,8 +1247,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             settings_row = cursor.execute(
                 "SELECT settings_json FROM user_settings WHERE user_id = ?", (user_id,)
             ).fetchone()
-            raw_settings = self._parse_operation_details(
-                settings_row["settings_json"] if settings_row else None
+            raw_settings = self._decode_json_field(
+                "settings_json", settings_row["settings_json"] if settings_row else None
             )
             last_target = raw_settings.get("last_todo_migrate_date")
             if last_target == target_date:
@@ -1592,10 +1587,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
 
     _UNDO_DELETE_ACTIONS = ("delete_event_collection", "delete_task", "delete_note", "delete")
 
-    def _parse_operation_details(self, raw_details: str | None) -> dict[str, Any]:
-        """把操作日志的 details 或用户设置的 JSON 文本读成字典，缺失时为空字典。"""
-        return json.loads(raw_details) if raw_details else {}
-
     def _restore_deleted_item_ids(
         self, cursor: sqlite3.Cursor, conn: sqlite3.Connection, owner_id: str, item_ids: list[str]
     ) -> list[str]:
@@ -1615,7 +1606,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             row = cursor.execute(
                 "SELECT remind_times FROM items WHERE id = ?", (item_id,)
             ).fetchone()
-            self._sync_reminder_logs(cursor, item_id, parse_remind_times(row["remind_times"]))
+            self._sync_reminder_logs(
+                cursor, item_id, self._decode_json_field("remind_times", row["remind_times"])
+            )
         return restored_ids
 
     def _load_item_for_undo(
@@ -1672,7 +1665,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
     ) -> dict[str, Any]:
         action  = str(log_row["action"] or "")
         item_id = str(log_row["item_id"] or "")
-        details = self._parse_operation_details(log_row["details"])
+        details = self._decode_json_field("details", log_row["details"])
 
         collection = action == "delete_event_collection"
         batched    = action in {"delete_task", "delete_note"}
@@ -1767,7 +1760,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         log_id  = int(row["id"])
         item_id = str(row["item_id"])
         action  = str(row["action"])
-        details = self._parse_operation_details(row["details"])
+        details = self._decode_json_field("details", row["details"])
         if details.get("target_kind") == "event_collection":
             return restore_collection_edit(self, owner_id, item_id, details, log_id, action)
         if not details.get("old_values"):
@@ -1825,7 +1818,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         ).fetchone()
         if previous is None:
             return
-        previous_details = self._parse_operation_details(previous["details"])
+        previous_details = self._decode_json_field("details", previous["details"])
         if previous_details.get("after_version") != details.get("before_version"):
             return
         previous_details["after_version"] = restored_version
@@ -1942,7 +1935,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         }
 
     def _hydrate_user_settings_row(self, settings: dict[str, Any]) -> dict[str, Any]:
-        stored                    = json.loads(settings["settings_json"] or "{}")
+        stored = self._decode_json_field("settings_json", settings["settings_json"])
         settings["settings_json"] = {**DEFAULT_SETTINGS_JSON, **stored}
         return settings
 
@@ -2008,7 +2001,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 (redact_before,),
             ).fetchall()
             for row in rows:
-                details   = self._parse_operation_details(row["details"])
+                details   = self._decode_json_field("details", row["details"])
                 sensitive = details.keys() & {"item_data", "old_values", "updates", "children"}
                 if not sensitive:
                     continue
@@ -2070,8 +2063,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         for row in rows:
             entry = dict(row)
             for field in ("types", "result_summary"):
-                if entry[field]:
-                    entry[field] = json.loads(entry[field])
+                entry[field] = self._decode_json_field(field, entry[field])
             results.append(entry)
         return results
 
@@ -2146,12 +2138,11 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 prepared[key] = json.dumps(data[key], ensure_ascii=False)
         return prepared
 
-    def _decode_json_field(self, field: str, raw_value: Any) -> list[Any] | dict[str, Any]:
-        """解码一个 JSON 字段；空值按模型声明的容器类型取空列表或空字典。"""
+    def _decode_json_field(self, field: str, raw_value: str | None) -> Any:
+        """解码程序自己写的 JSON 列；空值按字段的容器类型取空列表或空字典。"""
         if not raw_value:
             return [] if field in self._JSON_LIST_FIELDS else {}
-        decoded: list[Any] | dict[str, Any] = json.loads(raw_value)
-        return decoded
+        return json.loads(raw_value)
 
     def _row_to_item(self, row: sqlite3.Row) -> Item:
         """把数据库行解码成对应的条目 dataclass，空列取字段默认值。"""
