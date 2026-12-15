@@ -312,8 +312,7 @@ class AppSchedulingMixin:
                 action = build_action(
                     list(delivery.message), target.user_id, target.group_id, target.channel_id
                 )
-                if action is None:
-                    return
+                assert action is not None  # 投递的消息不为空，目标总带着 ID
                 stage  = "confirm"
                 ticket = (
                     await hook(delivery.confirm, delivery.payload) if delivery.confirm else True

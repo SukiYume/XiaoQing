@@ -54,8 +54,8 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
         *,
         channel_types: Mapping[str, ChannelRegistration] | None = None,
     ) -> None:
-        # root 是运行目录（config/、data/、logs/）；插件代码默认在它下面的 plugins/，
-        # 装成 wheel 后由入口传入安装位置。
+        # root 是运行目录（config/、data/、logs/）。插件代码在 plugins_dir：进程入口传入 plugins 包
+        # 所在的目录，没给时用 root 下的 plugins/。
         self.root: Path = root
 
         # 加载配置。首次读取没有可沿用的有效配置：缺失、损坏、读不了都不启动，
@@ -109,19 +109,18 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
         self.metrics: MetricsCollector = MetricsCollector()
 
         # 会话管理器（用于多轮对话）
-        session_timeout = config.get("session_timeout", DEFAULT_SESSION_TIMEOUT_SEC)
-        self.session_manager: SessionManager = SessionManager(default_timeout=session_timeout)
+        self.session_manager: SessionManager = SessionManager(
+            default_timeout=config.get("session_timeout", DEFAULT_SESSION_TIMEOUT_SEC)
+        )
 
         # 消息分发器
-        semaphore = asyncio.Semaphore(config.get("max_concurrency", DEFAULT_MAX_CONCURRENCY))
-
         self.dispatcher: Dispatcher = Dispatcher(
             self.router,
             self,
             self.plugin_manager,
             self.identity_service,
             self.plugin_manager.build_context,
-            semaphore,
+            asyncio.Semaphore(config.get("max_concurrency", DEFAULT_MAX_CONCURRENCY)),
             self.session_manager,
             self.metrics,
         )
@@ -142,7 +141,7 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
 
         self.web = WebHost(self)
 
-        # 注册回调
+        # 插件加载完后，结算它上次没结算完的定时投递
         self.scheduled_settlements        = ScheduledSettlements(self.plugin_manager.data_root)
         self.plugin_manager.after_publish = functools.partial(
             self.scheduled_settlements.replay,
