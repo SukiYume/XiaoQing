@@ -104,7 +104,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         for item_class in ITEM_TYPE_CLASS_MAP.values()
         for field_name in item_class.__dataclass_fields__
     )
-    _IMMUTABLE_UPDATE_FIELDS        = frozenset({"id", "owner_id", "type", "created_at", "version"})
     _EVENT_COLLECTION_JSON_FIELDS   = frozenset({"tags", "context", "reminder_rules"})
     _EVENT_COLLECTION_UPDATE_FIELDS = EVENT_COLLECTION_FIELDS - {
         "id",
@@ -238,33 +237,14 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         assert cursor.lastrowid is not None
         return cursor.lastrowid
 
-    def _log_operation_from_spec(
-        self,
-        cursor: sqlite3.Cursor,
-        operation_log: dict[str, Any] | None,
-        *,
-        default_item_id: str,
-        default_item_type: str | None,
-    ) -> None:
-        if operation_log is None:
-            return
-        self._log_operation_with_cursor(
-            cursor,
-            user_id   = operation_log["user_id"],
-            action    = operation_log["action"],
-            item_type = operation_log.get("item_type", default_item_type),
-            item_id   = operation_log.get("item_id", default_item_id),
-            details   = operation_log.get("details"),
-        )
-
     def insert_item(
         self,
         item_data: dict[str, Any] | Item,
         custom_id: str | None = None,
         *,
-        operation_log: dict[str, Any] | None = None,
+        action: str | None = None,
     ) -> str:
-        """插入条目，支持 dict 或 Item dataclass 实例；时间字段须已是 UTC 文本。"""
+        """插入条目，支持 dict 或 Item dataclass 实例；时间字段须已是 UTC 文本。给出 ``action`` 时记一条操作日志。"""
         conn   = self.get_connection()
         cursor = conn.cursor()
 
@@ -287,12 +267,14 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         # 连接上下文统一管理提交与回滚，避免和 sqlite3 隐式事务冲突。
         with conn:
             self._insert_item(conn, item_dict)
-            self._log_operation_from_spec(
-                cursor,
-                operation_log,
-                default_item_id   = item_dict["id"],
-                default_item_type = str(item_dict.get("type") or "") or None,
-            )
+            if action:
+                self._log_operation_with_cursor(
+                    cursor,
+                    user_id   = item_dict["owner_id"],
+                    action    = action,
+                    item_type = item_dict["type"],
+                    item_id   = item_dict["id"],
+                )
         return str(item_dict["id"])
 
     # FTS 相关字段，只有这些字段被修改时才需要更新全文索引
@@ -301,39 +283,34 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
     def update_item(
         self,
         item_id: str,
-        updates: dict[str, Any] | Item,
+        updates: dict[str, Any],
         owner_id: str,
         *,
-        expected_version: int | None         = None,
-        item_type: str | None                = None,
-        operation_log: dict[str, Any] | None = None,
-        touch: bool                          = True,
+        expected_version: int | None = None,
+        action: str | None           = None,
+        touch: bool                  = True,
     ) -> bool:
-        """更新条目，支持 dict 或 Item dataclass 实例；时间字段须已是 UTC 文本。"""
-        update_dict = updates.to_dict() if isinstance(updates, Item) else dict(updates)
-        for field in self._IMMUTABLE_UPDATE_FIELDS:
-            update_dict.pop(field, None)
+        """更新条目；时间字段须已是 UTC 文本。给出 ``action`` 时记一条带旧值快照、可以撤销的编辑日志。"""
+        update_dict = dict(updates)
         if touch:
             update_dict["updated_at"] = utc_now_iso()
 
         with self.transaction(immediate=True) as conn:
             cursor = conn.cursor()
             row    = cursor.execute(
-                "SELECT * FROM items WHERE id = ? AND deleted = 0", (item_id,)
+                "SELECT * FROM items WHERE id = ? AND owner_id = ? AND deleted = 0",
+                (item_id, owner_id),
             ).fetchone()
-            before_item = self._row_to_item(row) if row else None
-            if before_item is None:
+            if row is None:
                 return False
-            data       = self._prepare_data(update_dict)
-            set_clause = ", ".join(f"{self._quote_col(key)} = ?" for key in data)
+            before_item = self._row_to_item(row)
+            data        = self._prepare_data(update_dict)
+            set_clause  = ", ".join(f"{self._quote_col(key)} = ?" for key in data)
             if touch:
                 set_clause = f"{set_clause}, version = version + 1"
 
             where             = ["id = ?", "owner_id = ?", "deleted = 0"]
             params: list[Any] = [item_id, owner_id]
-            if item_type:
-                where.append("type = ?")
-                params.append(item_type)
             if expected_version is not None:
                 where.append("version = ?")
                 params.append(expected_version)
@@ -349,22 +326,22 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             # 在同一事务内读取最新行更新 FTS。
             if self._FTS_FIELDS & update_dict.keys():
                 self._refresh_fts(item_id, conn)
-            if operation_log and str(operation_log.get("action", "")).startswith("edit_"):
+            if action:
                 before_values  = before_item.to_dict()
                 changed_fields = set(update_dict) - {"updated_at"}
-                operation_log  = {
-                    **operation_log,
-                    "details": {
-                        **(operation_log.get("details") or {}),
+                self._log_operation_with_cursor(
+                    cursor,
+                    user_id   = owner_id,
+                    action    = action,
+                    item_type = before_item.type.value,
+                    item_id   = item_id,
+                    details   = {
                         "old_values"    : {key: before_values.get(key) for key in changed_fields},
                         "updates"       : {key: update_dict[key] for key in changed_fields},
                         "before_version": before_item.version,
                         "after_version" : before_item.version + int(touch),
                     },
-                }
-            self._log_operation_from_spec(
-                cursor, operation_log, default_item_id=item_id, default_item_type=item_type
-            )
+                )
         return True
 
     def _insert_item(self, conn: sqlite3.Connection, item: dict[str, Any]) -> None:
@@ -1430,26 +1407,29 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         row = cursor.fetchone()
         return str(row[0]) if row else None
 
-    def delete_item(
-        self, item_id: str, *, owner_id: str, operation_log: dict[str, Any] | None = None
-    ) -> bool:
-        """软删除一个匹配用户的条目；未匹配时不得触碰其附属数据。"""
+    def delete_item(self, item_id: str, *, owner_id: str, action: str | None = None) -> bool:
+        """软删除一个匹配用户的条目；未匹配时不得触碰其附属数据。给出 ``action`` 时记一条可撤销的删除日志。"""
         conn   = self.get_connection()
         cursor = conn.cursor()
 
         with conn:
+            row = cursor.execute(
+                "SELECT type FROM items WHERE id = ? AND owner_id = ? AND deleted = 0",
+                (item_id, owner_id),
+            ).fetchone()
+            if row is None:
+                return False
             now = utc_now_iso()
             cursor.execute(
                 "UPDATE items SET deleted = 1, deleted_at = ?, updated_at = ?, "
-                "version = version + 1 WHERE id = ? AND owner_id = ? AND deleted = 0",
-                (now, now, item_id, owner_id),
+                "version = version + 1 WHERE id = ?",
+                (now, now, item_id),
             )
-            if cursor.rowcount == 0:
-                return False
             self._drop_deleted_item_queues(cursor, [item_id])
-            self._log_operation_from_spec(
-                cursor, operation_log, default_item_id=item_id, default_item_type=None
-            )
+            if action:
+                self._log_operation_with_cursor(
+                    cursor, user_id=owner_id, action=action, item_type=row["type"], item_id=item_id
+                )
         return True
 
     def _sync_reminder_logs(

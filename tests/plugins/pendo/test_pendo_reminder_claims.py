@@ -485,18 +485,12 @@ def test_scheduled_retry_waits_for_lease_and_stops_after_recovery_window(db):
     )
 
 
-def test_item_update_uses_owner_type_and_version_compare_and_swap(db):
+def test_item_update_uses_owner_and_version_compare_and_swap(db):
     item_id = insert_item(db, "u1", "note", "before")
 
-    assert db.update_item(
-        item_id, {"title": "after"}, owner_id="u1", item_type="note", expected_version=0
-    )
-    assert not db.update_item(
-        item_id, {"title": "stale"}, owner_id="u1", item_type="note", expected_version=0
-    )
-    assert not db.update_item(
-        item_id, {"title": "wrong type"}, owner_id="u1", item_type="task", expected_version=1
-    )
+    assert db.update_item(item_id, {"title": "after"}, owner_id="u1", expected_version=0)
+    assert not db.update_item(item_id, {"title": "stale"}, owner_id="u1", expected_version=0)
+    assert not db.update_item(item_id, {"title": "other owner"}, owner_id="u2", expected_version=1)
     assert db.get_item(item_id, "u1").title == "after"
 
 

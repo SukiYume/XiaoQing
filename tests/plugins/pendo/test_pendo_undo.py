@@ -22,19 +22,7 @@ def test_undo_edit_marks_source_and_appends_audit_record(db):
     owner_id = "u-undo-edit-audit"
     item_id  = "note-undo-edit-audit"
     insert_item(db, owner_id, "note", "旧标题", id=item_id, content="正文")
-    assert db.update_item(
-        item_id,
-        {"title": "新标题"},
-        owner_id,
-        item_type     = "note",
-        operation_log = {
-            "user_id"  : owner_id,
-            "action"   : "edit_note",
-            "item_type": "note",
-            "item_id"  : item_id,
-            "details"  : {"old_values": {"title": "旧标题"}},
-        },
-    )
+    assert db.update_item(item_id, {"title": "新标题"}, owner_id, action="edit_note")
 
     result = db.undo_edit(owner_id)
 
@@ -84,12 +72,7 @@ def test_cross_client_edits_undo_in_order_with_versions(db, kind, fields):
 
     owner, item_id = "undo-chain", f"undo-{kind}"
     insert_item(db, owner, kind, "原始", id=item_id, **fields)
-    db.update_item(
-        item_id,
-        {"title": "聊天修改"},
-        owner,
-        operation_log={"user_id": owner, "action": f"edit_{kind}", "item_type": kind},
-    )
+    db.update_item(item_id, {"title": "聊天修改"}, owner, action=f"edit_{kind}")
     update_item(item_id, ItemUpdate(title="Web 修改", version=1), owner, db)
     assert db.undo_edit(owner)["status"] == "success"
     assert db.get_item(item_id, owner).title == "聊天修改"
@@ -101,12 +84,7 @@ def test_cross_client_edits_undo_in_order_with_versions(db, kind, fields):
 def test_undo_preserves_a_later_write_without_an_edit_log(db):
     owner, item_id = "undo-protected", "note-protected"
     insert_item(db, owner, "note", "原始", id=item_id)
-    db.update_item(
-        item_id,
-        {"title": "聊天修改"},
-        owner,
-        operation_log={"user_id": owner, "action": "edit_note", "item_type": "note"},
-    )
+    db.update_item(item_id, {"title": "聊天修改"}, owner, action="edit_note")
     db.update_item(item_id, {"title": "导入后的最新内容"}, owner)
     assert db.undo_edit(owner)["status"] == "error"
     assert db.get_item(item_id, owner).title == "导入后的最新内容"

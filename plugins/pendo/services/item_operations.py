@@ -140,7 +140,7 @@ def create_item(db: Database, owner_id: str, item_type: ItemType, fields: dict[s
         moment        = TimezoneHelper.parse(data["entry_time"], zone)
         data["title"] = f"{data['diary_date']} {moment:%H:%M} 日记"
     item = ITEM_TYPE_CLASS_MAP[item_type](**{**data, "type": item_type})
-    db.insert_item(item, operation_log={"user_id": owner_id, "action": "create", "item_type": kind})
+    db.insert_item(item, action="create")
     return item
 
 
@@ -177,12 +177,7 @@ def update_item(db: Database, item: Item, changes: dict[str, Any]) -> Item | Non
     if not updates:
         return None
     updated = db.update_item(
-        item.id,
-        updates,
-        item.owner_id,
-        expected_version = item.version,
-        item_type        = kind,
-        operation_log    = {"user_id": item.owner_id, "action": f"edit_{kind}", "item_type": kind},
+        item.id, updates, item.owner_id, expected_version=item.version, action=f"edit_{kind}"
     )
     if not updated:
         raise ItemVersionConflictException(item.id)
@@ -195,8 +190,7 @@ def delete_item(db: Database, item: Item) -> None:
     if item.type is ItemType.EVENT:
         deleted = db.delete_event_instance(item.id, item.owner_id) is not None
     else:
-        log = {"user_id": item.owner_id, "action": "delete", "item_type": item.type.value}
-        deleted = db.delete_item(item.id, owner_id=item.owner_id, operation_log=log)
+        deleted = db.delete_item(item.id, owner_id=item.owner_id, action="delete")
     if not deleted:
         raise ItemNotFoundException(item.id)
 
