@@ -113,7 +113,7 @@ async def _read_ledger(context: PluginContextProtocol) -> dict[str, Any]:
         ledger.view,
         ledgers(context),
         load_companion_config(context),
-        {"scope": context.principal.scope},
+        context.principal.scope,
         time.time(),
     )
 

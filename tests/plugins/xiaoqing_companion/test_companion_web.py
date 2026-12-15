@@ -53,11 +53,20 @@ class _Browser:
 
 
 def _schedule(app: XiaoQingApp, owner: int) -> str:
+    task = "下周一查新文章"
+    data = {
+        "kind"         : "task",
+        "request_texts": [task],
+        "chain"        : "",
+        "depth"        : 0,
+        "on_time"      : False,
+        "repeat"       : "once",
+    }
     entry = app.user_schedules.create(
         f"qq:{owner}",
         {"at": time.time() + 7200},
-        "下周一查新文章",
-        {"kind": "task", "repeat": "once"},
+        task,
+        data,
         now      = time.time(),
         limits   = UserScheduleLimits(),
         timezone = "Asia/Shanghai",
@@ -219,14 +228,16 @@ async def test_approval_requires_ownership_csrf_and_exact_body(dashboard):
         app.plugin_manager.build_context("xiaoqing_agent")
     )
     stale = Approval(
-        approval_id = "0ff1ce",
-        owner       = ME,
-        chain       = "s1",
-        name        = "xiaoqing_command",
-        args        = {"command": "/companion on"},
-        code        = "xiaoqing_companion.companion.on",
-        effect      = "write",
-        expires_at  = time.time() - 1,
+        approval_id   = "0ff1ce",
+        owner         = ME,
+        chain         = "s1",
+        name          = "xiaoqing_command",
+        args          = {"command": "/companion on"},
+        code          = "xiaoqing_companion.companion.on",
+        effect        = "write",
+        expires_at    = time.time() - 1,
+        request_texts = ["每周一帮我打开账本"],
+        keep_seconds  = 3600,
     )
     await agent_runtime.approvals.add(stale, time.time() - 60)
     expired = await browser.call("POST", "/approvals/0ff1ce", **approve)

@@ -29,8 +29,7 @@ from tests.helpers.app_test_support import (
 )
 from tests.helpers.assertions import logged_events
 from tests.helpers.asyncio_tools import wait_until
-from tests.helpers.companion_test_support import CompanionHarness
-from tests.helpers.plugin_manager_test_support import shipped_commands, shipped_service
+from tests.helpers.plugin_manager_test_support import shipped_service
 
 ME     = 10001  # 私聊里的普通用户
 FRIEND = 10002  # 另一个普通用户
@@ -549,7 +548,8 @@ async def test_forget_deletes_exactly_one_ledger(temp_app_root):
             await module.forget(scope, context)
 
 
-# /companion status 取的四个来源的替身：都按 Core 签发的主体回答，看得出拿到的是谁的那份。
+# /companion status 取的五个来源的替身：记忆页、论文反馈和 agent 按 Core 签发的主体回答，看得出拿到的是谁的
+# 那份；Pendo 说今天还有日程、此刻忙。
 MEMORY_STUB = """
 async def page(payload, context):
     scope = context.principal.scope
@@ -582,10 +582,22 @@ async def overview(payload, context):
         "schedules": [{"id": "s1", "task": "查新文章", "next_run_at": 1800000000.0, "repeat": ""}],
     }
 """
+PENDO_SUMMARY_STUB = """
+async def day_summary(payload, context):
+    return {
+        "date"                 : "2030-01-01",
+        "event_count"          : 2,
+        "upcoming"             : [{"time": "14:00", "title": "组会"}],
+        "open_tasks"           : 3,
+        "overdue_tasks"        : 1,
+        "busy_now"             : True,
+        "next_event_in_minutes": 15,
+    }
+"""
 
 
 async def _app_with_sources(temp_app_root: Path) -> XiaoQingApp:
-    """账本加上记忆、论文筛选、聊天和 agent 的替身，各自导出 /companion status 要的那项服务。"""
+    """账本加上记忆、论文筛选、聊天、agent 和 Pendo 的替身，各自导出 /companion status 要的那项服务。"""
 
     app = XiaoQingApp(temp_app_root)
     await load_shipped_plugin(app, "xiaoqing_companion")
@@ -594,6 +606,7 @@ async def _app_with_sources(temp_app_root: Path) -> XiaoQingApp:
         ("arxiv_filter", ARXIV_STUB, "arxiv.feedback", "feedback_summary"),
         ("xiaoqing_chat", CHAT_STUB, "chat.rhythm", "rhythm"),
         ("xiaoqing_agent", AGENT_STUB, "agent.overview", "overview"),
+        ("pendo", PENDO_SUMMARY_STUB, "pendo.day_summary", "day_summary"),
     ):
         await load_test_plugin(
             app,
@@ -616,6 +629,7 @@ async def test_status_gathers_what_each_plugin_keeps_for_the_callers_own_scope(
         "账本 u-2-qq-geydambr：关着（按配置的默认），还没说的素材 0 条",
         "论文反馈：相关 3 篇，不相关 1 篇",
         "节律：通常 9–10 点、21–24 点有人在（按 300 条消息）",
+        "今日日程：今天有 2 项日程（接下来：14:00 组会）；未完成待办 3 项，其中逾期 1 项",
         "定时任务：1 条，最近一条",
         "等你点头的事：1 件",
     ):
@@ -654,7 +668,7 @@ def test_tags_and_media_ride_along_and_only_the_tags_are_remembered(tmp_path):
     assert said["tags"] == ["meme", "fun"] and "media" not in said
     stored = json.loads((tmp_path / f"{private_scope(ME)}.json").read_text(encoding="utf-8"))
     assert set(stored) == {"inbox", "claims", "spoken"}
-    assert ledger.view(tmp_path, cfg, {"scope": private_scope(ME)}, NOW)["tag_outcomes"] == {
+    assert ledger.view(tmp_path, cfg, private_scope(ME), NOW)["tag_outcomes"] == {
         "meme": {"spoken": 1, "engaged": 1, "declined": 0},
         "fun" : {"spoken": 1, "engaged": 1, "declined": 0},
     }
@@ -698,20 +712,8 @@ def test_expiry_daily_window_and_verdict_wait_follow_the_clock(tmp_path):
     assert _put(tmp_path, cfg, "m4", NOW + 27 * HOUR)["reason"] == "daily_limit"
 
 
-# 状态快照取的三个来源的替身：Pendo 说此刻忙；agent 记下 Core 以谁的主体调用它（论文反馈用上面的 ARXIV_STUB，
-# 只给 u-2-qq-geydambr 本人）；答得太慢的那一版两项都等一分钟。
-PENDO_SUMMARY_STUB = """
-async def day_summary(payload, context):
-    return {
-        "date"                 : "2030-01-01",
-        "event_count"          : 2,
-        "upcoming"             : [{"time": "14:00", "title": "组会"}],
-        "open_tasks"           : 3,
-        "overdue_tasks"        : 1,
-        "busy_now"             : True,
-        "next_event_in_minutes": 15,
-    }
-"""
+# 状态快照另取 agent 的条数，替身记下 Core 以谁的主体调用它；Pendo 和论文反馈用上面的替身（论文反馈只给
+# u-2-qq-geydambr 本人）。答得太慢的那一版两项都等一分钟。
 AGENT_SUMMARY_STUB = """
 from tests.helpers.plugin_manager_test_support import PROBE
 
@@ -767,7 +769,7 @@ async def test_context_snapshot_gathers_each_source_and_skips_the_ones_that_fail
         "mail_demo": {"reply_needed": {"spoken": 1, "engaged": 1, "declined": 0}}
     }
     assert PROBE.log("agent") == [(scope, True)]
-    assert "14:00 组会" in snap["summary"] and "较忙" in snap["summary"]
+    assert all(text in snap["summary"] for text in ("14:00 组会", "较忙", "15 分钟"))
 
     # 两个来源答得太慢：每段至多等两秒、几段同时等，这两段是 None，日程照常
     PROBE.slots["delay"] = asyncio.Event()
@@ -799,13 +801,19 @@ async def test_context_snapshot_gathers_each_source_and_skips_the_ones_that_fail
     }
 
 
-# 聊天替身：记下账本经 chat.urgent_offer 告诉它的素材，等测试放行才返回。
+# 聊天替身：记下账本经 chat.urgent_offer 告诉它的素材，一直不返回；被取消时记下是哪一条。
 URGENT_STUB = """
+import asyncio
+
 from tests.helpers.plugin_manager_test_support import PROBE
 
 async def urgent_offer(payload, context):
     PROBE.log("urgent").append(payload)
-    await PROBE.slots["release"].wait()
+    try:
+        await asyncio.Event().wait()
+    except asyncio.CancelledError:
+        PROBE.log("cancelled").append(payload["offer_id"])
+        raise
 """
 
 
@@ -817,8 +825,7 @@ async def test_urgent_offers_tell_chat_without_waiting_and_are_kept_without_chat
         chat_source = URGENT_STUB,
         services    = (shipped_service("chat.urgent_offer", "urgent_offer"),),
     )
-    PROBE.slots["release"] = asyncio.Event()
-    mail                   = _companion(app, "mail_demo")
+    mail = _companion(app, "mail_demo")
 
     # 不够急的（重要度不到 0.9、两小时后才到期）不通知
     await mail.offer({**_offer(scope, "m1"), "importance": 0.8})
@@ -831,92 +838,17 @@ async def test_urgent_offers_tell_chat_without_waiting_and_are_kept_without_chat
     ]
     await mail.offer({**_offer(scope, "m3"), "importance": 0.9})
     await wait_until(lambda: len(PROBE.log("urgent")) == 2, timeout=1.0)
-    PROBE.slots["release"].set()
     told = {(payload["scope"], payload["offer_id"]) for payload in PROBE.log("urgent")}
     assert told == {(scope, offer_id) for offer_id in urgent}
+
+    # 账本关闭时还在告诉聊天的那几次当场取消（不等它们超时），素材照样留在收件箱里
+    assert PROBE.log("cancelled") == []
+    await asyncio.wait_for(app.plugin_manager.unload_plugin("xiaoqing_companion"), 2)
+    await wait_until(lambda: sorted(PROBE.log("cancelled")) == sorted(urgent), timeout=1.0)
+    await app.plugin_manager.load_plugin(app.plugins_dir / "xiaoqing_companion")
+    assert set(urgent) <= set(await _ids(_companion(app, "xiaoqing_chat"), scope))
 
     # 聊天不在：照样收下，不通知
     await app.plugin_manager.unload_plugin("xiaoqing_chat")
     assert (await mail.offer({**_offer(scope, "m5"), "importance": 1.0}))["accepted"] is True
     assert len(PROBE.log("urgent")) == 2
-
-
-async def test_shutdown_preserves_urgent_offer_for_a_private_status_followup(tmp_path):
-    import dataclasses
-    from unittest.mock import AsyncMock
-
-    from core.sdk.interfaces import PluginPrincipal
-    from core.sdk.message import PluginRequest
-    from plugins.xiaoqing_companion import main
-
-    scope         = private_scope(ME)
-    harness       = CompanionHarness(tmp_path)
-    context       = harness.context
-    context.state = {}
-    context.principal = PluginPrincipal(kind="user", user_id=ME, is_private=True)
-    context.get_command_catalog = lambda: (
-        shipped_commands("xiaoqing_companion", main.handle)[0].catalog,
-    )
-    started, cancelled = asyncio.Event(), asyncio.Event()
-
-    async def notify(payload):
-        assert payload["scope"] == scope and payload["offer_id"]
-        started.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            cancelled.set()
-
-    schedule = {
-        "event_count"          : 1,
-        "upcoming"             : [{"time": "11:00", "title": "合成约会"}],
-        "open_tasks"           : 2,
-        "overdue_tasks"        : 1,
-        "busy_now"             : True,
-        "next_event_in_minutes": 10,
-    }
-    papers               = {"relevant": 2, "irrelevant": 1}
-    context.capabilities = dataclasses.replace(
-        context.capabilities,
-        services={
-            "chat.urgent_offer": notify,
-            "chat.rhythm"      : AsyncMock(return_value={"messages": 4, "hours": [9, 10, 15]}),
-            "agent.overview"   : AsyncMock(
-                return_value={"schedules": [{"next_run_at": NOW}], "approvals": [1]}
-            ),
-            "pendo.day_summary": AsyncMock(return_value=schedule),
-            "arxiv.feedback"   : AsyncMock(return_value=papers),
-            "memory.page"      : AsyncMock(side_effect=TimeoutError("记忆暂离线")),
-        },
-        person_services={
-            "agent.summary" : AsyncMock(return_value={"schedules": 1, "approvals": 1}),
-            "arxiv.feedback": AsyncMock(return_value=papers),
-        },
-    )
-
-    async def command(args):
-        request = PluginRequest(command="companion", args=args, event={"user_id": ME})
-        return (await main.handle(request, context))[0]["data"]["text"]
-
-    assert "打开" in await command("on")
-    answer = await harness.service("mail_demo").offer({**_offer(scope, "urgent"), "importance": 1})
-    await asyncio.wait_for(started.wait(), 2)
-    await main.shutdown(context)
-    assert cancelled.is_set()
-    chat = harness.service()
-    assert await _ids(chat, scope) == [answer["id"]]
-    assert (await chat.report_outcome({"scope": scope, "spoken": [answer["id"]]}))["spoken"] == 1
-    assert (await chat.report_outcome({"scope": scope, "engaged": [answer["id"]]}))["engaged"] == 1
-    status = await command("status")
-    assert all(
-        text in status
-        for text in ["合成约会", "逾期 1 项", "9–11 点", "等你点头的事：1 件", "mail_demo"]
-    )
-    snapshot = await main.context_snapshot({"scope": scope}, context)
-    assert snapshot["busy_now"] and "10 分钟" in snapshot["summary"]
-    assert papers == snapshot["paper_feedback"] and "mail_demo" in snapshot["engagement"]
-    assert "只有 Bot 管理员" in await command(f"status {private_scope(FRIEND)}")
-    assert "关上" in await command("off")
-    assert not (await main.context_snapshot({"scope": scope}, context))["enabled"]
-    await main.forget(scope, context)
-    assert not harness.inbox(scope)

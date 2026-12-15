@@ -76,7 +76,7 @@ def _tally(groups: dict[str, dict[str, int]], key: str, item: Mapping[str, Any])
     group = groups.setdefault(key, {"spoken": 0, "engaged": 0, "declined": 0})
     group["spoken"] += 1
     for verdict in VERDICTS:
-        if item.get(verdict):
+        if item[verdict]:
             group[verdict] += 1
 
 
@@ -104,7 +104,7 @@ def read(directory: Path, scope: str, now: float) -> dict[str, Any]:
     tag_outcomes: dict[str, dict[str, int]]            = {}
     for item in ledger["spoken"]:
         _tally(outcomes.setdefault(item["source"], {}), item["kind"], item)
-        for tag in item.get("tags") or ():
+        for tag in item["tags"]:
             _tally(tag_outcomes, tag, item)
     ledger["outcomes"]     = outcomes
     ledger["tag_outcomes"] = tag_outcomes
@@ -147,7 +147,7 @@ def _weight(ledger: Mapping[str, Any], offer: Mapping[str, Any]) -> float:
 
     group      = ledger["outcomes"].get(offer["source"], {}).get(offer["kind"], {})
     tag_groups = ledger["tag_outcomes"]
-    seen       = [tag_groups[tag] for tag in offer.get("tags") or () if tag in tag_groups]
+    seen       = [tag_groups[tag] for tag in offer["tags"] if tag in tag_groups]
     tag_factor = 2 * sum(map(_rate, seen)) / len(seen) if seen else 1.0
     return float(offer["importance"] * _rate(group) * tag_factor)
 
@@ -199,10 +199,10 @@ def _text(fields: Mapping[str, Any], field: str, limit: int, required: bool, lab
 def _offer_record(payload: Mapping[str, Any], now: float) -> dict[str, Any]:
     """把递来的素材整理成收件箱里的一条；字段不合约定时抛出 ``PayloadError``，写明是哪个字段。
 
-    ``source`` 是 Core 写进载荷的调用方插件名。``importance`` 是 [0, 1] 的数，省略时
-    ``DEFAULT_IMPORTANCE``；``due_at``（事情发生或截止的时刻）和 ``expires_at``（过了就不再说）是 Unix 秒，
-    可以省略。``tags`` 是主题标签的列表，省略时为空；``media`` 是 ``{"path": 本地图片路径, "caption": 说明}``，
-    省略时为 None。
+    ``source`` 是 ``offer`` 入口按 ``context.caller`` 写进载荷的调用方插件名。``importance`` 是 [0, 1]
+    的数，省略时 ``DEFAULT_IMPORTANCE``；``due_at``（事情发生或截止的时刻）和 ``expires_at``（过了就不再说）
+    是 Unix 秒，可以省略。``tags`` 是主题标签的列表，省略时为空；``media`` 是
+    ``{"path": 本地图片路径, "caption": 说明}``，省略时为 None。
     """
 
     record = {"id": secrets.token_hex(6), "source": str(payload["caller"]), "offered_at": now}
@@ -289,8 +289,7 @@ def offer(
         spoken_recent = sum(
             1
             for item in ledger["spoken"]
-            if item["source"] == record["source"]
-            and float(item.get("offered_at", item["spoken_at"])) > recent
+            if item["source"] == record["source"] and item["offered_at"] > recent
         )
         remaining_daily = max(0, cfg.max_offers_per_source_per_day - spoken_recent)
         leaving         = _overflow(ledger, same, remaining_daily, now)
@@ -383,17 +382,14 @@ def claim(
     return {"enabled": True, "claimed": claimed, "token": token}
 
 
-def view(
-    directory: Path, cfg: CompanionConfig, payload: Mapping[str, Any], now: float
-) -> dict[str, Any]:
-    """一本账给它的主人看的样子：``{"scope", "enabled", "default", "offers", "outcomes", "tag_outcomes"}``。
+def view(directory: Path, cfg: CompanionConfig, scope: str, now: float) -> dict[str, Any]:
+    """``scope`` 这本账给它的主人看的样子：``{"scope", "enabled", "default", "offers", "outcomes", "tag_outcomes"}``。
 
     ``default`` 为真表示自己没设过开关、按配置的默认；``offers`` 是排好序的收件箱（关着时也列出
     之前收下的，在途的也在内），``outcomes`` 是近 30 天的 ``{来源插件: {种类: {"spoken", "engaged", "declined"}}}``，
     ``tag_outcomes`` 是近 30 天的 ``{标签: {"spoken", "engaged", "declined"}}``。
     """
 
-    scope  = ledger_scope(payload)
     ledger = read(directory, scope, now)
     return {
         "scope"       : scope,
@@ -449,7 +445,7 @@ def report_outcome(
             ledger["spoken"].append(
                 {
                     **kept,
-                    "tags"     : item.get("tags", []),
+                    "tags"     : item["tags"],
                     "spoken_at": now,
                     **dict.fromkeys(VERDICTS, False),
                 }
@@ -461,7 +457,7 @@ def report_outcome(
             item
             for item in ledger["spoken"]
             if item["spoken_at"] > now - VERDICT_WAIT_SECONDS
-            and not any(item.get(name) for name in VERDICTS)
+            and not any(item[name] for name in VERDICTS)
         ]
         for item in waiting:
             verdict = next((name for name, ids in verdicts.items() if item["id"] in ids), None)
@@ -534,14 +530,12 @@ def migrate_owner(directory: Path, migration: OwnerMigration) -> int:
     if not source.exists():
         return 0
     old   = _load(directory, migration.source_scope)
-    count = len(old.get("inbox", [])) + len(old.get("spoken", [])) + int("enabled" in old)
+    count = len(old["inbox"]) + len(old["spoken"]) + int("enabled" in old)
     if migration.merge:
         main = _load(directory, migration.target_scope)
         for key in ("inbox", "spoken"):
-            main[key] = list(
-                {row["id"]: row for row in [*old.get(key, []), *main.get(key, [])]}.values()
-            )
-        main["claims"] = {**old.get("claims", {}), **main.get("claims", {})}
+            main[key] = list({row["id"]: row for row in [*old[key], *main.get(key, [])]}.values())
+        main["claims"] = {**old["claims"], **main.get("claims", {})}
         if "enabled" in old:
             main.setdefault("enabled", old["enabled"])
         migration.json(target, main)
