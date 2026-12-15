@@ -10,7 +10,7 @@ import {
     reopenWithDraft,
 } from '../components/form.js';
 import { renderCustomSelect, initCustomSelects } from '../components/custom_select.js';
-import { errorMessage, isoDate, isValidDateInput, pad2, parseDate, previewText } from '../utils/format.js';
+import { errorMessage, isoDate, isValidDateInput, pad2, parseDate, previewText, wordCount } from '../utils/format.js';
 import { formatClock, fromFormTime, nowInUserTimeZone, todayInUserTimeZone, toFormTime } from '../utils/timezone.js';
 import { MOOD_LABELS, moodIcon, pixelIcon, weatherIcon } from '../utils/icons.js';
 import { categoryColors } from '../utils/palette.js';
@@ -112,10 +112,6 @@ function parseMonthInput(value) {
     if (year < DIARY_YEAR_START || year > DIARY_YEAR_END) return null;
     if (month < 1 || month > 12) return null;
     return { year, month };
-}
-
-function diaryWordCount(item) {
-    return Array.from(item.content.trim()).length;
 }
 
 // 记录时间缺省时取创建时间，与后端日记排序一致。
@@ -314,7 +310,7 @@ function renderCalendarPanel(entries) {
                         .map((day) => {
                             const list       = entries.get(day.key) || [];
                             const first      = list[0];
-                            const totalWords = list.reduce((sum, item) => sum + diaryWordCount(item), 0);
+                            const totalWords = list.reduce((sum, item) => sum + wordCount(item.content), 0);
                             const metric = list.length > 1 ? `${list.length} 篇 ${totalWords} 字` : `${totalWords} 字`;
                             const meta = list.length === 1 ? compactDiaryCellLabel(first) : '';
                             const copy = meta ? `${metric} ${meta}` : metric;
@@ -466,7 +462,7 @@ function renderEntryCard(item) {
                         <span>${escapeHtml(formatClock(itemEntryTimestamp(item)))}</span>
                         <span>${weatherIcon(item.weather)}${escapeHtml(item.weather || '未记录天气')}</span>
                         ${item.location ? `<span>${pixelIcon('pin')}${escapeHtml(item.location)}</span>` : ''}
-                        <span>${diaryWordCount(item)} 字</span>
+                        <span>${wordCount(item.content)} 字</span>
                         ${item.is_favorite ? '<span>收藏</span>' : ''}
                     </div>
                 </div>
@@ -525,7 +521,7 @@ function renderMonthStream() {
                                     <strong>${item.mood ? moodIcon(item.mood) : pixelIcon('diary')}${escapeHtml(item.title || previewText(item.content, 18))}</strong>
                                     <span>${escapeHtml(previewText(item.content, 70))}</span>
                                 </span>
-                                <span class="diary-stream-words">${diaryWordCount(item)} 字</span>
+                                <span class="diary-stream-words">${wordCount(item.content)} 字</span>
                             </button>`,
                             )
                             .join('')}
@@ -642,7 +638,7 @@ export function openDiaryViewModal(item) {
             ${item.weather ? `<span class="tag diary-view-chip">${weatherIcon(item.weather)}${escapeHtml(item.weather)}</span>` : ''}
             ${item.location ? `<span class="tag diary-view-chip">${pixelIcon('pin')}${escapeHtml(item.location)}</span>` : ''}
             ${item.is_favorite ? '<span class="tag diary-view-chip">收藏</span>' : ''}
-            <span class="tag diary-view-chip">${diaryWordCount(item)} 字</span>
+            <span class="tag diary-view-chip">${wordCount(item.content)} 字</span>
         </div>
         ${renderTemplateAnswers(item.template_answers)}
         <div class="diary-view-content">${escapeHtml(item.content)}</div>

@@ -11,7 +11,7 @@ import {
 } from '../components/form.js';
 import { renderPagination } from '../components/pagination.js';
 import { initCustomSelects, renderFilterSelect } from '../components/custom_select.js';
-import { errorMessage, isValidDateInput, previewText, textValue } from '../utils/format.js';
+import { errorMessage, isValidDateInput, previewText, textValue, wordCount } from '../utils/format.js';
 import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
 import { formatDateTime, formatMonthDay } from '../utils/timezone.js';
 import { bindEnterAction, createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
@@ -76,10 +76,6 @@ function tagsFromInput(value) {
 
 function idListFromInput(value) {
     return uniqueTextList(textValue(value).split(/[,，\s]+/));
-}
-
-function noteWordCount(note) {
-    return Array.from(note.content.trim()).length;
 }
 
 // 只支持页面需要的 Markdown 子集。先转义原文，再添加受控标签，避免正文注入 HTML。
@@ -496,7 +492,7 @@ function renderSpotlight(note) {
                 </span>
                 <span class="card notes-spotlight-stat">
                     <span class="notes-spotlight-stat-label">内容长度</span>
-                    <span class="readout notes-spotlight-stat-value">${noteWordCount(note)} 字</span>
+                    <span class="readout notes-spotlight-stat-value">${wordCount(note.content)} 字</span>
                 </span>
             </span>
         </button>
@@ -506,7 +502,7 @@ function renderSpotlight(note) {
 function renderNoteRow(note, index) {
     const preview   = previewText(note.content, 96);
     const date      = formatMonthDay(note.updated_at);
-    const wordCount = noteWordCount(note);
+    const words     = wordCount(note.content);
     const title     = note.title || '(无标题)';
     return `
         <button class="note-card note-row" type="button" data-open-note="${escapeHtml(note.id)}"
@@ -523,14 +519,14 @@ function renderNoteRow(note, index) {
                     ${renderNoteTags(note.tags, 3)}
                     <span class="note-row-footer-sep">·</span>
                     <span class="note-row-footer-meta">${escapeHtml(date)}</span>
-                    <span class="note-row-footer-meta">${wordCount} 字</span>
+                    <span class="note-row-footer-meta">${words} 字</span>
                 </span>
             </span>
             <span class="note-row-side">
                 <span class="note-row-order">${String(index + 1).padStart(2, '0')}</span>
                 <span class="note-row-meta">
                     <span>${escapeHtml(date)}</span>
-                    <span>${wordCount} 字</span>
+                    <span>${words} 字</span>
                 </span>
             </span>
         </button>

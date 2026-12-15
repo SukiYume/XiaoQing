@@ -57,6 +57,11 @@ export function previewText(value, maxLength = 100) {
     return characters.length <= maxLength ? text : `${characters.slice(0, maxLength).join('')}...`;
 }
 
+/** 正文的字数：按字符计，服务端存的正文已去掉首尾空白。 */
+export function wordCount(text) {
+    return Array.from(text).length;
+}
+
 /** 在 length 个点里均匀取至多 maxCount 个下标，首尾必取，用于图表横轴标签。 */
 export function evenIndexes(length, maxCount) {
     const count = Math.min(length, maxCount);
