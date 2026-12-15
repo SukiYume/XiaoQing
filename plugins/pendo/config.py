@@ -87,20 +87,23 @@ DIARY_TEMPLATES = {
     },
 }
 
-DIARY_MOODS = [
-    {"id": "happy", "label": "开心", "emoji": "😊"},
-    {"id": "calm", "label": "平静", "emoji": "😌"},
-    {"id": "excited", "label": "兴奋", "emoji": "🤩"},
-    {"id": "sad", "label": "难过", "emoji": "😢"},
-    {"id": "angry", "label": "生气", "emoji": "😠"},
-    {"id": "tired", "label": "疲惫", "emoji": "😴"},
-    {"id": "anxious", "label": "焦虑", "emoji": "😰"},
-    {"id": "grateful", "label": "感恩", "emoji": "🙏"},
-    {"id": "neutral", "label": "普通", "emoji": "😐"},
-]
+# 日记心情 → (表情, 本地规则判断心情时的基础分)
+DIARY_MOODS = {
+    "happy"   : ("😊", 6),
+    "calm"    : ("😌", 5),
+    "excited" : ("🤩", 8),
+    "sad"     : ("😢", 5),
+    "angry"   : ("😠", 3),
+    "tired"   : ("😴", 4),
+    "anxious" : ("😰", 3),
+    "grateful": ("🙏", 7),
+    "neutral" : ("😐", 5),
+}
+MOOD_EMOJIS      = {mood: emoji for mood, (emoji, _score) in DIARY_MOODS.items()}
+MOOD_BASE_SCORES = {mood: score for mood, (_emoji, score) in DIARY_MOODS.items()}
 
-MOOD_EMOJIS = {row["id"]: row["emoji"] for row in DIARY_MOODS}
-MOOD_WORDS  = {
+# 本地规则判断心情时数的关键词
+MOOD_WORDS = {
     "positive": [
         "开心",
         "高兴",
@@ -146,18 +149,6 @@ MOOD_WORDS  = {
     "anxious" : ["焦虑", "担心", "紧张", "不安", "慌"],
     "grateful": ["感恩", "感谢", "珍惜", "幸运", "被照顾"],
 }
-MOOD_BASE_SCORES = {
-    "happy"   : 6,
-    "sad"     : 5,
-    "calm"    : 5,
-    "excited" : 8,
-    "angry"   : 3,
-    "tired"   : 4,
-    "anxious" : 3,
-    "grateful": 7,
-    "neutral" : 5,
-}
-
 # 记账分类配置
 LEDGER_EXPENSE_CATEGORIES = [
     {"id": "food", "name": "餐饮", "icon": "🍜"},

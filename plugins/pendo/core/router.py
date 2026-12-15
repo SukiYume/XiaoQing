@@ -7,7 +7,7 @@ from typing import Any, Final, cast
 from core.sdk.router import CommandCatalogNode, resolve_catalog_invocation
 from core.shared.log import LogEvent
 
-from ..config import DIARY_TEMPLATES, PendoConfig
+from ..config import DIARY_MOODS, DIARY_TEMPLATES, PendoConfig
 from ..utils.settings_utils import PLUGIN_SETTINGS_HELP_LINES
 from .types import CommandMessage
 
@@ -146,7 +146,7 @@ HELP_MAP = {
         "📔 日记 (Diary)",
         "• /pendo diary add [日期] <内容> [weather:xxx] [location:xxx] [mood:happy] [score:1-10] [tags:a,b] [favorite:true]",
         "  - 无日期则写今天；同一天可写多篇独立条目，按记录时间排序",
-        "  - 心情可用: happy/calm/excited/sad/angry/tired/anxious/grateful/neutral",
+        f"  - 心情可用: {'/'.join(DIARY_MOODS)}",
         "  - weather/location 可加引号写空格；favorite 也可写 fav",
         "  - 例: /pendo diary add 2026-05-01 今天跑步5公里 weather:晴 location:操场 mood:happy score:8 tags:运动,复盘 favorite:true",
         "• /pendo diary template [编号|名称] - 模板引导写日记",
