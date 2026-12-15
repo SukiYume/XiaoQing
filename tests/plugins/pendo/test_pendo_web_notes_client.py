@@ -169,10 +169,6 @@ def test_note_form_validates_payload_and_prevents_duplicate_create_or_edit():
             category: '学习',
             tags: ['阅读', 'READING'],
             related_items: ['task/1', 'event/2'],
-            references: [
-                { kind: 'item', id: 'task/1' },
-                { kind: 'item', id: 'event/2' },
-            ],
             content: '正文',
         });
         assert.ok(!('ignored' in createPayload));

@@ -801,13 +801,11 @@ function openNoteFormModal(note = null) {
             showToast('请填写标题或内容', 'warning');
             return;
         }
-        const relatedItems = idListFromInput(data.related_items);
-        const payload      = {
+        const payload = {
             title,
             category: textValue(data.category).trim(),
             tags: tagsFromInput(data.tags),
-            related_items: relatedItems,
-            references: relatedItems.map((id) => ({ kind: 'item', id })),
+            related_items: idListFromInput(data.related_items),
             content: textValue(data.content),
         };
         saving = true;
