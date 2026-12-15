@@ -19,7 +19,11 @@ from .llm.decorations import strip_junk_tail, tame_decorations
 from .llm.gateway import complete_raw
 from .llm.media_evidence import event_has_current_image, media_part_is_readable
 from .llm.postprocess import check_reply, join_reply, process_llm_response
-from .llm.prompt_builder import build_earlier_context_block, build_prompt_messages
+from .llm.prompt_builder import (
+    SKIP_TURN_MARK,
+    build_earlier_context_block,
+    build_prompt_messages,
+)
 from .media.marker_resolver import (
     COMMON_BUILTIN_STICKER_LABELS,
     ResolvedMarker,
@@ -108,6 +112,7 @@ def _build_attempt_messages(
         media_candidates = plan.media_candidates,
         life_block       = plan.life_block,
         open_loop_block  = plan.open_loop_block,
+        addressed        = turn.forced,
     )
     if check_hint:
         messages.append({"role": "user", "content": check_hint})
@@ -317,6 +322,10 @@ async def generate_reply_draft(turn: SmalltalkTurn) -> ReplyDraft | None:
         if result is None:
             return None
         raw, images_seen = result
+        if not turn.forced and SKIP_TURN_MARK in raw:
+            # 群里没叫她的一句，她听完决定不接。
+            log.info(LogEvent("reply.skip", chat_id=turn.hctx.chat_id))
+            return None
         draft  = await _resolve_candidate_draft(plan, raw)
         reason = "请给出可以直接发送的内容。"
         if draft is not None:

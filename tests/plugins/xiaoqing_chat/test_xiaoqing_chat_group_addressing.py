@@ -26,6 +26,7 @@ from tests.helpers import group_scope, private_scope
 from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import settings_context
 from tests.helpers.xiaoqing_chat_test_support import (
+    GROUP_GATE_CLOSED,
     GROUP_GATE_OPEN,
     ScriptedChatModel,
     ack_reply_delivery,
@@ -239,6 +240,64 @@ async def test_group_turns_addressed_to_her_get_a_direct_reply(
     result, model = await _run_group_turn(mock_context, sample_group_event, text, entry)
     assert len(model.calls_of("reply")) == 1
     assert result == [{"type": "text", "data": {"text": "接话内容"}}]
+
+
+@pytest.mark.parametrize(("speaker", "taken_up"), [(2, True), (3, False)])
+async def test_only_the_member_she_answered_counts_as_talking_back_to_her(
+    mock_context, sample_group_event, speaker, taken_up
+):
+    """她刚回了甲：甲紧接着说的算在接她的话，不掷骰子也接；乙紧接着说的照常掷骰子（这里必不接）。"""
+
+    from plugins.xiaoqing_chat.handlers import handle_smalltalk
+
+    model = ScriptedChatModel(reply="接话内容")
+    scripted_chat_context(mock_context, model, GROUP_GATE_CLOSED)
+    chat_id = group_scope(67890)
+    store   = bound_state(mock_context).memory_store
+    now     = time.time()
+    store.append(chat_id, role="user", name="甲", user_id=2, ts=now - 30, content="周末去哪玩好")
+    store.append(
+        chat_id,
+        role          = "assistant",
+        name          = "小青",
+        ts            = now - 20,
+        content       = "去爬山吧，天气正好",
+        source_plugin = "xiaoqing_chat",
+    )
+    event = chat_message_event(
+        sample_group_event,
+        "爬哪座",
+        user_id = speaker,
+        sender  = {"user_id": speaker, "name": "甲" if speaker == 2 else "乙"},
+    )
+
+    result = await handle_smalltalk(PluginRequest(text="爬哪座", event=event), mock_context)
+    if result:
+        await ack_reply_delivery(result)
+    await settle_chat_background(mock_context, model)
+    assert bool(result) is taken_up
+
+
+async def test_a_group_line_she_decides_not_to_take_up_gets_no_reply(
+    mock_context, sample_group_event
+):
+    """没叫她的一句，她听完决定不接：不发消息、不再重试，这句照样记进聊天记录。"""
+
+    from plugins.xiaoqing_chat.handlers import handle_smalltalk
+    from plugins.xiaoqing_chat.llm.prompt_builder import SKIP_TURN_MARK
+
+    model = ScriptedChatModel(reply=SKIP_TURN_MARK)
+    _group_chat_context(mock_context, model)
+    event = chat_message_event(sample_group_event, "周六几点集合来着")
+
+    assert (
+        await handle_smalltalk(PluginRequest(text="周六几点集合来着", event=event), mock_context)
+        == []
+    )
+    await settle_chat_background(mock_context, model)
+    assert len(model.calls_of("reply")) == 1
+    recorded = bound_state(mock_context).memory_store.get(group_scope(67890))
+    assert [render_stored_message(message) for message in recorded] == ["周六几点集合来着"]
 
 
 async def _run_group_turn(mock_context, sample_group_event, text: str, entry: str):

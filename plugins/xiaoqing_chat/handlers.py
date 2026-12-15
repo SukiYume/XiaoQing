@@ -507,7 +507,11 @@ _FOLLOW_UP_WINDOW_SECONDS = 120.0
 async def _group_audience(
     text: str, event: dict[str, Any], hctx: HandlerContext
 ) -> tuple[bool, bool]:
-    """返回是否在叫别的群友、是否紧接着她的发言；已确认叫她的消息不经过这里。"""
+    """返回是否在叫别的群友、是否在接她刚才的话；已确认叫她的消息不经过这里。
+
+    接她的话：紧跟在她的发言后面，而且说话的就是她刚才回的那个人（她先开口时谁接都算）。
+    别人紧跟着她说的多半在接别人的话或换了话题，照常掷骰子。
+    """
     if other_mentions(event) or reply_message_ids(event):
         return True, False
     recent = await hctx.state.memory_store.get_recent_async(hctx.chat_id, max_items=30)
@@ -518,13 +522,19 @@ async def _group_audience(
     ):
         return True, False
     current = event.get("message_id")
-    for msg in reversed(recent):
-        if current is not None and msg.role == "user" and msg.message_id == current:
-            continue
-        return False, is_conversation_reply(
-            msg
-        ) and time.time() - msg.ts <= _FOLLOW_UP_WINDOW_SECONDS
-    return False, False
+    earlier = [
+        msg
+        for msg in recent
+        if not (current is not None and msg.role == "user" and msg.message_id == current)
+    ]
+    if (
+        not earlier
+        or not is_conversation_reply(earlier[-1])
+        or time.time() - earlier[-1].ts > _FOLLOW_UP_WINDOW_SECONDS
+    ):
+        return False, False
+    answered = next((msg for msg in reversed(earlier[:-1]) if msg.role == "user"), None)
+    return False, answered is None or str(answered.user_id) == sender
 
 
 def _apply_routine(event: dict[str, Any], hctx: HandlerContext) -> float:

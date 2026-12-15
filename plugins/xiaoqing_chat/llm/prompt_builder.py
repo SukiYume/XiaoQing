@@ -78,6 +78,8 @@ _NO_MEDIA_DIRECTIVE = (
     "这一条只发文字。聊天记录里的 `[图片：...]`、`[表情包：...]` 是读出来的摘要，"
     "回复里不写这类方括号，也不把表情的名字当成字打在句尾。"
 )
+# 群里没叫她的一句，她选择不接时只输出这个标记，这一轮不发消息。
+SKIP_TURN_MARK = "[不接]"
 
 
 def _format_message_time(ts: float) -> str:
@@ -317,14 +319,22 @@ def recent_length_note(history: Sequence[StoredMessage], current_text: str) -> s
 
 
 def _current_turn_target_block(
-    *, sender: str, current_text: str, parts: Sequence[dict[str, Any]], bot_name: str
+    *,
+    sender: str,
+    current_text: str,
+    parts: Sequence[dict[str, Any]],
+    bot_name: str,
+    addressed: bool,
 ) -> str:
+    """这一轮要接的话；``addressed`` 为假时是群里没叫她、她在旁边听到的一句。"""
+
     if all(part["kind"] == "text" for part in parts) and is_bare_name_call(current_text, bot_name):
         # 像被人喊了一声那样应一下：结合刚才在聊什么和自己此刻的状态，不必问“有事吗”。
         return f"现在{sender}喊了你一声，没说别的事。引起了你的注意"
+    notice = "引起了你的注意" if addressed else "这句没在叫你，你在旁边听到了"
     if not parts:
         text = current_text.strip()
-        return f"现在{sender}说的：{text}。引起了你的注意" if text else ""
+        return f"现在{sender}说的：{text}。{notice}" if text else ""
 
     text_parts   : list[str] = []
     media_markers: list[str] = []
@@ -354,7 +364,7 @@ def _current_turn_target_block(
     speaking   = "对你说的" if addressed_to_bot else "说的"
 
     if not has_media:
-        return f"现在{sender}{speaking}：{text_part or current_text.strip()}。引起了你的注意"
+        return f"现在{sender}{speaking}：{text_part or current_text.strip()}。{notice}"
 
     kind_set = set(media_kinds)
     if kind_set == {"image"}:
@@ -371,10 +381,10 @@ def _current_turn_target_block(
             sender=sender, kind_set=kind_set, media_markers=media_markers
         )
         if media_only_block:
-            return media_only_block + "。引起了你的注意"
-        return f"现在{sender}发送的{media_noun}：{media_part}。引起了你的注意"
+            return f"{media_only_block}。{notice}"
+        return f"现在{sender}发送的{media_noun}：{media_part}。{notice}"
     direction = "对你" if addressed_to_bot else ""
-    return f"现在{sender}发送了{media_noun}：{media_part}，并{direction}说：{text_part}。引起了你的注意"
+    return f"现在{sender}发送了{media_noun}：{media_part}，并{direction}说：{text_part}。{notice}"
 
 
 def build_dialogue_prompt(
@@ -608,6 +618,7 @@ def _local_definitions_block(dialogue: str, current_text: str) -> str:
 def build_prompt_messages(
     *,
     is_private: bool,
+    addressed: bool,
     bot_name: str,
     sender_name: str,
     history: Sequence[StoredMessage],
@@ -629,6 +640,8 @@ def build_prompt_messages(
     life_block: str                          = "",
     open_loop_block: str                     = "",
 ) -> list[dict[str, str]]:
+    """``addressed`` 为假时这句是群里没叫她的话：接不接由她，不接时只输出 ``SKIP_TURN_MARK``。"""
+
     bot_name = resolve_bot_name(bot_name)
     sender = sender_name.strip() if sender_name else "用户"
     now = describe_now()
@@ -690,7 +703,11 @@ def build_prompt_messages(
         if has_plugin_notes
         else "",
         _current_turn_target_block(
-            sender=sender, current_text=current_text, parts=parts, bot_name=bot_name
+            sender       = sender,
+            current_text = current_text,
+            parts        = parts,
+            bot_name     = bot_name,
+            addressed    = addressed,
         ),
         recent_question_endings_note(dialogue_history),
         recent_style_note([*earlier_history, *dialogue_history]),
@@ -700,7 +717,12 @@ def build_prompt_messages(
         if reaction_prompts
         else "",
         # 最终输出契约保持最高任务优先级，避免风格偏好覆盖严格输出范围。
-        f"回复给 {sender}，交付范围以最新用户原话为准。用户限定只输出指定内容时，"
+        (
+            f"回复给 {sender}"
+            if addressed
+            else f"接不接由你，不接就只输出 {SKIP_TURN_MARK}；接的话回复给 {sender}"
+        )
+        + "，交付范围以最新用户原话为准。用户限定只输出指定内容时，"
         "完整回复仅包含该内容，省略额外的引导、解释和寒暄。其余情况按任务需要组织内容。",
     ]
     user_prompt = re.sub(r"\n{3,}", "\n\n", "\n\n".join(b for b in user_blocks if b).strip())
