@@ -133,6 +133,18 @@ def amount_filter_cents(value: float) -> int:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+def amount_range_cents(
+    amount_min: float | None, amount_max: float | None
+) -> tuple[int | None, int | None]:
+    """金额筛选的下限和上限（元）换成非负整数分；下限大于上限时返回 422。"""
+
+    minimum = amount_filter_cents(amount_min) if amount_min is not None else None
+    maximum = amount_filter_cents(amount_max) if amount_max is not None else None
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise HTTPException(status_code=422, detail="amount_min cannot exceed amount_max")
+    return minimum, maximum
+
+
 def ledger_filters(
     transaction_type: str | None,
     account_name: str | None,
@@ -146,10 +158,8 @@ def ledger_filters(
     transaction_type = normalize_choice_query(
         transaction_type, LEDGER_TRANSACTION_TYPES, "transaction_type"
     )
-    minimum_cents = amount_filter_cents(amount_min) if amount_min is not None else None
-    maximum_cents = amount_filter_cents(amount_max) if amount_max is not None else None
-    if minimum_cents is not None and maximum_cents is not None and minimum_cents > maximum_cents:
-        raise HTTPException(status_code=422, detail="amount_min cannot exceed amount_max")
+    minimum_cents, maximum_cents = amount_range_cents(amount_min, amount_max)
+    # 数据库的金额筛选按元收值，自己再换成分
     filters = {
         "transaction_type"    : transaction_type,
         "account_name"        : clean_optional_text(account_name),

@@ -16,7 +16,7 @@ from ..analytics.notes_overview import build_notes_overview
 from ..analytics.stats_overview import build_stats_overview
 from ..analytics.task_overview import build_task_overview
 from ..deps import get_current_user, get_db
-from ..utils import clean_optional_text, currency_query, parse_day_range
+from ..utils import amount_range_cents, clean_optional_text, currency_query, parse_day_range
 
 router     = APIRouter()
 JsonObject = dict[str, Any]
@@ -78,17 +78,17 @@ def stats_overview(
 
 @router.get("/stats/ledger/insights")
 def ledger_visual_insights(
-    transaction_type: Annotated[TransactionType | None, Query()] = None,
-    category: TextQuery                                          = None,
-    account_name: TextQuery                                      = None,
-    start_date: DateQuery                                        = None,
-    end_date: DateQuery                                          = None,
-    amount_min: Annotated[float | None, Query(ge=0)] = None,
-    amount_max: Annotated[float | None, Query(ge=0)] = None,
-    compare_mode: CompareMode = "previous_period",
-    currency: str | None      = None,
-    owner_id: str             = Depends(get_current_user),
-    db: Database              = Depends(get_db),
+    transaction_type: TransactionType | None = None,
+    category: TextQuery                      = None,
+    account_name: TextQuery                  = None,
+    start_date: DateQuery                    = None,
+    end_date: DateQuery                      = None,
+    amount_min: float | None                 = None,
+    amount_max: float | None                 = None,
+    compare_mode: CompareMode                = "previous_period",
+    currency: str | None                     = None,
+    owner_id: str                            = Depends(get_current_user),
+    db: Database                             = Depends(get_db),
 ) -> JsonObject:
     """返回账本页视觉卡片所需的紧凑洞察。"""
 
@@ -98,8 +98,7 @@ def ledger_visual_insights(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         start_date, end_date = start_day.isoformat(), end_day.isoformat()
-    if amount_min is not None and amount_max is not None and amount_min > amount_max:
-        raise HTTPException(status_code=422, detail="amount_min 不能大于 amount_max")
+    amount_min_cents, amount_max_cents = amount_range_cents(amount_min, amount_max)
 
     return {
         "ok"  : True,
@@ -111,8 +110,8 @@ def ledger_visual_insights(
             account_name     = clean_optional_text(account_name),
             start_date       = start_date,
             end_date         = end_date,
-            amount_min       = amount_min,
-            amount_max       = amount_max,
+            amount_min_cents = amount_min_cents,
+            amount_max_cents = amount_max_cents,
             compare_mode     = compare_mode,
             currency         = currency_query(currency) or "CNY",
         ),

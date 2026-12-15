@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from typing import Any, Literal
 
 from ...services.db import CURRENCY_CODE_SQL, Database
-from ..utils import amount_filter_cents, bucket_slots
+from ..utils import bucket_slots
 
 JsonObject      = dict[str, Any]
 SqlParams       = list[str | int]
@@ -36,8 +36,8 @@ class LedgerFilters:
     account_name    : str | None             = None
     start_date      : str | None             = None
     end_date        : str | None             = None
-    amount_min      : float | None           = None
-    amount_max      : float | None           = None
+    amount_min_cents: int | None             = None
+    amount_max_cents: int | None             = None
 
 
 def build_ledger_where(filters: LedgerFilters) -> tuple[list[str], SqlParams]:
@@ -62,12 +62,12 @@ def build_ledger_where(filters: LedgerFilters) -> tuple[list[str], SqlParams]:
     if filters.end_date:
         where.append("ledger_date <= ?")
         params.append(filters.end_date)
-    if filters.amount_min is not None:
+    if filters.amount_min_cents is not None:
         where.append("amount_cents >= ?")
-        params.append(amount_filter_cents(filters.amount_min))
-    if filters.amount_max is not None:
+        params.append(filters.amount_min_cents)
+    if filters.amount_max_cents is not None:
         where.append("amount_cents <= ?")
-        params.append(amount_filter_cents(filters.amount_max))
+        params.append(filters.amount_max_cents)
     return where, params
 
 
@@ -227,8 +227,8 @@ def build_ledger_insights(
     account_name: str | None                 = None,
     start_date: str | None                   = None,
     end_date: str | None                     = None,
-    amount_min: float | None                 = None,
-    amount_max: float | None                 = None,
+    amount_min_cents: int | None             = None,
+    amount_max_cents: int | None             = None,
     compare_mode: CompareMode                = "previous_period",
     currency: str                            = "CNY",
 ) -> JsonObject:
@@ -242,8 +242,8 @@ def build_ledger_insights(
         account_name     = account_name,
         start_date       = start_date,
         end_date         = end_date,
-        amount_min       = amount_min,
-        amount_max       = amount_max,
+        amount_min_cents = amount_min_cents,
+        amount_max_cents = amount_max_cents,
     )
     conn = db.get_connection()
 
