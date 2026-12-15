@@ -61,7 +61,7 @@ class _JobCancelled(Exception):
     """任务被取消，用来结束读写协程组。"""
 
 
-def _extract_image_paths(value: Any, *, max_items: int = 100, _depth: int = 0) -> list[str]:
+def _extract_image_paths(value: Any, *, max_items: int, _depth: int = 0) -> list[str]:
     if max_items <= 0 or _depth > 16:
         return []
     paths: list[str] = []

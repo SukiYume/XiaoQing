@@ -195,7 +195,7 @@ async def request_json(session: Any, method: str, url: str, **kwargs: Any) -> An
 class TokenAccount:
     """授权失败时续期；只读接口可重试一次，设备动作保持单次提交。"""
 
-    def __init__(self, session: Any, token: dict[str, Any], refresh: Refresh | None = None):
+    def __init__(self, session: Any, token: dict[str, Any], refresh: Refresh | None):
         self.session = session
         self.token   = token
         self.refresh = refresh
