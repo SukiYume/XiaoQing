@@ -17,7 +17,12 @@ from ..core.router import TOP_LEVEL_REDIRECTS, help_section
 from ..core.types import CommandMessage
 from ..models.item import ItemType, TaskItem, TaskStatus
 from ..utils.db_ops import DbOpsMixin
-from ..utils.formatters import UNSAFE_CONTROL_RE, ItemFormatter, single_line_text
+from ..utils.formatters import (
+    UNSAFE_CONTROL_RE,
+    ItemFormatter,
+    check_length,
+    single_line_text,
+)
 from ..utils.identifiers import public_id
 from ..utils.time_utils import (
     CALENDAR_KEYWORDS,
@@ -104,9 +109,7 @@ def _task_field(value: str, label: str, limit: int, validate: Callable[[str], st
     if UNSAFE_CONTROL_RE.search(value):
         raise ValueError(f"{label}包含不允许的控制字符")
     normalized = value.strip().lstrip("#") if validate is validate_tag else " ".join(value.split())
-    if len(normalized) > limit:
-        raise ValueError(f"{label}不能超过 {limit} 字")
-    return validate(normalized)
+    return validate(check_length(normalized, label, limit))
 
 
 def _validate_task_title(value: str) -> str:

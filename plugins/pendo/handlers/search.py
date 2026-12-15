@@ -22,6 +22,7 @@ from ..utils.formatters import (
     TYPE_NAMES,
     UNSAFE_CONTROL_RE,
     ItemFormatter,
+    check_length,
     collection_node_title,
     single_line_text,
 )
@@ -167,16 +168,6 @@ class SearchHandler:
         return item_type or inferred_type
 
     @staticmethod
-    def _bounded_filter_value(value: str, label: str, max_length: int) -> str:
-        """校验用于精确匹配的文本筛选，禁止静默截断。"""
-        normalized = value.strip()
-        if UNSAFE_CONTROL_RE.search(normalized):
-            raise ValueError(f"{label}包含不允许的控制字符")
-        if len(normalized) > max_length:
-            raise ValueError(f"{label}不能超过 {max_length} 字")
-        return normalized
-
-    @staticmethod
     def _apply_date_filter(filters: SearchFilters, range_value: str, user_now: datetime) -> None:
         start, end = parse_time_range(range_value, user_now)
         date_field = _DATE_FIELD_BY_TYPE.get(str(filters.get("type") or ""), "created_at")
@@ -201,7 +192,7 @@ class SearchHandler:
             category_limit = (
                 MAX_LEDGER_CATEGORY_CHARS if item_type == "ledger" else MAX_CATEGORY_CHARS
             )
-            filters[category_key] = cls._bounded_filter_value(category, "分类筛选", category_limit)
+            filters[category_key] = check_length(category.strip(), "分类筛选", category_limit)
         if transaction_type := raw_filters.get("transaction_type"):
             filters["transaction_type"] = transaction_type.casefold()
         for key, label, limit in (
@@ -209,9 +200,9 @@ class SearchHandler:
             ("merchant", "商户筛选", MAX_LEDGER_MERCHANT_CHARS),
         ):
             if value := raw_filters.get(key):
-                filters[key] = cls._bounded_filter_value(value, label, limit)
+                filters[key] = check_length(value.strip(), label, limit)
         if tag := raw_filters.get("tags"):
-            bounded_tag     = cls._bounded_filter_value(tag, "标签筛选", MAX_TAG_CHARS)
+            bounded_tag     = check_length(tag.strip(), "标签筛选", MAX_TAG_CHARS)
             filters["tags"] = validate_tag(bounded_tag)
         if range_value := raw_filters.get("range"):
             cls._apply_date_filter(filters, range_value, user_now)

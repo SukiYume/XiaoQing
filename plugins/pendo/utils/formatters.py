@@ -14,6 +14,14 @@ def single_line_text(value: Any) -> str:
     return " ".join(text.split())
 
 
+def check_length(text: str, label: str, limit: int) -> str:
+    """命令参数超过 ``limit`` 字时报错，错误里写明是哪个字段（``label``）；不截断。"""
+
+    if len(text) > limit:
+        raise ValueError(f"{label}不能超过 {limit} 字")
+    return text
+
+
 def collection_node_title(collection_title: Any, node_title: Any) -> str:
     """集合标题和节点标题合成“集合 · 节点”；重复日程两者相同时只写一次。"""
 
