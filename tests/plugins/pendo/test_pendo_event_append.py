@@ -22,7 +22,7 @@ def _handler(db) -> tuple[EventHandler, ScriptedAi]:
     context = pendo_context(capabilities=PluginCapabilities(ai=ai))
     parser = AIParser(context=context, db=db)
     # 速率限制器是整个进程共用的类属性，这里换成不限速的实例，让各用例互不影响
-    parser._rate_limiter = RateLimiter(max_calls=1000)
+    parser._rate_limiter = RateLimiter(max_calls=1000, time_window=60)
     return EventHandler(db, parser, ReminderService(db)), ai
 
 

@@ -151,9 +151,7 @@ class ItemFormatter:
         return " ".join(f"#{tag}" for tag in tags)
 
     @staticmethod
-    def format_time_range(
-        start_time: str | None, end_time: str | None = None, *, tz: tzinfo
-    ) -> str:
+    def format_time_range(start_time: str | None, end_time: str | None, *, tz: tzinfo) -> str:
         """同日显示时分，跨日的结束时间包含日期。"""
         if not start_time:
             return ""
@@ -173,10 +171,10 @@ class ItemFormatter:
         return start_str
 
     @staticmethod
-    def truncate_content(content: str, max_length: int = 50, suffix: str = "...") -> str:
-        """超过字符上限时截断并添加后缀。"""
+    def truncate_content(content: str, max_length: int) -> str:
+        """超过 ``max_length`` 字时截断并加上省略号。"""
         if not content:
             return ""
         if len(content) <= max_length:
             return content
-        return content[:max_length] + suffix
+        return content[:max_length] + "..."

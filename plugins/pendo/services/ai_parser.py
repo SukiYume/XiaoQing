@@ -95,7 +95,7 @@ def analyze_diary_mood_rule(content: str) -> tuple[str, int]:
 class RateLimiter:
     """按用户维护滑动时间窗的轻量速率限制器。"""
 
-    def __init__(self, max_calls: int = 10, time_window: int = 60) -> None:
+    def __init__(self, max_calls: int, time_window: int) -> None:
         """初始化速率限制器
 
         Args:

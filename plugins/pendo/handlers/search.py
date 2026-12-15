@@ -291,7 +291,7 @@ class SearchHandler(DbOpsMixin):
             title = collection_node_title(single_line_text(collection_title), title)
         if not title:
             title = single_line_text(item.content) or "无标题"
-        return ItemFormatter.truncate_content(title, _SEARCH_TITLE_MAX_CHARS, "...")
+        return ItemFormatter.truncate_content(title, _SEARCH_TITLE_MAX_CHARS)
 
     @staticmethod
     def _format_item_heading(item: SearchItem, title: str) -> str:
@@ -357,7 +357,7 @@ class SearchHandler(DbOpsMixin):
         self,
         item: SearchItem,
         query: str,
-        collection_title: str | None = None,
+        collection_title: str | None,
         *,
         display_timezone: tzinfo,
     ) -> str:
@@ -388,7 +388,7 @@ class SearchHandler(DbOpsMixin):
                 snippet = f"{snippet}..."
             return snippet
 
-        return ItemFormatter.truncate_content(content, preview_len, "...")
+        return ItemFormatter.truncate_content(content, preview_len)
 
     def _get_item_time_info(self, item: SearchItem, display_timezone: tzinfo) -> str:
         """获取条目的时间信息"""

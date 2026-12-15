@@ -264,7 +264,7 @@ def _show_help_overview(root: CommandCatalogNode) -> str:
     return "\n".join(lines)
 
 
-def render_help(root: CommandCatalogNode, subcommand: str = "") -> str:
+def render_help(root: CommandCatalogNode, subcommand: str) -> str:
     """显示帮助信息；``subcommand`` 非空时显示对应命令或操作的帮助。"""
 
     subcommand = subcommand.lower().strip()

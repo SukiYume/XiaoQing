@@ -683,8 +683,8 @@ class TaskHandler(DbOpsMixin):
         index: int,
         *,
         display_timezone: tzinfo,
-        indent: str            = "",
-        include_schedule: bool = True,
+        indent: str,
+        include_schedule: bool,
     ) -> list[str]:
         """格式化一条列表记录，统一图标、标题、时间和 ID。"""
         status_icon   = ItemFormatter.format_status_icon(task.status.value)

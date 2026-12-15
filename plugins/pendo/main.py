@@ -438,7 +438,7 @@ def _build_command_router(context) -> CommandRouter:
 
 
 async def _record_metric(
-    context: PluginContextProtocol, name: str, duration: float, is_error: bool = False
+    context: PluginContextProtocol, name: str, duration: float, is_error: bool
 ) -> None:
     await context.metrics.record_plugin_execution("pendo", name, duration, is_error=is_error)
 

@@ -1152,7 +1152,7 @@ class LedgerHandler(DbOpsMixin):
 
     @staticmethod
     def _format_category_breakdown(
-        title: str, amounts: dict[str, int], total_cents: int, label: str = "¥"
+        title: str, amounts: dict[str, int], total_cents: int, label: str
     ) -> str:
         if not amounts:
             return ""
