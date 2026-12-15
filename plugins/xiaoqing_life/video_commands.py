@@ -377,7 +377,6 @@ class WatchJob:
             "title"           : item.title,
             "url"             : item.url,
             "uploader"        : item.uploader,
-            "duration_s"      : item.duration_s,
             "gist"            : summary[:160],
             "reaction"        : "",
             "activity"        : watching.VIDEO_WATCH,

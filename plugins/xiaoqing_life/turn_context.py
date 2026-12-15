@@ -262,10 +262,10 @@ def episode_line(
     gist = episode["gist"]
     if len(normalize_for_match(gist)) >= 2:
         parts.append(f"讲的是：{gist[:180]}")
-    if episode.get("highlight"):
+    if episode["highlight"]:
         where = _HIGHLIGHT_WHERE.get(episode["highlight_from"], "里面有一句")
         parts.append(f"{where}：「{episode['highlight']}」")
-    if retell and episode.get("highlight"):
+    if retell and episode["highlight"]:
         feeling = _FEELING_WORDS.get(episode["feeling"], "")
         if feeling:
             parts.append(feeling)
@@ -571,9 +571,7 @@ def share_candidates(
         key   = episode["id"]
         here  = heard_here(episode, req)
         liked = episode["feeling"] in ("like", "mixed") and episode["reaction"]
-        if key in req["exclude"] or not (
-            here or liked or episode["share"] or episode.get("highlight")
-        ):
+        if key in req["exclude"] or not (here or liked or episode["share"] or episode["highlight"]):
             continue
         line = episode_line(episode, moment, cfg, link=True, here=here, retell=True)
         candidates.append(

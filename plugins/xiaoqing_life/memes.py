@@ -220,30 +220,18 @@ def _active(store: LifeStore) -> list[dict[str, Any]]:
 
 
 def _changes(store: LifeStore) -> list[tuple[float, dict[str, Any]]]:
-    """合并上架、撤销的顺序。旧记录时间相同时按 SHA 分配相邻浮点游标。"""
+    """上架和撤销按导出游标排出的先后；游标由 ``_next_cursor`` 发出，互不相同。"""
 
-    rows = []
-    for record in store.memes.values():
-        field = "approved_at" if record["status"] == "ready" else "revoked_at"
-        stamp = record.get("export_cursor") or record.get(field) or 0
-        if stamp > 0 and record["status"] in ("ready", "off", "evicted"):
-            rows.append((stamp, record))
-    rows.sort(key=lambda row: (row[0], row[1]["sha256"]))
-    previous = 0.0
-    for index, (stamp, record) in enumerate(rows):
-        if stamp <= previous:
-            stamp                   = math.nextafter(previous, math.inf)
-            record["export_cursor"] = stamp
-            rows[index]             = (stamp, record)
-        previous = stamp
-    if previous > store.state.get("meme_change_cursor", 0):
-        store.state["meme_change_cursor"] = previous
+    rows = [
+        (record["export_cursor"], record)
+        for record in store.memes.values()
+        if record["export_cursor"] > 0 and record["status"] in ("ready", "off", "evicted")
+    ]
+    rows.sort(key=lambda row: row[0])
     return rows
 
 
 def _next_cursor(store: LifeStore, now: float) -> float:
-    if "meme_change_cursor" not in store.state:
-        _changes(store)
     previous                          = store.state.get("meme_change_cursor", 0)
     stamp                             = max(now, math.nextafter(previous, math.inf))
     store.state["meme_change_cursor"] = stamp
@@ -405,9 +393,6 @@ async def export_page(store: LifeStore, payload: dict[str, Any], now: float) -> 
     next_since = since
     images = 0
     for stamp, record in changes:
-        if (record.get("export_cursor") or stamp) != stamp:
-            next_since = stamp
-            continue
         if record["status"] != "ready":
             if len(revoked) == MAX_REVOKED:
                 break
@@ -423,10 +408,7 @@ async def export_page(store: LifeStore, payload: dict[str, Any], now: float) -> 
             data = await asyncio.to_thread(path.read_bytes)
         except FileNotFoundError:
             continue
-        if (
-            record["status"] != "ready"
-            or (record.get("export_cursor") or record["approved_at"]) != stamp
-        ):
+        if record["status"] != "ready" or record["export_cursor"] != stamp:
             continue
         record["last_exported"] = now
         memes.append(

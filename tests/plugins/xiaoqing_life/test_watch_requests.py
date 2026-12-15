@@ -291,12 +291,10 @@ def _episode(store, at_time: float, **extra: Any) -> dict[str, Any]:
         "highlight"       : "",
         "auto"            : False,
         "term_keys"       : [],
-        "dense_moment"    : "",
         "thread_id"       : "",
         "tags"            : [],
         "depth"           : "watched",
         "subtitle_partial": False,
-        "duration_s"      : 6000,
         **extra,
     }
     store.episodes.append(episode)

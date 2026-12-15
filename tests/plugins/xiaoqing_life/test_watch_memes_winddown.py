@@ -182,6 +182,7 @@ async def test_export_pagination_revocation_and_switches(store):
             "status"       : "ready",
             "created_at"   : NOW,
             "approved_at"  : NOW + n,
+            "export_cursor": NOW + n,
             "last_exported": 0.0,
         }
     first = await memes.export_page(store, {"since": 0, "limit": 2}, NOW + 100)
