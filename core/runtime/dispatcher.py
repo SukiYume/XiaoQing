@@ -20,7 +20,7 @@ from core.sdk.address import (
     channel_name,
     format_scope,
 )
-from core.sdk.delivery import CommandOutcome, DeliveryReceipt, DeliverySegments
+from core.sdk.delivery import CommandOutcome, DeliverySegments
 from core.sdk.execution import (
     PluginExecutionClosed,
     PluginExecutionOverloaded,
@@ -49,6 +49,7 @@ from core.sdk.public_errors import command_error, log_public_error, public_error
 from core.sdk.router import (
     CommandCatalogNode,
     CommandRouter,
+    CommandSpec,
     command_access,
     resolve_catalog_invocation,
 )
@@ -192,7 +193,7 @@ class Dispatcher:
         self._bot_name_pattern = compile_bot_name_pattern(self._bot_name)
         self._prefixes         = configured_command_prefixes(config)
 
-        # 静音管理：{group_id: unmute_time}
+        # 静音中的群：{群范围: 解除静音的 Unix 秒}
         self._muted_groups: dict[str, float] = {}
 
     async def handle_event(self, event: CanonicalEvent) -> list[dict[str, Any]]:
@@ -209,7 +210,7 @@ class Dispatcher:
     def _parse(self, event: dict[str, Any]) -> MessageContext | None:
         """解析消息事件；Bot 自己发出的消息返回 ``None``，防止循环触发。"""
 
-        self_id = str(event["self_id"] or "")
+        self_id = event["self_id"] or ""
         user_id = event["user_id"]
         if user_id == self_id:
             return None
@@ -315,9 +316,10 @@ class Dispatcher:
                 await self._call_provider(self.plugin_registry.provider("url"), "handle", ctx) or []
             )
         if command.is_only_bot_name:
-            return await self._dispatch_to_provider(
-                ctx, "call_bot_name_only", random.choice(constants.DEFAULT_BOT_NAME_RESPONSES_LIST)
-            )
+            reply = await self._call_provider(provider, "call_bot_name_only", ctx)
+            if reply is None:
+                return [text_segment(random.choice(constants.DEFAULT_BOT_NAME_RESPONSES_LIST))]
+            return reply
         if ctx.cached_session is not None:
             reply = await self._try_handle_session(ctx, ctx.cached_session)
             if reply is not None:
@@ -325,14 +327,13 @@ class Dispatcher:
         if resolved:
             return await self._execute_command(resolved, ctx) or []
         if command.has_command_prefix and command.clean_text[:1].isalpha():
-            word = self._truncate_text(
-                command.clean_text.split()[0], max_len=_UNKNOWN_COMMAND_PREVIEW_CHARS
-            )
+            word = self._truncate_text(command.clean_text.split()[0])
             logger.info(LogEvent("command.unknown", command=word))
             return [text_segment(f"❓ 未知命令: /{word}\n💡 输入 /help 查看可用命令")]
         if self.is_muted(ctx.group_id):
             return []
-        return await self._dispatch_to_provider(ctx, "handle_smalltalk")
+        reply = await self._call_provider(provider, "handle_smalltalk", ctx)
+        return [] if reply is None else reply
 
     def _principal_for_event(self, ctx: MessageContext) -> PluginPrincipal:
         return self.identity_service.issue_user_principal(
@@ -346,7 +347,7 @@ class Dispatcher:
 
     async def _execute_command(
         self,
-        resolved: tuple[Any, str],
+        resolved: tuple[CommandSpec, str],
         ctx: MessageContext,
         *,
         session_manager: SessionManager | None = None,
@@ -436,13 +437,14 @@ class Dispatcher:
             return command_error("命令为空")
         resolved = self.router.resolve(text)
         if resolved is None:
-            safe_cmd = self._truncate_text(text.split()[0], max_len=_UNKNOWN_COMMAND_PREVIEW_CHARS)
+            safe_cmd = self._truncate_text(text.split()[0])
             return command_error(f"❓ 未知命令: /{safe_cmd}")
         spec, _args = resolved
         if spec.plugin in excluded_plugins:
             return command_error(f"不能从这里调用 /{spec.name}")
 
         is_private = group_id is None
+        channel    = channel_name(channel_id)
 
         # 事件正文保留命令前缀，与用户直接发送时一致；插件会据此区分命令与会话输入。
         raw_text               = f"{used}{text}"
@@ -452,6 +454,7 @@ class Dispatcher:
         if not is_private and group_role in {"owner", "admin", "member"}:
             sender["role"] = group_role
         event: dict[str, Any] = {
+            "channel_id"            : channel,
             "post_type"             : "message",
             "message_type"          : "private" if is_private else "group",
             "user_id"               : user_id,
@@ -483,13 +486,8 @@ class Dispatcher:
         )
         # 命令在一次性的会话空间里执行：插件看不到用户正在进行的交互，命令新开的会话
         # 也不会替换用户原有会话或接走用户之后的消息。
-        sandbox                 = SessionManager()
-        channel                 = channel_name(channel_id)
-        ctx.event["channel_id"] = channel
-        with (
-            channel_context(channel),
-            log_scope(ctx.request_id),
-        ):
+        sandbox = SessionManager()
+        with channel_context(channel), log_scope(ctx.request_id):
             result = await self._execute_command(resolved, ctx, session_manager=sandbox)
             opened = await sandbox.peek(user_id, group_id)
             if opened is not None:
@@ -499,16 +497,13 @@ class Dispatcher:
             note = text_segment(
                 "（这条命令停在了等待回复的交互步骤，操作没有完成，会话已结束。请改用一次性写法，比如补全参数或使用跳过确认的选项；需要发起人决定的，先把情况告诉发起人。）"
             )
-            receipt       = getattr(result, "delivery_receipt", None)
-            prior_outcome = getattr(result, "command_outcome", None)
-            result        = DeliverySegments(
+            outcome = getattr(result, "command_outcome", None)
+            result  = DeliverySegments(
                 [*result, note],
-                receipt if isinstance(receipt, DeliveryReceipt) else None,
-                outcome=(
-                    replace(prior_outcome, state="incomplete")
-                    if isinstance(prior_outcome, CommandOutcome)
-                    else CommandOutcome("incomplete")
-                ),
+                getattr(result, "delivery_receipt", None),
+                outcome=CommandOutcome("incomplete")
+                if outcome is None
+                else replace(outcome, state="incomplete"),
             )
         return result
 
@@ -631,20 +626,9 @@ class Dispatcher:
             return True
         return False
 
-    async def _dispatch_to_provider(
-        self, ctx: MessageContext, method_name: str, default_response: str | None = None
-    ) -> list[dict[str, Any]]:
-        provider = self._get_smalltalk_provider()
-        reply    = await self._call_provider(provider, method_name, ctx)
-        if reply is not None:
-            return reply
-        return [text_segment(default_response)] if default_response else []
-
     async def _call_provider(
         self, provider: str, method_name: str, ctx: MessageContext
     ) -> list[dict[str, Any]] | None:
-        if not provider:
-            return None
         plugin = self.plugin_registry.get(provider)
         if not plugin or not hasattr(plugin.module, method_name):
             return None
@@ -685,8 +669,8 @@ class Dispatcher:
         )
 
     @staticmethod
-    def _truncate_text(text: str, max_len: int) -> str:
-        """把过长的文本截短后用于回复里的回显。"""
-        if len(text) > max_len:
-            return text[:max_len] + "..."
+    def _truncate_text(text: str) -> str:
+        """把过长的命令词截短后用于回复里的回显。"""
+        if len(text) > _UNKNOWN_COMMAND_PREVIEW_CHARS:
+            return text[:_UNKNOWN_COMMAND_PREVIEW_CHARS] + "..."
         return text
