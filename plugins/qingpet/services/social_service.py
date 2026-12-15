@@ -269,19 +269,19 @@ class SocialService:
         )
         return True, self._game_reply(text, settlement)
 
+    def _dice_outcome(self, _pet: Pet, _opponent: Pet | None) -> MinigameOutcome:
+        """掷骰子：双方各掷一个六面骰，点数大的赢，相同为平局。"""
+        player_dice = random.randint(1, 6)
+        pet_dice    = random.randint(1, 6)
+        sign        = (player_dice > pet_dice) - (player_dice < pet_dice)
+        return self._duel_outcome("dice", sign, player_dice=player_dice, pet_dice=pet_dice)
+
     def play_dice(
         self, user_id: str, group_id: int, *, message_id: str | None = None
     ) -> tuple[bool, str]:
         """与宠物掷骰子，并原子结算冷却和奖励。"""
-
-        def outcome_factory(_pet: Pet, _opponent: Pet | None) -> MinigameOutcome:
-            player_dice = random.randint(1, 6)
-            pet_dice    = random.randint(1, 6)
-            sign        = (player_dice > pet_dice) - (player_dice < pet_dice)
-            return self._duel_outcome("dice", sign, player_dice=player_dice, pet_dice=pet_dice)
-
         settlement = self._settle_minigame(
-            "dice", user_id, group_id, outcome_factory, message_id=message_id
+            "dice", user_id, group_id, self._dice_outcome, message_id=message_id
         )
         if not settlement.success:
             return False, settlement.reason
@@ -294,6 +294,39 @@ class SocialService:
         )
         return True, self._game_reply(text, settlement)
 
+    @staticmethod
+    def _race_outcome(pet: Pet, opponent: Pet | None) -> MinigameOutcome:
+        """赛跑：速度是 1–100 的随机数加精力的五分之一（自己按扣掉赛跑消耗后的精力），
+        活泼的宠物再加 10，速度高的赢，相同为平局。"""
+        if opponent is None:
+            raise RuntimeError("race opponent disappeared")
+        config       = MINIGAME_CONFIG["race"]
+        energy_cost  = config["energy_cost"]
+        my_speed     = random.randint(1, 100) + (pet.energy - energy_cost) // 5
+        target_speed = random.randint(1, 100) + opponent.energy // 5
+        if pet.personality == PetPersonality.LIVELY:
+            my_speed += 10
+        if opponent.personality == PetPersonality.LIVELY:
+            target_speed += 10
+        if my_speed > target_speed:
+            coins       = config["win_coins"]
+            exp         = config["win_exp"]
+            outcome_key = "win"
+        elif my_speed == target_speed:
+            coins       = config["second_coins"]
+            exp         = config["draw_exp"]
+            outcome_key = "draw"
+        else:
+            coins       = config["lose_coins"]
+            exp         = config["lose_exp"]
+            outcome_key = "lose"
+        return MinigameOutcome(
+            requested_coins = coins,
+            experience      = exp,
+            energy_cost     = energy_cost,
+            payload         = {"result": outcome_key, "offered_coins": coins > 0},
+        )
+
     def race_pet(
         self, user_id: str, target_user_id: str, group_id: int, *, message_id: str | None = None
     ) -> tuple[bool, str]:
@@ -301,45 +334,14 @@ class SocialService:
         if user_id == target_user_id:
             return False, "不能跟自己的宠物赛跑"
 
-        config = MINIGAME_CONFIG["race"]
-
-        def outcome_factory(pet: Pet, opponent: Pet | None) -> MinigameOutcome:
-            if opponent is None:
-                raise RuntimeError("race opponent disappeared")
-            energy_cost  = config["energy_cost"]
-            my_speed     = random.randint(1, 100) + (pet.energy - energy_cost) // 5
-            target_speed = random.randint(1, 100) + opponent.energy // 5
-            if pet.personality == PetPersonality.LIVELY:
-                my_speed += 10
-            if opponent.personality == PetPersonality.LIVELY:
-                target_speed += 10
-            if my_speed > target_speed:
-                coins       = config["win_coins"]
-                exp         = config["win_exp"]
-                outcome_key = "win"
-            elif my_speed == target_speed:
-                coins       = config["second_coins"]
-                exp         = config["draw_exp"]
-                outcome_key = "draw"
-            else:
-                coins       = config["lose_coins"]
-                exp         = config["lose_exp"]
-                outcome_key = "lose"
-            return MinigameOutcome(
-                requested_coins = coins,
-                experience      = exp,
-                energy_cost     = energy_cost,
-                payload         = {"result": outcome_key, "offered_coins": coins > 0},
-            )
-
         settlement = self._settle_minigame(
             "race",
             user_id,
             group_id,
-            outcome_factory,
+            self._race_outcome,
             message_id       = message_id,
             opponent_user_id = target_user_id,
-            minimum_energy   = config["energy_cost"],
+            minimum_energy   = MINIGAME_CONFIG["race"]["energy_cost"],
         )
         if not settlement.success:
             return False, settlement.reason
