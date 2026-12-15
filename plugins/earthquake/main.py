@@ -575,17 +575,22 @@ async def _download_figure(context: PluginContextProtocol, figure_url: str) -> P
     return cast(Path, await run_sync(_validate_and_store_figure, context, response))
 
 
-async def _render_cards(context: PluginContextProtocol, cards: Sequence[_PreparedCard]) -> Segments:
-    async def render_figure(prepared: _PreparedCard) -> Path | None:
-        if not prepared.figure_url:
-            return None
-        try:
-            return await _download_figure(context, prepared.figure_url)
-        except Exception as exc:
-            _report_failure(context, exc, "earthquake.download_image")
-            return None
+async def _render_figure(context: PluginContextProtocol, prepared: _PreparedCard) -> Path | None:
+    """下载一条快讯的配图；没有配图或下载失败时返回 ``None``，快讯只发文字。"""
 
-    figure_paths = await gather_bounded((render_figure(prepared) for prepared in cards), limit=3)
+    if not prepared.figure_url:
+        return None
+    try:
+        return await _download_figure(context, prepared.figure_url)
+    except Exception as exc:
+        _report_failure(context, exc, "earthquake.download_image")
+        return None
+
+
+async def _render_cards(context: PluginContextProtocol, cards: Sequence[_PreparedCard]) -> Segments:
+    figure_paths = await gather_bounded(
+        (_render_figure(context, prepared) for prepared in cards), limit=3
+    )
     output: Segments = []
     for prepared, file_path in zip(cards, figure_paths, strict=True):
         output.append(text(prepared.clean_text))

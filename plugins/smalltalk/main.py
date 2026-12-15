@@ -234,13 +234,13 @@ async def _qa_data_locked(snapshot: _Snapshot) -> dict[str, list[str]]:
 
 
 async def _save(snapshot: _Snapshot, document: Any, data: Any) -> None:
-    """把 ``document`` 写入快照文件，写完再把 ``data`` 发布为内存快照；取消时等写盘结束再传播。"""
+    """把 ``document`` 写入快照文件，写完再把 ``data`` 发布为内存快照。
 
-    async def commit() -> None:
-        await run_sync(_write_json, snapshot.path, document)
-        snapshot.data = data
+    调用方用 ``await_owned`` 等它做完：取消时写盘和发布都结束后再传播，内存快照不会落后于文件。
+    """
 
-    await await_owned(commit())
+    await run_sync(_write_json, snapshot.path, document)
+    snapshot.data = data
 
 
 async def _record_qa_audit(context: PluginContextProtocol, operation: str, question: str) -> None:
@@ -259,7 +259,7 @@ async def _record_qa_audit(context: PluginContextProtocol, operation: str, quest
             if snapshot.data is None:
                 snapshot.data = await asyncio.to_thread(_read_audit_file, snapshot.path)
             entries = [*snapshot.data, entry][-MAX_AUDIT_ENTRIES:]
-            await _save(snapshot, {"entries": entries}, entries)
+            await await_owned(_save(snapshot, {"entries": entries}, entries))
     except Exception as exc:
         log_public_error(context, exc, component="smalltalk.qa_audit")
 
@@ -331,7 +331,7 @@ async def _add_qa(context: PluginContextProtocol, args: str) -> Segments:
             if len(data) == MAX_QUESTIONS:
                 return command_error("当前会话的问答库已达上限。")
             data[question] = [answer]
-        await _save(snapshot, data, data)
+        await await_owned(_save(snapshot, data, data))
     await _record_qa_audit(context, "add", question)
     return command_result("对话添加成功了！")
 
@@ -381,7 +381,7 @@ async def _remove_qa(context: PluginContextProtocol, args: str) -> Segments:
             removed_count = len(data.pop(question))
             operation     = "remove_question"
             result        = segments(f"对话“{question}”及其 {removed_count} 个回答已删除。")
-        await _save(snapshot, data, data)
+        await await_owned(_save(snapshot, data, data))
     await _record_qa_audit(context, operation, question)
     return command_result(result)
 

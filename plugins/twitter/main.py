@@ -509,6 +509,20 @@ async def _fetch_media_bytes(url: str, context: PluginContextProtocol) -> bytes 
     return response.body
 
 
+def _store_image(save_dir: Path, content: bytes) -> Path | bool:
+    """校验图片并按内容哈希存进缓存；新存入时返回路径，已经有了或超出缓存预算时返回假。"""
+
+    suffix = validate_image_bytes(
+        content, limits=_IMAGE_LIMITS, format_extensions=_IMAGE_FORMAT_EXTENSIONS
+    ).extension
+    filename = hashlib.sha256(content).hexdigest() + suffix
+    path, created = BoundedFileCache(save_dir, IMAGE_CACHE_LIMITS).put_if_absent(filename, content)
+    if path is None or not created:
+        return False
+    log.info(LogEvent("image.downloaded", filename=filename))
+    return path
+
+
 async def _download_image(
     url: str, save_dir: Path, context: PluginContextProtocol
 ) -> Path | bool | None:
@@ -517,26 +531,12 @@ async def _download_image(
     if not _is_allowed_media_url(url):
         log.warning(LogEvent("media.url_rejected"))
         return None
-
-    def store(content: bytes) -> Path | bool:
-        suffix = validate_image_bytes(
-            content, limits=_IMAGE_LIMITS, format_extensions=_IMAGE_FORMAT_EXTENSIONS
-        ).extension
-        filename = hashlib.sha256(content).hexdigest() + suffix
-        path, created = BoundedFileCache(save_dir, IMAGE_CACHE_LIMITS).put_if_absent(
-            filename, content
-        )
-        if path is None or not created:
-            return False
-        log.info(LogEvent("image.downloaded", filename=filename))
-        return path
-
     try:
         content = await _fetch_media_bytes(_original_media_url(url), context)
         if content is None:
             log.warning(LogEvent("media.fetch_failed"))
             return None
-        return await asyncio.to_thread(store, content)
+        return await asyncio.to_thread(_store_image, save_dir, content)
     except _UPSTREAM_ERRORS as exc:
         log.warning(LogEvent("media.fetch_failed", error=exc))
         return None

@@ -22,7 +22,12 @@ from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import PluginContextProtocol, Segments, image, run_sync, text
 from core.sdk.router import get_context_command_root
 from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
-from core.shared.bounded_http import SafeHttpError, UnsafeUrlError, fetch_public_bytes
+from core.shared.bounded_http import (
+    BoundedHttpResponse,
+    SafeHttpError,
+    UnsafeUrlError,
+    fetch_public_bytes,
+)
 from core.shared.image_validation import (
     WEB_IMAGE_FORMAT_EXTENSIONS,
     WEB_IMAGE_MIME_FORMATS,
@@ -310,6 +315,21 @@ def _photo_caption(
     return "\n".join(lines)
 
 
+def _store_photo(
+    cache: BoundedFileCache, digest: str, response: BoundedHttpResponse
+) -> Path | None:
+    """校验下载到的静态图，按校验出的格式加扩展名存进缓存。"""
+
+    info = validate_image_bytes(
+        response.body,
+        limits            = _IMAGE_LIMITS,
+        format_extensions = WEB_IMAGE_FORMAT_EXTENSIONS,
+        expected_format   = WEB_IMAGE_MIME_FORMATS[response.media_type or ""],
+        allow_animation   = False,
+    )
+    return cache.put(f"{digest}{info.extension}", response.body)
+
+
 async def _download_photo(photo: FlickrPhoto, context: PluginContextProtocol) -> Path:
     digest = hashlib.sha256(photo.media_url.encode("utf-8")).hexdigest()
     cache  = BoundedFileCache(context.data_dir / "images", _IMAGE_CACHE_LIMITS)
@@ -330,18 +350,7 @@ async def _download_photo(photo: FlickrPhoto, context: PluginContextProtocol) ->
     )
     if response is None:
         raise SafeHttpError("Flickr image download returned no response")
-
-    def store() -> Path | None:
-        info = validate_image_bytes(
-            response.body,
-            limits            = _IMAGE_LIMITS,
-            format_extensions = WEB_IMAGE_FORMAT_EXTENSIONS,
-            expected_format   = WEB_IMAGE_MIME_FORMATS[response.media_type or ""],
-            allow_animation   = False,
-        )
-        return cache.put(f"{digest}{info.extension}", response.body)
-
-    stored = await run_sync(store)
+    stored = await run_sync(_store_photo, cache, digest, response)
     if stored is None:
         raise OSError("Flickr image cache rejected the payload")
     return stored

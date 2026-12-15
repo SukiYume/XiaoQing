@@ -174,24 +174,26 @@ def _parse_frb(name: str, info: object) -> FRBData | None:
     )
 
 
+def _cached_catalog(context: PluginContextProtocol) -> dict[str, Any] | None:
+    """内存里还没过期的目录；没有或已过期时返回 ``None``。"""
+
+    cached = context.state.get(_CHIME_CACHE_KEY)
+    if cached is None or cached["expires_at"] <= asyncio.get_running_loop().time():
+        return None
+    data: dict[str, Any] = cached["data"]
+    return data
+
+
 async def fetch_chime_repeaters(
     context: PluginContextProtocol, *, force_refresh: bool = False
 ) -> dict[str, Any] | None:
     """通过旧版官方 JSON 端点读取目录，并合并并发的冷缓存请求。"""
 
     loop = asyncio.get_running_loop()
-
-    def cached_data() -> dict[str, Any] | None:
-        cached = context.state.get(_CHIME_CACHE_KEY)
-        if cached is None or cached["expires_at"] <= loop.time():
-            return None
-        data: dict[str, Any] = cached["data"]
-        return data
-
-    if not force_refresh and (data := cached_data()) is not None:
+    if not force_refresh and (data := _cached_catalog(context)) is not None:
         return data
     async with _CATALOG_FETCH_LOCK:
-        if not force_refresh and (data := cached_data()) is not None:
+        if not force_refresh and (data := _cached_catalog(context)) is not None:
             return data
         try:
             log.debug(LogEvent("catalog.fetch.start"))

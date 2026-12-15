@@ -29,6 +29,7 @@ from core.sdk.router import resolve_context_subcommand
 from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
 from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
+    BoundedHttpResponse,
     SafeHttpError,
     UnsafeUrlError,
     fetch_public_bytes,
@@ -88,6 +89,18 @@ def _require_https_display_url(url: str) -> str:
     return url
 
 
+def _store_image(cache: BoundedFileCache, stem: str, fetched: BoundedHttpResponse) -> Path | None:
+    """校验下载到的图片，按校验出的格式加扩展名存进缓存。"""
+
+    validated = validate_image_bytes(
+        fetched.body,
+        limits            = IMAGE_LIMITS,
+        format_extensions = WEB_IMAGE_FORMAT_EXTENSIONS,
+        expected_format   = WEB_IMAGE_MIME_FORMATS[fetched.media_type or ""],
+    )
+    return cache.put(stem + validated.extension, fetched.body)
+
+
 async def _safe_download_image(url: str, images_dir: Path, allowed_hosts: set[str]) -> Path | None:
     _require_allowed_url(url, allowed_hosts)
     cache = BoundedFileCache(images_dir, IMAGE_CACHE_LIMITS)
@@ -108,17 +121,7 @@ async def _safe_download_image(url: str, images_dir: Path, allowed_hosts: set[st
     )
     if fetched is None:
         return None
-
-    def save_image() -> Path | None:
-        validated = validate_image_bytes(
-            fetched.body,
-            limits            = IMAGE_LIMITS,
-            format_extensions = WEB_IMAGE_FORMAT_EXTENSIONS,
-            expected_format   = WEB_IMAGE_MIME_FORMATS[fetched.media_type or ""],
-        )
-        return cache.put(stem + validated.extension, fetched.body)
-
-    return await run_sync(save_image)
+    return await run_sync(_store_image, cache, stem, fetched)
 
 
 def _tag_source(element: Tag | None, attribute: str = "src") -> str | None:
