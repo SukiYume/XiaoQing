@@ -309,9 +309,8 @@ def test_import_restores_own_backup_without_duplicates(client, db, auth_headers)
             "owner_id"  : OWNER_ID,
             "kind"      : "multi_node",
             "title"     : "出差",
-            "timezone"  : "Asia/Shanghai",
-            "start_time": "2031-05-01T09:00:00",
-            "end_time"  : "2031-05-03T18:00:00",
+            "start_time": "2031-05-01T01:00:00+00:00",
+            "end_time"  : "2031-05-03T10:00:00+00:00",
         },
         [
             (
@@ -320,12 +319,11 @@ def test_import_restores_own_backup_without_duplicates(client, db, auth_headers)
                     "owner_id"  : OWNER_ID,
                     "type"      : "event",
                     "title"     : title,
-                    "timezone"  : "Asia/Shanghai",
                     "start_time": start,
                 },
             )
             for index, (title, start) in enumerate(
-                [("出发", "2031-05-01T09:00:00"), ("返程", "2031-05-03T18:00:00")], 1
+                [("出发", "2031-05-01T01:00:00+00:00"), ("返程", "2031-05-03T10:00:00+00:00")], 1
             )
         ],
     )

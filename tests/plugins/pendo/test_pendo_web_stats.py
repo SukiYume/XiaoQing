@@ -9,7 +9,7 @@ import pytest
 from plugins.pendo.web.analytics.ledger_insights import build_ledger_insights
 from plugins.pendo.web.api import items as items_api
 from plugins.pendo.web.api import stats as stats_api
-from tests.helpers.pendo_test_support import api_client, insert_item
+from tests.helpers.pendo_test_support import api_client, insert_item, insert_record
 
 
 @pytest.mark.parametrize(
@@ -24,20 +24,23 @@ def test_item_date_bounds_use_local_dates_and_independent_event_end(
 ):
     owner = "range-owner"
     db.update_user_settings(owner, {"timezone": timezone})
-    db.insert_item({"id": "range-note", "type": "note", "owner_id": owner, "created_at": timestamp})
-    db.insert_item({"type": "note", "owner_id": "other", "created_at": "2000-01-01T00:00:00Z"})
+    insert_record(
+        db, {"id": "range-note", "type": "note", "owner_id": owner, "created_at": timestamp}
+    )
+    insert_record(db, {"type": "note", "owner_id": "other", "created_at": "2000-01-01T00:00:00Z"})
     for identifier, start, end in [
         ("long", "2030-01-01T10:00:00", "2030-01-31T11:00:00"),
         ("short", "2030-01-10T10:00:00", "2030-01-11T11:00:00"),
     ]:
-        db.insert_item(
+        insert_record(
+            db,
             {
                 "id"        : identifier,
                 "type"      : "event",
                 "owner_id"  : owner,
                 "start_time": start,
                 "end_time"  : end,
-            }
+            },
         )
     with api_client(db, owner, items_api.router) as client:
         bounds = client.get("/items/date-bounds", params={"type": "note"}).json()["data"]
@@ -50,7 +53,9 @@ def test_item_date_bounds_use_local_dates_and_independent_event_end(
         event_bounds = client.get("/items/date-bounds", params={"type": "event"}).json()["data"]
         assert event_bounds == {"start": "2030-01-01", "end": "2030-01-31"}
         db.update_item(
-            "short", {"start_time": "2031-02-01T10:00:00", "end_time": "2031-02-01T11:00:00"}, owner
+            "short",
+            {"start_time": "2031-02-01T10:00:00+00:00", "end_time": "2031-02-01T11:00:00+00:00"},
+            owner,
         )
         assert (
             client.get("/items/date-bounds", params={"type": "event"}).json()["data"]["end"]
@@ -102,8 +107,8 @@ def test_event_stats_counts_graph_leaves_and_uses_trimmed_collection_category(db
             "kind"      : "multi_node",
             "title"     : "统计会议",
             "category"  : " 学术 ",
-            "start_time": "2026-03-05T09:00:00",
-            "end_time"  : "2026-03-06T10:00:00",
+            "start_time": "2026-03-05T01:00:00+00:00",
+            "end_time"  : "2026-03-06T02:00:00+00:00",
         }
     )
     for item_id, title, start_time in (

@@ -9,7 +9,7 @@ from plugins.pendo.services.db import Database
 from plugins.pendo.utils import time_utils
 from plugins.pendo.web.api import widget as widget_api
 from plugins.pendo.web.auth import generate_widget_token
-from tests.helpers.pendo_test_support import freeze_pendo_clock, insert_item
+from tests.helpers.pendo_test_support import freeze_pendo_clock, insert_item, insert_record
 
 
 @pytest.fixture(autouse=True)
@@ -116,7 +116,7 @@ def _seed_widget_data(db: Database, owner_id: str) -> None:
             "updated_at": "2026-03-21T08:00:00",
         },
     ]:
-        db.insert_item(item)
+        insert_record(db, item)
 
 
 def _headers(token: str) -> dict[str, str]:

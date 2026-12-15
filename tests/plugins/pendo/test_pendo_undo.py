@@ -83,7 +83,7 @@ def test_cross_client_edits_undo_in_order_with_versions(db, kind, fields):
     from plugins.pendo.web.api.items import ItemUpdate, update_item
 
     owner, item_id = "undo-chain", f"undo-{kind}"
-    db.insert_item({"id": item_id, "owner_id": owner, "type": kind, "title": "原始", **fields})
+    insert_item(db, owner, kind, "原始", id=item_id, **fields)
     db.update_item(
         item_id,
         {"title": "聊天修改"},
@@ -170,10 +170,10 @@ def test_undo_delete_restores_event_collection_and_children_from_log(db):
             "kind"      : "multi_node",
             "title"     : "项目发布",
             "category"  : "项目",
-            "start_time": "2030-05-01T10:00:00",
-            "end_time"  : "2030-05-02T18:00:00",
-            "created_at": "2026-04-30T09:00:00",
-            "updated_at": "2026-04-30T09:00:00",
+            "start_time": "2030-05-01T02:00:00+00:00",
+            "end_time"  : "2030-05-02T10:00:00+00:00",
+            "created_at": "2026-04-30T01:00:00+00:00",
+            "updated_at": "2026-04-30T01:00:00+00:00",
         }
     )
     for item_id, index, title, start_time in (

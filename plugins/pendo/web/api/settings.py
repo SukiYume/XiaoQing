@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
@@ -16,6 +17,7 @@ from ...utils.settings_utils import normalize_settings_patch
 from ...utils.time_utils import is_valid_timezone
 from ...utils.validators import validate_category
 from ..deps import get_current_user, get_db
+from ..utils import zoned_iso
 
 router = APIRouter()
 
@@ -65,6 +67,15 @@ def _normalize_settings_payload(updates: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+def _settings_response(settings: dict[str, Any]) -> dict[str, Any]:
+    """设置的接口写法：保存时间按设置里的时区写成带偏移的 ISO 文本。"""
+
+    payload = dict(settings)
+    if payload.get("updated_at"):
+        payload["updated_at"] = zoned_iso(payload["updated_at"], ZoneInfo(payload["timezone"]))
+    return payload
+
+
 def _settings_patch_changes(current: dict[str, Any], updates: dict[str, Any]) -> bool:
     """判断规范化补丁是否会改变标量设置或 JSON 扩展键。"""
 
@@ -83,7 +94,7 @@ def get_settings(
 ) -> dict[str, object]:
     """返回当前所有者的持久化设置或完整默认值。"""
 
-    settings = dict(db.get_user_settings(owner_id))
+    settings = _settings_response(db.get_user_settings(owner_id))
     visitor  = web_visitor(request)
     has_sub  = visitor is not None and (
         db.get_connection()
@@ -111,9 +122,9 @@ def update_settings(
 
     current = db.get_user_settings(owner_id)
     if not _settings_patch_changes(current, updates):
-        return {"ok": True, "data": current, "message": "无变化"}
+        return {"ok": True, "data": _settings_response(current), "message": "无变化"}
     db.update_user_settings(owner_id, updates)
-    settings = db.get_user_settings(owner_id)
+    settings = _settings_response(db.get_user_settings(owner_id))
     return {"ok": True, "data": settings, "message": "设置已更新"}
 
 

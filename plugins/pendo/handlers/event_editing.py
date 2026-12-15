@@ -9,9 +9,9 @@ from zoneinfo import ZoneInfo
 
 from ..config import PendoConfig
 from ..models.item import EventItem
-from ..utils.time_utils import TimezoneHelper, resolve_source_wall_time
+from ..utils.time_utils import TimezoneHelper, resolve_wall_time
 from ..utils.validators import normalize_event_fields, with_start_time_reminder_rule
-from .event_support import event_display_timezone, format_event_edit_datetime
+from .event_support import format_event_edit_datetime
 
 if TYPE_CHECKING:
     from ..services.ai_parser import AIParser
@@ -55,15 +55,17 @@ class EventEditingMixin:
     _AI_EDIT_FIELDS = ("title", "content", "start_time", "end_time", "location", "category", "tags")
     ai_parser: AIParser
 
-    async def _parse_updates(self, changes: str, current_event: EventItem) -> dict[str, Any]:
-        """解析编辑指令，返回要写入的字段。
+    async def _parse_updates(
+        self, changes: str, current_event: EventItem, zone: ZoneInfo
+    ) -> dict[str, Any]:
+        """解析编辑指令，返回要写入的字段；指令里的钟点是用户时区 ``zone`` 的墙钟时间。
 
         先做显式规则解析（标题、地点、分类、内容、备注、开始时间），再请 AI 解析；
         AI 的字段只补显式规则没覆盖的部分，并且要通过字段级语义门禁，避免把编辑指令
         误当成标题。AI 调用失败时解析器自己退回规则解析。
         """
-        explicit_updates = self._parse_explicit_edit_updates(changes, current_event)
-        parsed           = await self._parse_ai_edit_updates(changes, current_event)
+        explicit_updates = self._parse_explicit_edit_updates(changes, current_event, zone)
+        parsed           = await self._parse_ai_edit_updates(changes, current_event, zone)
         if parsed.get("add_nodes"):
             # 追加时由 AI 区分节点描述和集合修改，局部备注保持在节点内。
             explicit_updates = {
@@ -97,15 +99,14 @@ class EventEditingMixin:
         return updates
 
     async def _parse_ai_edit_updates(
-        self, changes: str, current_event: EventItem
+        self, changes: str, current_event: EventItem, zone: ZoneInfo
     ) -> dict[str, Any]:
         """请 AI 只返回用户明确要修改的字段。"""
         # 存储的是 UTC 时刻，直接写进提示会让模型把 UTC 钟点当成用户的墙钟时间。
-        display_tz = event_display_timezone(current_event)
-        start_text = format_event_edit_datetime(current_event.start_time, display_tz)
+        start_text = format_event_edit_datetime(current_event.start_time, zone)
         times      = f"原时间：{start_text}"
         if current_event.end_time:
-            end_text = format_event_edit_datetime(current_event.end_time, display_tz)
+            end_text = format_event_edit_datetime(current_event.end_time, zone)
             times += f"，原结束时间：{end_text}"
         edit_prompt = (
             f"[编辑现有日程] 原标题：{current_event.title}，{times}。"
@@ -178,7 +179,9 @@ class EventEditingMixin:
         )
 
     @classmethod
-    def _parse_explicit_edit_updates(cls, changes: str, current_event: EventItem) -> dict[str, Any]:
+    def _parse_explicit_edit_updates(
+        cls, changes: str, current_event: EventItem, zone: ZoneInfo
+    ) -> dict[str, Any]:
         updates: dict[str, Any] = {}
 
         for field, patterns in cls._EDIT_PATTERNS.items():
@@ -190,7 +193,7 @@ class EventEditingMixin:
             updates["notes"] = notes
 
         if not updates:
-            start_time = cls._extract_start_time_update(changes, current_event)
+            start_time = cls._extract_start_time_update(changes, current_event, zone)
             if start_time is not None and start_time != current_event.start_time:
                 updates["start_time"] = start_time
 
@@ -206,7 +209,9 @@ class EventEditingMixin:
         return None
 
     @classmethod
-    def _extract_start_time_update(cls, changes: str, current_event: EventItem) -> str | None:
+    def _extract_start_time_update(
+        cls, changes: str, current_event: EventItem, zone: ZoneInfo
+    ) -> str | None:
         text  = changes.strip()
         match = re.search(
             r"(?:开始时间|时间)\s*(?:改为|改成|改到|设为|设置为|调整到|调整为|到|:|：)\s*(.+)", text
@@ -217,7 +222,7 @@ class EventEditingMixin:
             return None
 
         candidate = match.group(1).strip(cls._EDIT_VALUE_STOP_CHARS)
-        candidate = cls._normalize_datetime_candidate(candidate, current_event)
+        candidate = cls._normalize_datetime_candidate(candidate, current_event, zone)
         if candidate is None:
             return None
         try:
@@ -228,9 +233,10 @@ class EventEditingMixin:
             return None
 
     @staticmethod
-    def _normalize_datetime_candidate(candidate: str, current_event: EventItem) -> str | None:
-        event_timezone = event_display_timezone(current_event)
-        current_dt     = TimezoneHelper.try_parse(current_event.start_time or "", event_timezone)
+    def _normalize_datetime_candidate(
+        candidate: str, current_event: EventItem, zone: ZoneInfo
+    ) -> str | None:
+        current_dt = TimezoneHelper.try_parse(current_event.start_time or "", zone)
 
         match = re.fullmatch(
             r"(?:(\d{4}-\d{2}-\d{2})[T\s]+)?(\d{1,2}):(\d{2})(?::(\d{2}))?", candidate
@@ -238,29 +244,25 @@ class EventEditingMixin:
         if match and (match.group(1) or current_dt is not None):
             day = match.group(1) or cast(datetime, current_dt).date().isoformat()
             hour, minute, second = int(match.group(2)), match.group(3), match.group(4) or "00"
-            return EventEditingMixin._attach_event_timezone(
-                f"{day}T{hour:02d}:{minute}:{second}", event_timezone
+            return EventEditingMixin._attach_user_timezone(
+                f"{day}T{hour:02d}:{minute}:{second}", zone
             )
 
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", candidate):
             time_part = "00:00:00"
             if current_dt is not None:
                 time_part = current_dt.time().isoformat(timespec="seconds")
-            return EventEditingMixin._attach_event_timezone(
-                f"{candidate}T{time_part}", event_timezone
-            )
+            return EventEditingMixin._attach_user_timezone(f"{candidate}T{time_part}", zone)
 
         return candidate or None
 
     @staticmethod
-    def _attach_event_timezone(wall_time: str, event_timezone: ZoneInfo) -> str | None:
-        """把日程墙钟时间解析成唯一时刻，并拒绝 DST 缺口和重叠。"""
+    def _attach_user_timezone(wall_time: str, zone: ZoneInfo) -> str | None:
+        """把用户墙钟时间解析成唯一时刻，并拒绝 DST 缺口和重叠。"""
         try:
             normalized = normalize_event_fields({"start_time": wall_time}, partial=True)
             parsed = datetime.fromisoformat(normalized["start_time"])
-            return resolve_source_wall_time(parsed, "start_time", event_timezone).isoformat(
-                timespec="seconds"
-            )
+            return resolve_wall_time(parsed, "start_time", zone).isoformat(timespec="seconds")
         except ValueError:
             return None
 

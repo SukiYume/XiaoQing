@@ -274,8 +274,8 @@ def test_export_download_includes_event_collections_for_event_graph(client, db, 
             "title"     : "FRB2026会议",
             "category"  : "学术",
             "notes"     : "整体会议",
-            "start_time": "2026-03-05T09:00:00",
-            "end_time"  : "2026-04-01T10:00:00",
+            "start_time": "2026-03-05T01:00:00+00:00",
+            "end_time"  : "2026-04-01T02:00:00+00:00",
         }
     )
     insert_item(

@@ -6,9 +6,9 @@ from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from ...models.item import Item
 from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper, month_bounds
+from ..utils import item_fields
 from .event_schedule import build_event_schedule, ensure_datetime, event_display_fields
 
 JsonObject     = dict[str, Any]
@@ -25,12 +25,6 @@ _LEDGER_FIELDS         = (
     "currency",
     "transaction_type",
 )
-
-
-def _fields(item: Item, names: tuple[str, ...]) -> JsonObject:
-    """条目上看板页读取的那几个字段。"""
-
-    return {name: getattr(item, name) for name in names}
 
 
 def _scheduled_events(
@@ -62,10 +56,8 @@ def _scheduled_events(
                     "display_subtitle": row["title"] if row["title"] != title else row["subtitle"],
                     "location"        : event_display_fields(item, header)["location"],
                     "entry_kind"      : row["kind"],
-                    **{
-                        key: row[key]
-                        for key in ("start_time", "end_time", "start_epoch_ms", "end_epoch_ms")
-                    },
+                    "start_time"      : row["start_time"],
+                    "end_time"        : row["end_time"],
                 },
             )
         )
@@ -175,10 +167,16 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
         },
         "events_agenda": events_agenda,
         "tasks"        : {
-            "active"   : [_fields(task, _ACTIVE_TASK_FIELDS) for task in active_tasks],
-            "completed": [_fields(task, _COMPLETED_TASK_FIELDS) for task in tasks_completed],
+            "active": [
+                item_fields(task, _ACTIVE_TASK_FIELDS, user_timezone) for task in active_tasks
+            ],
+            "completed": [
+                item_fields(task, _COMPLETED_TASK_FIELDS, user_timezone) for task in tasks_completed
+            ],
         },
-        "recent_ledger"     : [_fields(item, _LEDGER_FIELDS) for item in recent_ledger],
+        "recent_ledger": [
+            item_fields(item, _LEDGER_FIELDS, user_timezone) for item in recent_ledger
+        ],
         "spending_trend"    : spending_trend,
         "ledger_by_currency": by_currency,
         "month_summary"     : {

@@ -8,12 +8,14 @@ from pydantic import BaseModel, Field
 from ...core.exceptions import ItemNotFoundException, ItemVersionConflictException
 from ...services import item_operations
 from ...services.db import Database
+from ...utils.time_utils import TimezoneHelper, normalize_datetime_for_storage
 from ..analytics.events_overview import (
     build_event_collection_detail,
     build_event_detail,
     build_events_overview,
 )
 from ..deps import get_current_user, get_db
+from ..utils import zoned_iso
 
 router = APIRouter()
 
@@ -40,7 +42,6 @@ class EventCollectionCreate(BaseModel):  # type: ignore[misc]
     location      : str | None = ""
     tags          : list[str] = Field(default_factory=list)
     notes         : str | None                  = ""
-    timezone      : str | None                  = None
     reminder_rules: list[dict[str, Any]] | None = None
     children      : list[EventCollectionChildCreate]
 
@@ -54,13 +55,12 @@ class EventCollectionUpdate(BaseModel):  # type: ignore[misc]
     location      : str | None                  = None
     tags          : list[str] | None            = None
     notes         : str | None                  = None
-    timezone      : str | None                  = None
     reminder_rules: list[dict[str, Any]] | None = None
     version       : int | None = Field(default=None, ge=0)
 
 
 class EventReminderConfirmationUpdate(BaseModel):  # type: ignore[misc]
-    """切换单条未来日程提醒确认状态的请求体。"""
+    """切换单条未来日程提醒确认状态的请求体；``remind_time`` 是用户时区的墙钟时间。"""
 
     remind_time: str = Field(min_length=1)
     confirmed  : bool
@@ -220,9 +220,11 @@ def set_event_reminder_confirmation(
 ) -> dict[str, object]:
     """提前确认或重新开启当前用户的一条未到期日程提醒。"""
 
+    zone = TimezoneHelper.get_user_timezone(owner_id, db)
     try:
-        reminder = db.set_future_reminder_confirmation(
-            event_id, body.remind_time, owner_id, confirmed=body.confirmed
+        remind_time = normalize_datetime_for_storage(body.remind_time, "remind_time", zone)
+        reminder    = db.set_future_reminder_confirmation(
+            event_id, remind_time, owner_id, confirmed=body.confirmed
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -232,6 +234,8 @@ def set_event_reminder_confirmation(
     if reminder.get("outcome") == "expired":
         raise HTTPException(status_code=409, detail="提醒时间已到，不能再修改确认状态")
 
+    for name in ("time", "sent_at", "confirmed_at"):
+        reminder[name] = zoned_iso(reminder[name], zone)
     return {
         "ok"     : True,
         "data"   : {"reminder": reminder},

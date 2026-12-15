@@ -197,11 +197,11 @@ def test_event_detail_supplies_version_for_complete_editor_update(db):
 
 
 def test_event_reminder_confirmation_route_toggles_only_owned_future_reminder(db):
-    """Web 只能提前确认并重新开启当前用户日程中的指定未来提醒。"""
+    """Web 只能提前确认并重新开启当前用户日程中的指定未来提醒；提醒时间按用户时区的墙钟时间给出。"""
 
     owner_id    = "owner-web-reminder-toggle"
     event_id    = "future-web-reminder"
-    remind_time = "2099-01-01T08:00:00+00:00"
+    remind_time = "2099-01-01T16:00"
     insert_item(
         db,
         owner_id,
@@ -209,7 +209,7 @@ def test_event_reminder_confirmation_route_toggles_only_owned_future_reminder(db
         "未来提醒",
         id           = event_id,
         start_time   = "2099-01-01T09:00:00+00:00",
-        remind_times = [remind_time],
+        remind_times = ["2099-01-01T08:00:00+00:00"],
     )
 
     confirmed = events_api.set_event_reminder_confirmation(
@@ -220,6 +220,7 @@ def test_event_reminder_confirmation_route_toggles_only_owned_future_reminder(db
     )
     assert confirmed["message"] == "提醒已提前确认"
     assert confirmed["data"]["reminder"]["status"] == "confirmed"
+    assert confirmed["data"]["reminder"]["time"] == "2099-01-01T16:00:00+08:00"
 
     reopened = events_api.set_event_reminder_confirmation(
         event_id,
@@ -234,7 +235,7 @@ def test_event_reminder_confirmation_route_toggles_only_owned_future_reminder(db
 
     for request_owner, request_time in (
         ("another-owner", remind_time),
-        (owner_id, "2099-01-01T07:00:00+00:00"),
+        (owner_id, "2099-01-01T15:00"),
     ):
         with pytest.raises(HTTPException) as missing:
             events_api.set_event_reminder_confirmation(
@@ -249,7 +250,7 @@ def test_event_reminder_confirmation_route_toggles_only_owned_future_reminder(db
 
 
 def test_event_reminder_confirmation_route_rejects_expired_or_invalid_time(db):
-    """到期提醒和非规范时间不能通过 Web 改写确认状态。"""
+    """到期提醒和读不出的时间不能通过 Web 改写确认状态。"""
 
     owner_id    = "owner-expired-web-reminder"
     event_id    = "expired-web-reminder"
@@ -268,7 +269,7 @@ def test_event_reminder_confirmation_route_rejects_expired_or_invalid_time(db):
         events_api.set_event_reminder_confirmation(
             event_id,
             body=events_api.EventReminderConfirmationUpdate(
-                remind_time=remind_time, confirmed=True
+                remind_time="2000-01-01T16:00", confirmed=True
             ),
             owner_id = owner_id,
             db       = db,
@@ -279,7 +280,7 @@ def test_event_reminder_confirmation_route_rejects_expired_or_invalid_time(db):
         events_api.set_event_reminder_confirmation(
             event_id,
             body=events_api.EventReminderConfirmationUpdate(
-                remind_time="2000-01-01T08:00:00", confirmed=True
+                remind_time="2000-01-01 下午", confirmed=True
             ),
             owner_id = owner_id,
             db       = db,
@@ -351,14 +352,12 @@ def test_create_collection_normalizes_shared_fields_and_orders_offset_times(db):
     assert collection["location"] == "线上"
     assert collection["tags"] == ["Alpha", "二期"]
     assert collection["notes"] == "集合备注"
-    assert collection["timezone"] == "America/Los_Angeles"
     assert collection["start_time"] == "2030-01-01T10:30:00+00:00"
     assert collection["end_time"] == "2030-01-02T09:00:00+00:00"
 
     children = db.get_collection_events(collection_id, owner_id)
     assert [child.category for child in children] == ["工作手稿", "工作手稿"]
     assert [child.tags for child in children] == [["Alpha", "二期"], ["Alpha", "二期"]]
-    assert [child.timezone for child in children] == ["America/Los_Angeles", "America/Los_Angeles"]
 
 
 def test_update_collection_normalizes_metadata_and_all_child_reminders(db):
@@ -379,7 +378,6 @@ def test_update_collection_normalizes_metadata_and_all_child_reminders(db):
             location       = None,
             tags           = ["Release", "release", "二期"],
             notes          = "\x01  新备注  ",
-            timezone       = None,
             reminder_rules = [
                 {"offset_seconds": 0},
                 {"offset_seconds": 3600},
@@ -398,7 +396,6 @@ def test_update_collection_normalizes_metadata_and_all_child_reminders(db):
     assert collection["location"] == ""
     assert collection["tags"] == ["Release", "二期"]
     assert collection["notes"] == "新备注"
-    assert collection["timezone"] == "America/New_York"
     assert collection["reminder_rules"] == [{"offset_seconds": 3600}, {"offset_seconds": 0}]
 
     for child_id, expected_times in zip(
@@ -558,7 +555,7 @@ def test_browser_follows_a_calendar_occurrence_to_its_series(client, web, db):
     children = [
         (
             f"meeting-{index}",
-            {"title": "周会", "start_time": f"{date}T09:00:00", "event_index": index},
+            {"title": "周会", "start_time": f"{date}T01:00:00+00:00", "event_index": index},
         )
         for index, date in enumerate(weeks, 1)
     ]
@@ -568,7 +565,7 @@ def test_browser_follows_a_calendar_occurrence_to_its_series(client, web, db):
             "kind"      : "recurring",
             "title"     : "团队周会",
             "rrule"     : "FREQ=WEEKLY",
-            "start_time": weeks[0] + "T09:00:00",
+            "start_time": weeks[0] + "T01:00:00+00:00",
         },
         children,
     )
@@ -590,12 +587,16 @@ def test_browser_follows_a_calendar_occurrence_to_its_series(client, web, db):
             "owner_id"  : owner,
             "kind"      : "multi_node",
             "title"     : "出差",
-            "start_time": "2030-07-01T08:00:00",
+            "start_time": "2030-07-01T00:00:00+00:00",
         },
         [
             (
                 f"trip-{index}",
-                {"title": title, "start_time": f"2030-07-0{index}T08:00:00", "event_index": index},
+                {
+                    "title"      : title,
+                    "start_time" : f"2030-07-0{index}T00:00:00+00:00",
+                    "event_index": index,
+                },
             )
             for index, title in enumerate(("出发", "开会", "返程"), 1)
         ],

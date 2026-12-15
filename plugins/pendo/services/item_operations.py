@@ -1,6 +1,7 @@
 """条目和日程集合的新建、修改、删除。聊天命令和网页接口都调用这里，默认值和联动规则只写这一份。
 
-调用方负责解析输入和组织回复。字段不合规时抛出 ``ValueError``，条目已被别处改过时抛出
+调用方负责解析输入和组织回复。时间字段不带偏移时是用户时区的墙钟时间，带偏移时是那个时刻，进门先换成
+UTC 再参与计算。字段不合规时抛出 ``ValueError``，条目已被别处改过时抛出
 ``ItemVersionConflictException``，找不到时抛出 ``ItemNotFoundException``。
 """
 
@@ -55,7 +56,6 @@ _SHARED_EVENT_FIELDS: Final = (
     "location",
     "tags",
     "notes",
-    "timezone",
     "reminder_rules",
 )
 
@@ -82,11 +82,9 @@ def new_item_defaults(db: Database, owner_id: str) -> dict[str, str]:
     }
 
 
-def _fill_event_defaults(db: Database, owner_id: str, fields: dict[str, Any]) -> None:
+def _fill_category(db: Database, owner_id: str, fields: dict[str, Any]) -> None:
     if not str(fields.get("category") or "").strip():
         fields["category"] = resolve_default_category(db, owner_id)
-    if not str(fields.get("timezone") or "").strip():
-        fields["timezone"] = TimezoneHelper.get_user_timezone(owner_id, db).key
 
 
 def _fill_defaults(
@@ -95,12 +93,11 @@ def _fill_defaults(
     """补上没写的字段。只有待办的计划日期可以明确留空，写成 ``None`` 表示还没安排。"""
 
     if kind == "event":
-        _fill_event_defaults(db, owner_id, fields)
+        _fill_category(db, owner_id, fields)
     elif kind == "task":
         fields.setdefault("plan_date", default_task_plan_date(now))
     elif kind == "note":
-        if not str(fields.get("category") or "").strip():
-            fields["category"] = resolve_default_category(db, owner_id)
+        _fill_category(db, owner_id, fields)
         if not str(fields.get("title") or "").strip():
             fields["title"] = derive_title(str(fields.get("content") or ""))
     elif kind == "ledger":
@@ -129,7 +126,8 @@ def create_item(
     """新建一个条目，没写的字段取默认值。返回写入的内容。"""
 
     kind = item_type.value
-    now  = now_in_timezone(owner_id, db)
+    zone = TimezoneHelper.get_user_timezone(owner_id, db)
+    now  = TimezoneHelper.now(zone)
     data = {
         name: value for name, value in fields.items() if value is not None or name == "plan_date"
     }
@@ -142,12 +140,12 @@ def create_item(
         created_at = stamp,
         updated_at = stamp,
     )
-    data = normalize_item_fields(data)
+    data = normalize_item_fields(normalize_item_datetimes_for_storage(data, kind, zone))
     if kind == "note":
         data["references"]    = resolve_references(db, owner_id, _reference_ids(data))
         data["related_items"] = [reference["id"] for reference in data["references"]]
     elif kind == "diary" and not data["title"]:
-        moment        = TimezoneHelper.parse(data["entry_time"], now.tzinfo)
+        moment        = TimezoneHelper.parse(data["entry_time"], zone)
         data["title"] = f"{data['diary_date']} {moment:%H:%M} 日记"
     item = ITEM_TYPE_CLASS_MAP[item_type](**{**data, "type": item_type})
     db.insert_item(item, operation_log={"user_id": owner_id, "action": "create", "item_type": kind})
@@ -160,12 +158,9 @@ def update_item(db: Database, item: Item, changes: dict[str, Any]) -> Item | Non
     kind    = item.type.value
     before  = item.to_dict()
     current = dict(before)
-    # 没带时区的时间先按日程或用户的时区换成确定的时刻，再和库里的时间一起计算
-    timed = {**changes, "type": kind, "timezone": changes.get("timezone") or before.get("timezone")}
-    timed = normalize_item_datetimes_for_storage(
-        timed, TimezoneHelper.get_user_timezone(item.owner_id, db)
+    changes = normalize_item_datetimes_for_storage(
+        changes, kind, TimezoneHelper.get_user_timezone(item.owner_id, db)
     )
-    changes = {name: timed[name] for name in changes}
     if kind == "event":
         _link_event_changes(current, changes)
     elif kind == "ledger":
@@ -298,6 +293,14 @@ def _changed_references(db: Database, note: NoteItem, changes: dict[str, Any]) -
 # ──────────────────── 日程集合 ────────────────────
 
 
+def _event_node(shared: dict[str, Any], node: dict[str, Any], zone: ZoneInfo) -> dict[str, Any]:
+    """集合的一个节点：共用字段加上节点自己的字段，时间换成 UTC 后校验。"""
+
+    return normalize_event_fields(
+        normalize_item_datetimes_for_storage({**shared, **node}, "event", zone)
+    )
+
+
 def create_collection(
     db: Database,
     owner_id: str,
@@ -310,18 +313,15 @@ def create_collection(
 ) -> tuple[str, list[EventItem]]:
     """新建多节点或重复日程，返回集合 ID 和各节点。``nodes`` 里的字段覆盖 ``fields`` 里共用的。"""
 
+    zone              = TimezoneHelper.get_user_timezone(owner_id, db)
     shared            = dict(fields)
     shared["context"] = {"group_id": group_id} if group_id else {}
-    _fill_event_defaults(db, owner_id, shared)
+    _fill_category(db, owner_id, shared)
     children = [
-        EventItem(**normalize_event_fields({**shared, **node}), event_index=index)
+        EventItem(**_event_node(shared, node, zone), event_index=index)
         for index, node in enumerate(nodes, 1)
     ]
-    zone = ZoneInfo(children[0].timezone)
-
-    def instant(value: str) -> datetime:
-        return TimezoneHelper.parse(value, zone)
-
+    # 存储用的 UTC 文本按字典序比较就是时间先后
     starts        = [str(child.start_time) for child in children]
     ends          = [child.end_time or str(child.start_time) for child in children]
     header        = normalize_event_fields({**shared, "start_time": starts[0]})
@@ -334,8 +334,8 @@ def create_collection(
             "context"   : shared["context"],
             "kind"      : kind,
             "rrule"     : rrule,
-            "start_time": min(starts, key=instant),
-            "end_time"  : max(ends, key=instant),
+            "start_time": min(starts),
+            "end_time"  : max(ends),
         },
         [(child.id, child) for child in children],
     )
@@ -352,18 +352,16 @@ def update_collection(
 
     owner_id = collection["owner_id"]
     updates  = dict(changes)
-    for name in ("category", "timezone"):
-        if name in updates and not str(updates[name] or "").strip():
-            defaults: dict[str, Any] = {}
-            _fill_event_defaults(db, owner_id, defaults)
-            updates[name] = defaults[name]
+    if "category" in updates:
+        _fill_category(db, owner_id, updates)
     normalized = normalize_event_fields(
         {"start_time": collection["start_time"], **updates}, partial=True
     )
     updates = {name: normalized[name] for name in updates}
     shared  = {name: updates.get(name, collection[name]) for name in _SHARED_EVENT_FIELDS}
+    zone    = TimezoneHelper.get_user_timezone(owner_id, db)
     added   = [
-        EventItem(**normalize_event_fields({**shared, "content": "", "notes": "", **node}))
+        EventItem(**_event_node({**shared, "content": "", "notes": ""}, node, zone))
         for node in new_nodes
     ]
     rules    = updates.get("reminder_rules")

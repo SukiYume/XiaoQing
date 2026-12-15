@@ -9,12 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from ..core.exceptions import ItemNotFoundException, ItemVersionConflictException
 from ..models.item import EventItem
-from ..utils.time_utils import (
-    TimezoneHelper,
-    normalize_event_collection_datetimes_for_storage,
-    normalize_item_datetimes_for_storage,
-    utc_now_iso,
-)
+from ..utils.time_utils import utc_now_iso
 from ..utils.validators import validate_item_data
 
 if TYPE_CHECKING:
@@ -65,7 +60,6 @@ def update_collection(
     if not clean and not pending_children and not new_nodes:
         return
     changed_children: dict[str, dict[str, Any]] = {}
-    user_timezone                               = TimezoneHelper.get_user_timezone(owner_id, db)
     now                                         = utc_now_iso()
     with db.transaction(immediate=True) as conn:
         cursor  = conn.cursor()
@@ -82,10 +76,6 @@ def update_collection(
             raise ItemVersionConflictException(collection_id)
         if new_nodes and current["kind"] != "multi_node":
             raise ValueError("追加节点需要多节点集合")
-        normalized = normalize_event_collection_datetimes_for_storage(
-            {"timezone": current["timezone"], **clean, "updated_at": now}, user_timezone
-        )
-        clean      = {key: normalized[key] for key in clean}
         child_rows = cursor.execute(
             "SELECT * FROM items WHERE event_collection_id = ? AND owner_id = ? AND deleted = 0",
             (collection_id, owner_id),
@@ -106,9 +96,9 @@ def update_collection(
         if current["kind"] == "recurring":
             inherited += ("title", "notes")
         for child_id, child in children.items():
-            child_changes: dict[str, Any] = {
-                key: clean[key] for key in ("category", "timezone") if key in clean
-            }
+            child_changes: dict[str, Any] = (
+                {"category": clean["category"]} if "category" in clean else {}
+            )
             child_values = child.to_dict()
             for key in inherited:
                 empty: Any = [] if key == "tags" else ""
@@ -123,11 +113,6 @@ def update_collection(
                 child_changes.update(remind_times=times, reminder_rules=rules)
             if not child_changes:
                 continue
-            normalized_child = normalize_item_datetimes_for_storage(
-                {"type": "event", "timezone": normalized["timezone"], **child_changes},
-                user_timezone,
-            )
-            child_changes              = {key: normalized_child[key] for key in child_changes}
             changed_children[child_id] = {
                 "old_values"    : {key: child_values.get(key) for key in child_changes},
                 "before_version": child.version,
@@ -157,13 +142,11 @@ def update_collection(
                         "event_role"           : "multi_node_child",
                         "event_index"          : index,
                         "event_node_key"       : f"m{index:02d}",
-                        "timezone"             : normalized["timezone"],
                         "category"             : clean.get("category", current["category"]),
                         "created_at"           : now,
                         "updated_at"           : now,
                     }
                 )
-                validated = normalize_item_datetimes_for_storage(validated, user_timezone)
                 db._insert_row(cursor, "items", db._prepare_data(validated))
                 db._sync_reminder_logs(cursor, node.id, validated["remind_times"])
                 db._update_fts(node.id, validated, conn)

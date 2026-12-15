@@ -219,16 +219,12 @@ class AIParser:
 - mood_score 使用1到10的整数，表示情绪强度，1 最弱，10 最强
 - 只返回 JSON，不要解释。"""
 
-    def __init__(
-        self, context: PluginContextProtocol | None = None, db: Database | None = None
-    ) -> None:
-        self.context = context
+    def __init__(self, db: Database, context: PluginContextProtocol | None = None) -> None:
         self.db      = db
+        self.context = context
 
     def has_sensitive_data_consent(self, user_id: str) -> bool:
         """返回用户是否明确允许把日记内容交给外部 AI 分析。"""
-        if self.db is None:
-            return False
         try:
             settings = self.db.get_user_settings(user_id)
             return bool(settings["settings_json"]["ai_sensitive_data_consent"])
@@ -536,7 +532,7 @@ class AIParser:
                 log.warning(LogEvent("reminder_offsets.invalid", count=len(offsets)))
 
     def build_remind_times_from_offsets(
-        self, start_time: str, offsets: list[str], user_id: str | None = None
+        self, start_time: str, offsets: list[str], user_id: str
     ) -> list[str]:
         """根据偏移量构建提醒时间"""
         if not start_time or not offsets:

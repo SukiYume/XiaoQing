@@ -8,6 +8,7 @@ from typing import Any, cast
 from ...models.item import TaskItem
 from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper
+from ..utils import item_fields
 
 JsonObject = dict[str, Any]
 
@@ -30,16 +31,8 @@ _TASK_PAYLOAD_FIELDS = (
     "cancelled_at",
     "created_at",
     "version",
+    "status",
 )
-
-
-def _task_payload(task: TaskItem) -> JsonObject:
-    """只公开任务页读取的字段。"""
-
-    return {
-        **{field: getattr(task, field) for field in _TASK_PAYLOAD_FIELDS},
-        "status": task.status.value,
-    }
 
 
 def build_task_widget_overview(
@@ -98,4 +91,5 @@ def build_task_overview(db: Database, owner_id: str) -> JsonObject:
     """返回任务页的全部任务；分桶、排序和计数都在页面里按筛选结果重算。"""
 
     tasks = cast(list[TaskItem], db.get_all_items(owner_id, filters={"type": "task"}))
-    return {"all_tasks": [_task_payload(task) for task in tasks]}
+    zone = TimezoneHelper.get_user_timezone(owner_id, db)
+    return {"all_tasks": [item_fields(task, _TASK_PAYLOAD_FIELDS, zone) for task in tasks]}

@@ -2,21 +2,22 @@
 
 from __future__ import annotations
 
+from datetime import tzinfo
 from typing import Any, Final
 
 from ..core.types import CommandMessage
 from ..models.item import EventItem
 from ..utils.formatters import ItemFormatter
 from ..utils.identifiers import public_id
-from .event_support import MONTH_DAY_TIME, event_display_timezone
+from .event_support import MONTH_DAY_TIME
 
 _REMINDER_PREVIEW_LIMIT: Final = 5
 
 
 def format_collection_detail(
-    collection: dict[str, Any], children: list[EventItem]
+    collection: dict[str, Any], children: list[EventItem], zone: tzinfo
 ) -> CommandMessage:
-    """格式化日程集合及其节点摘要。"""
+    """格式化日程集合及其节点摘要，时间按用户时区 ``zone`` 显示。"""
     kind_label = "多时间节点事件" if collection["kind"] == "multi_node" else "重复日程"
     lines      = [
         f"📋 {collection['title']}",
@@ -25,13 +26,13 @@ def format_collection_detail(
     ]
     if collection["start_time"]:
         lines.append(
-            f"⏰ {_format_full_time_range(collection['start_time'], collection['end_time'], collection)}"
+            f"⏰ {_format_full_time_range(collection['start_time'], collection['end_time'], zone)}"
         )
     _append_event_metadata(lines, collection)
 
     lines.append("")
     for child in children:
-        child_time = _format_full_time_range(child.start_time, child.end_time, child)
+        child_time = _format_full_time_range(child.start_time, child.end_time, zone)
         lines.append(f"  📌 {child_time} {child.title or '无标题'} {child.display_id}")
     collection_display_id = public_id(collection["id"])
     lines.extend(
@@ -45,9 +46,9 @@ def format_collection_detail(
 
 
 def format_leaf_detail(
-    event: EventItem, collection: dict[str, Any] | None, children: list[EventItem]
+    event: EventItem, collection: dict[str, Any] | None, children: list[EventItem], zone: tzinfo
 ) -> CommandMessage:
-    """格式化单次日程或集合中的一个节点。"""
+    """格式化单次日程或集合中的一个节点，时间按用户时区 ``zone`` 显示。"""
     lines = [f"📋 {event.title or '无标题'}", ""]
 
     if collection:
@@ -55,11 +56,11 @@ def format_leaf_detail(
         lines.append("📌 节点日程" if collection["kind"] == "multi_node" else "🔄 重复实例")
     else:
         lines.append("📆 单次事件")
-    lines.append(f"⏰ {_format_full_time_range(event.start_time, event.end_time, event)}")
+    lines.append(f"⏰ {_format_full_time_range(event.start_time, event.end_time, zone)}")
 
     _append_event_metadata(lines, event)
-    _append_reminder_preview(lines, event)
-    _append_sibling_summary(lines, event, children)
+    _append_reminder_preview(lines, event, zone)
+    _append_sibling_summary(lines, event, children, zone)
 
     lines.append(f"\n{event.display_id}")
     lines.append(
@@ -87,21 +88,18 @@ def _append_event_metadata(lines: list[str], source: EventItem | dict[str, Any])
             lines.append(label + (", ".join(value) if name == "tags" else str(value)))
 
 
-def _format_full_time_range(
-    start_time: str | None, end_time: str | None, timezone_source: EventItem | dict[str, Any]
-) -> str:
+def _format_full_time_range(start_time: str | None, end_time: str | None, zone: tzinfo) -> str:
     """格式化详情页时间，始终保留年份和完整日期。"""
     if not start_time:
         return "未设置时间"
-    display_timezone = event_display_timezone(timezone_source)
-    start = ItemFormatter.format_datetime(start_time, tz=display_timezone)
+    start = ItemFormatter.format_datetime(start_time, tz=zone)
     if not end_time:
         return start
-    end = ItemFormatter.format_datetime(end_time, tz=display_timezone)
+    end = ItemFormatter.format_datetime(end_time, tz=zone)
     return f"{start} - {end}"
 
 
-def _append_reminder_preview(lines: list[str], event: EventItem) -> None:
+def _append_reminder_preview(lines: list[str], event: EventItem, zone: tzinfo) -> None:
     """追加最多五条提醒预览，避免详情消息无限增长。"""
     remind_times = event.remind_times
     lines.append("")
@@ -110,15 +108,16 @@ def _append_reminder_preview(lines: list[str], event: EventItem) -> None:
         return
 
     lines.append(f"🔔 提醒 ({len(remind_times)}个):")
-    display_timezone = event_display_timezone(event)
     for remind_time in remind_times[:_REMINDER_PREVIEW_LIMIT]:
-        formatted = ItemFormatter.format_datetime(remind_time, MONTH_DAY_TIME, tz=display_timezone)
+        formatted = ItemFormatter.format_datetime(remind_time, MONTH_DAY_TIME, tz=zone)
         lines.append(f"  ⏰ {formatted}")
     if len(remind_times) > _REMINDER_PREVIEW_LIMIT:
         lines.append(f"  … 共{len(remind_times)}个提醒")
 
 
-def _append_sibling_summary(lines: list[str], event: EventItem, children: list[EventItem]) -> None:
+def _append_sibling_summary(
+    lines: list[str], event: EventItem, children: list[EventItem], zone: tzinfo
+) -> None:
     """追加同集合其他节点的简要索引。"""
     siblings = [child for child in children if child.id != event.id]
     if not siblings:
@@ -126,5 +125,5 @@ def _append_sibling_summary(lines: list[str], event: EventItem, children: list[E
 
     lines.extend(["", "同组其他节点:"])
     for sibling in siblings:
-        sibling_time = _format_full_time_range(sibling.start_time, sibling.end_time, sibling)
+        sibling_time = _format_full_time_range(sibling.start_time, sibling.end_time, zone)
         lines.append(f"  • {sibling_time} {sibling.title or '无标题'} {sibling.display_id}")

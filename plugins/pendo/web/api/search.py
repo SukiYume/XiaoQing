@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...models.item import Item
 from ...services.db import Database
-from ...utils.time_utils import now_in_timezone
+from ...utils.time_utils import TimezoneHelper, now_in_timezone
 from ...utils.validators import TASK_STATUSES
 from ..deps import get_current_user, get_db
 from ..utils import (
@@ -65,7 +65,8 @@ def _build_search_filters(
 def _serialize_results(db: Database, owner_id: str, results: list[Item]) -> list[dict[str, Any]]:
     """序列化结果，并一次批量补齐当前所有者的日程集合摘要。"""
 
-    payloads      = [item_to_dict(item) for item in results]
+    zone          = TimezoneHelper.get_user_timezone(owner_id, db)
+    payloads      = [item_to_dict(item, zone) for item in results]
     in_collection = [
         payload
         for payload in payloads

@@ -18,7 +18,12 @@ from ..services.item_operations import derive_title
 from ..utils.db_ops import DbOpsMixin
 from ..utils.formatters import TAG_TOKEN_RE, ItemFormatter, extract_tags
 from ..utils.identifiers import public_id
-from ..utils.time_utils import TimezoneHelper, _parse_time_range_core, get_user_local_wall_time
+from ..utils.time_utils import (
+    TimezoneHelper,
+    _parse_time_range_core,
+    get_user_local_wall_time,
+    utc_now_iso,
+)
 from ..utils.validators import normalize_note_fields, parse_page, shell_tokens, split_named_tokens
 
 if TYPE_CHECKING:
@@ -644,8 +649,7 @@ class NoteHandler(DbOpsMixin):
         if isinstance(note, dict):
             return note
 
-        current = await get_user_local_wall_time(user_id, self.db)
-        last_viewed = {"last_viewed": current.isoformat(timespec="seconds")}
+        last_viewed = {"last_viewed": utc_now_iso()}
         # 查看时间只是附带记录：恰好与另一处修改撞上版本时放弃这次记录，照常展示笔记。
         await run_sync(
             self.db.update_item,

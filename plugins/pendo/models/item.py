@@ -73,7 +73,6 @@ class EventItem(Item):
     # Event特有字段
     start_time           : str | None = None  # ISO格式时间
     end_time             : str | None = None
-    timezone             : str        = "Asia/Shanghai"
     location             : str        = ""
     participants         : list[str] = field(default_factory=list)
     remind_times         : list[str] = field(default_factory=list)  # 提醒时间点列表

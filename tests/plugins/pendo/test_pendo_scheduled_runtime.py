@@ -23,6 +23,7 @@ from tests.helpers.companion_test_support import CompanionHarness, absent_compan
 from tests.helpers.pendo_test_support import (
     freeze_pendo_reminder_clock,
     insert_item,
+    insert_record,
     pendo_context,
     pendo_service_context,
     read_scheduled_delivery,
@@ -219,8 +220,9 @@ class TestCompanionMaterial:
             end_time   = "2030-01-01T11:30:00",
         )
         demo = {"owner_id": "demo_web_active", "type": "event", "title": "演示日程"}
-        db.insert_item(
-            {**demo, "start_time": "2030-01-01T10:00:00", "remind_times": ["2030-01-01T09:00:00"]}
+        insert_record(
+            db,
+            {**demo, "start_time": "2030-01-01T10:00:00", "remind_times": ["2030-01-01T09:00:00"]},
         )
 
         with pendo_service_context(

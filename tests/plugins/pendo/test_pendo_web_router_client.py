@@ -569,9 +569,7 @@ def test_widget_preserves_each_dst_overlap_instant(db, offset):
     db.update_user_settings("u", {"timezone": "America/Los_Angeles"})
     start = f"2026-11-01T01:30:00{offset}"
     end   = f"2026-11-01T01:45:00{offset}"
-    insert_item(
-        db, "u", "event", "重复墙钟", timezone="America/Los_Angeles", start_time=start, end_time=end
-    )
+    insert_item(db, "u", "event", "重复墙钟", start_time=start, end_time=end)
     item = build_widget_calendar(db, "u", start_date="2026-11-01", end_date="2026-11-01")["items"][
         0
     ]

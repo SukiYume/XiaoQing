@@ -32,10 +32,9 @@ from ..utils.validators import shell_tokens
 if TYPE_CHECKING:
     from .db import Database
 
-log                                  = logging.getLogger(__name__)
-_EXPORT_TIMEZONE: ContextVar[tzinfo] = ContextVar(
-    "pendo_export_timezone", default=TimezoneHelper.DEFAULT_TZ
-)
+log = logging.getLogger(__name__)
+# 当前导出用户的时区：由 export_markdown 在整次导出期间设置
+_EXPORT_TIMEZONE: ContextVar[tzinfo] = ContextVar("pendo_export_timezone")
 
 
 _MAX_EXPORT_STEM_CHARS  = 80

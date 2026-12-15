@@ -8,8 +8,11 @@ from typing import Any
 
 from ...models.item import DiaryItem, ItemType
 from ...services.db import Database
-from ...utils.time_utils import month_bounds
-from ..utils import parse_day_range, resolve_today
+from ...utils.time_utils import TimezoneHelper, month_bounds
+from ..utils import item_fields, parse_day_range, resolve_today
+
+# 近期日记预览公开的字段
+_RECENT_ENTRY_FIELDS = ("id", "title", "diary_date", "entry_time", "created_at", "mood")
 
 
 def _resolve_period(
@@ -170,14 +173,10 @@ def build_diary_overview(
             template_counts.items(), key=lambda item: (-item[1], item[0])
         )
     ]
+    zone           = TimezoneHelper.get_user_timezone(owner_id, db)
     recent_entries = [
         {
-            "id"             : item.id,
-            "title"          : item.title,
-            "diary_date"     : item.diary_date,
-            "entry_time"     : item.entry_time,
-            "created_at"     : item.created_at,
-            "mood"           : item.mood,
+            **item_fields(item, _RECENT_ENTRY_FIELDS, zone),
             "content_preview": item.content.strip()[:80],
         }
         for item in window_items[:4]

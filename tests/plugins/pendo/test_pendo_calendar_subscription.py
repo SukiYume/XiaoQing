@@ -112,7 +112,7 @@ def test_private_calendar_subscription_lifecycle(client, web, db):
     assert str(events[0]["DESCRIPTION"]) == "正文\n第一行\n第二行"
     assert str(events[0]["LOCATION"]) == "A, B"
     assert db.update_item(
-        "old", {"title": "改期", "start_time": "2031-05-01T10:00:00Z"}, owner_id="owner"
+        "old", {"title": "改期", "start_time": "2031-05-01T10:00:00+00:00"}, owner_id="owner"
     )
     assert db.delete_item("future", owner_id="owner")
     (updated,) = Calendar.from_ical(client.get(path).content).walk("VEVENT")

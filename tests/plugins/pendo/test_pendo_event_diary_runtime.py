@@ -18,7 +18,8 @@ from tests.helpers.pendo_test_support import insert_item, pendo_context, reject_
 
 @pytest.mark.parametrize("kind", ["single", "recurring", "multi_node"])
 @pytest.mark.parametrize("timezone_name", [None, "America/Los_Angeles"])
-def test_chat_creation_uses_default_or_user_selected_timezone(db, kind, timezone_name):
+def test_chat_creation_and_display_follow_the_user_timezone(db, kind, timezone_name):
+    """聊天里写的钟点按用户时区读，显示也按它；用户换了时区，显示和日期范围一起跟着换。"""
     from plugins.pendo.services.ai_parser import AIParser
 
     if timezone_name:
@@ -37,24 +38,29 @@ def test_chat_creation_uses_default_or_user_selected_timezone(db, kind, timezone
     assert result["status"] == "success"
     items = db.get_all_items("qq:1001", {"type": "event"})
     assert len(items) == (1 if kind == "single" else 2)
-    assert {item.timezone for item in items} == {selected}
+    first = min(items, key=lambda item: item.start_time)
     starts = sorted(
         datetime.fromisoformat(item.start_time).astimezone(ZoneInfo(selected)) for item in items
     )
     assert starts[0].isoformat() == f"2030-01-02T09:00:00{'-08:00' if timezone_name else '+08:00'}"
+    assert "2030-01-02 09:00" in asyncio.run(handler.view_event("qq:1001", first.id))["message"]
+
+    # 换到东京：同一时刻显示成东京的钟点，日期范围也按东京的日界取
+    db.update_user_settings("qq:1001", {"timezone": "Asia/Tokyo"})
+    shifted = "2030-01-03 02:00" if timezone_name else "2030-01-02 10:00"
+    assert shifted in asyncio.run(handler.view_event("qq:1001", first.id))["message"]
+    day = shifted[:10]
+    assert first.id in [
+        event.id
+        for event in db.get_events_for_range("qq:1001", f"{day}T00:00:00", f"{day}T23:59:59")
+    ]
 
 
 async def _create_los_angeles_recurrence(db, owner_id: str, start: str, rule: str):
+    db.update_user_settings(owner_id, {"timezone": "America/Los_Angeles"})
     handler = EventHandler(db, SimpleNamespace(), SimpleNamespace())
     return await handler.create_event(
-        owner_id,
-        {
-            "title"     : "夏令时重复",
-            "start_time": start,
-            "rrule"     : rule,
-            "timezone"  : "America/Los_Angeles",
-        },
-        allow_conflict=True,
+        owner_id, {"title": "夏令时重复", "start_time": start, "rrule": rule}, allow_conflict=True
     )
 
 
@@ -121,7 +127,7 @@ def test_event_collection_reminder_update_rolls_back_every_child(db):
 
     reject_inserts(db, "reminder_logs", "注入系列提醒失败", item_id=child_ids[1])
     updates = {
-        child_id: ([f"2030-01-0{index}T09:00:00"], new_rules)
+        child_id: ([f"2030-01-0{index}T01:00:00+00:00"], new_rules)
         for index, child_id in enumerate(child_ids, 1)
     }
     with pytest.raises(sqlite3.IntegrityError, match="注入系列提醒失败"):
@@ -169,15 +175,13 @@ def test_delete_last_multi_node_child_and_undo_restores_whole_family(db):
 def test_event_range_uses_user_timezone_and_two_day_offset_prefilter(db):
     owner_id = "u-offset-range"
     db.update_user_settings(owner_id, {"timezone": "Etc/GMT+12"})
-    db.insert_item(
-        {
-            "id"      : "extreme-offset-event",
-            "owner_id": owner_id,
-            "type"    : "event",
-            "title"   : "跨 26 小时时区",
-            # +14 的 1 月 3 日 00:30，在 UTC-12 仍是 1 月 1 日 22:30。
-            "start_time": "2030-01-03T00:30:00+14:00",
-        }
+    insert_item(
+        db,
+        owner_id,
+        "event",
+        "跨 26 小时时区",
+        id         = "extreme-offset-event",
+        start_time = "2030-01-03T00:30:00+14:00",  # 在 UTC-12 仍是 1 月 1 日 22:30
     )
     insert_item(
         db,
@@ -308,15 +312,15 @@ async def test_diary_template_session_uses_scoped_user_identity(db):
     ],
 )
 def test_event_wall_time_resolves_only_unambiguous_instants(wall, expected):
-    from plugins.pendo.utils.time_utils import resolve_source_wall_time
+    from plugins.pendo.utils.time_utils import resolve_wall_time
 
     local = datetime.fromisoformat(wall)
     zone  = ZoneInfo("America/New_York")
     if expected is None:
         with pytest.raises(ValueError):
-            resolve_source_wall_time(local, "start_time", zone)
+            resolve_wall_time(local, "start_time", zone)
     else:
-        assert resolve_source_wall_time(local, "start_time", zone).isoformat() == expected
+        assert resolve_wall_time(local, "start_time", zone).isoformat() == expected
 
 
 async def test_rrule_generation_stops_iterating_at_the_configured_bound(db):
@@ -338,7 +342,7 @@ async def test_rrule_generation_stops_iterating_at_the_configured_bound(db):
 async def test_event_and_reminder_lists_show_the_matching_collection_titles(db):
     owner = "u-event-range"
     for day, title in ((1, "项目甲"), (2, "项目乙"), (3, "项目丙")):
-        when       = f"2030-01-{day:02}T10:00:00"
+        when       = f"2030-01-{day:02}T02:00:00+00:00"
         collection = db.create_event_collection(
             {"owner_id": owner, "kind": "multi_node", "title": title, "start_time": when}
         )

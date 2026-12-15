@@ -8,6 +8,7 @@ from typing import Any, cast
 import pytest
 
 from plugins.pendo.services.db import Database
+from plugins.pendo.utils.time_utils import TimezoneHelper, normalize_item_datetimes_for_storage
 from plugins.pendo.utils.validators import normalize_item_fields
 from plugins.pendo.web.api import items as items_api
 from tests.helpers.app_test_support import log_in
@@ -15,8 +16,10 @@ from tests.helpers.assertions import assert_http_error as _assert_http_error
 from tests.helpers.pendo_test_support import assert_cny_aggregate
 
 
-def _normalized_item(owner_id: str, item_type: str, **overrides: Any) -> dict[str, Any]:
-    """构造经过生产规范化器校验的最小条目。"""
+def _normalized_item(
+    db: Database, owner_id: str, item_type: str, **overrides: Any
+) -> dict[str, Any]:
+    """构造经过生产规范化器校验的最小条目；不带偏移的时间按用户时区读。"""
 
     payload: dict[str, Any] = {
         "owner_id"  : owner_id,
@@ -35,7 +38,8 @@ def _normalized_item(owner_id: str, item_type: str, **overrides: Any) -> dict[st
         }[item_type]
     )
     payload.update(overrides)
-    return normalize_item_fields(payload)
+    zone = TimezoneHelper.get_user_timezone(owner_id, db)
+    return normalize_item_fields(normalize_item_datetimes_for_storage(payload, item_type, zone))
 
 
 def _insert_item(
@@ -43,7 +47,7 @@ def _insert_item(
 ) -> str:
     """按固定 ID 写入一个有效条目。"""
 
-    return db.insert_item(_normalized_item(owner_id, item_type, **overrides), custom_id=item_id)
+    return db.insert_item(_normalized_item(db, owner_id, item_type, **overrides), custom_id=item_id)
 
 
 def test_categories_and_accounts_list_each_value_once(db):
@@ -189,23 +193,44 @@ def test_date_only_event_range_expands_to_the_whole_day(db):
     assert [row["id"] for row in rows] == ["last-second"]
 
 
-def test_item_timestamp_filter_and_sort_use_user_timezone_and_real_instants(db):
+def test_web_times_are_read_and_written_in_the_user_timezone(db):
+    """网页发来的墙钟按用户时区读，返回的时间带用户时区的偏移；筛选和排序按真实时刻和用户的日界。"""
+
     owner_id = "owner-mixed-timestamp-list"
     db.update_user_settings(owner_id, {"timezone": "Asia/Shanghai"})
     _insert_item(db, owner_id, "later-instant", "event", start_time="2030-05-01T23:00:00+00:00")
-    _insert_item(db, owner_id, "earlier-instant", "event", start_time="2030-05-02T01:00:00+08:00")
-
-    response = items_api.list_items(
-        type       = "event",
-        date_range = "2030-05-02..2030-05-02",
-        sort       = "start_time",
-        order      = "asc",
-        owner_id   = owner_id,
-        db         = db,
+    created = items_api.create_item(
+        items_api.ItemCreate(type="event", title="早上", start_time="2030-05-02T01:00"),
+        owner_id = owner_id,
+        db       = db,
     )
-    rows = cast(list[dict[str, Any]], response["data"]["items"])
+    earlier = str(created["data"]["id"])
 
-    assert [row["id"] for row in rows] == ["earlier-instant", "later-instant"]
+    def day(date: str) -> list[tuple[str, str]]:
+        response = items_api.list_items(
+            type       = "event",
+            date_range = f"{date}..{date}",
+            sort       = "start_time",
+            order      = "asc",
+            owner_id   = owner_id,
+            db         = db,
+        )
+        rows = cast(list[dict[str, Any]], response["data"]["items"])
+        return [(row["id"], row["start_time"]) for row in rows]
+
+    assert db.get_item(earlier, owner_id).start_time == "2030-05-01T17:00:00+00:00"
+    assert day("2030-05-02") == [
+        (earlier, "2030-05-02T01:00:00+08:00"),
+        ("later-instant", "2030-05-02T07:00:00+08:00"),
+    ]
+
+    # 换到洛杉矶：同样的时刻落在洛杉矶的 5 月 1 日，并带洛杉矶的偏移返回
+    db.update_user_settings(owner_id, {"timezone": "America/Los_Angeles"})
+    assert day("2030-05-02") == []
+    assert day("2030-05-01") == [
+        (earlier, "2030-05-01T10:00:00-07:00"),
+        ("later-instant", "2030-05-01T16:00:00-07:00"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -448,13 +473,13 @@ def test_generic_event_delete_removes_empty_multi_node_collection(db):
             (
                 "event-leaf-a",
                 _normalized_item(
-                    owner_id, "event", title="第一节点", start_time="2030-07-01T09:00:00"
+                    db, owner_id, "event", title="第一节点", start_time="2030-07-01T09:00:00"
                 ),
             ),
             (
                 "event-leaf-b",
                 _normalized_item(
-                    owner_id, "event", title="第二节点", start_time="2030-07-02T09:00:00"
+                    db, owner_id, "event", title="第二节点", start_time="2030-07-02T09:00:00"
                 ),
             ),
         ],

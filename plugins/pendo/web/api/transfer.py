@@ -16,10 +16,9 @@ from starlette.concurrency import run_in_threadpool
 from core.shared.log import LogEvent
 from core.shared.text import has_control_characters
 
-from ...config import PendoConfig
 from ...models.item import EventItem, Item, TaskItem
 from ...services.db import Database, ImportDependencyError
-from ...utils.time_utils import is_valid_timezone
+from ...utils.time_utils import TimezoneHelper
 from ...utils.validators import ITEM_NORMALIZERS
 from ..deps import get_current_user, get_db
 from ..services.bundle_import import inspect_bundle_bytes
@@ -37,7 +36,7 @@ from ..services.transfer_bundle import (
     serialize_item,
     write_bundle,
 )
-from ..utils import parse_day_range, parse_iso_date, preset_range
+from ..utils import parse_day_range, parse_iso_date, preset_range, zoned_iso
 
 router     = APIRouter()
 log        = logging.getLogger(__name__)
@@ -49,15 +48,14 @@ MAX_UPLOAD_FILENAME_CHARS: Final = 255
 
 
 class ExportSelection(BaseModel):  # type: ignore[misc]
-    """导出类型、日期范围和解释日期时间所用的时区。"""
+    """导出类型和日期范围；日期按用户时区计算。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    types   : list[str] = Field(default_factory=list)
-    preset  : str = Field(default="all", max_length=20)
-    start   : str | None = Field(default=None, max_length=10)
-    end     : str | None = Field(default=None, max_length=10)
-    timezone: str = Field(default=PendoConfig.DEFAULT_TIMEZONE, max_length=128)
+    types : list[str] = Field(default_factory=list)
+    preset: str = Field(default="all", max_length=20)
+    start : str | None = Field(default=None, max_length=10)
+    end   : str | None = Field(default=None, max_length=10)
 
 
 class ExportRequest(BaseModel):  # type: ignore[misc]
@@ -76,17 +74,8 @@ class ImportOptions(BaseModel):  # type: ignore[misc]
     invalid_policy: Literal["abort", "skip_invalid"] = "abort"
 
 
-def _resolve_timezone(timezone: str) -> ZoneInfo:
-    """解析 IANA 时区；空白值使用 Pendo 默认时区。"""
-
-    name = timezone.strip() or PendoConfig.DEFAULT_TIMEZONE
-    if not is_valid_timezone(name):
-        raise HTTPException(status_code=422, detail=f"Invalid timezone: {name}")
-    return ZoneInfo(name)
-
-
 def resolve_range(selection: ExportSelection, zone: ZoneInfo) -> tuple[date | None, date | None]:
-    """把导出预设解析为所选时区内的闭区间日期。"""
+    """把导出预设解析为用户时区内的闭区间日期。"""
 
     preset = selection.preset.strip()
     if preset == "all":
@@ -196,6 +185,7 @@ def _build_bundle_bytes(
     selection: ExportSelection,
     start: date | None,
     end: date | None,
+    zone: ZoneInfo,
 ) -> bytes:
     members  = {BUNDLE_PATHS[kind]: encode_records(rows) for kind, rows in records_by_type.items()}
     manifest = build_manifest(
@@ -205,7 +195,7 @@ def _build_bundle_bytes(
             "start" : start.isoformat() if start else None,
             "end"   : end.isoformat() if end else None,
         },
-        selection.timezone,
+        zone.key,
     )
     return write_bundle(manifest, members)
 
@@ -302,7 +292,7 @@ def preview_export(
 ) -> JsonObject:
     """预览导出范围、各类型计数和历史记录兼容性告警。"""
 
-    zone = _resolve_timezone(body.selection.timezone)
+    zone = TimezoneHelper.get_user_timezone(owner_id, db)
     records_by_type, counts, (start, end), export_warnings = _build_export_dataset(
         db, owner_id, body.selection, zone
     )
@@ -327,11 +317,11 @@ def download_export(
 ) -> Response:
     """生成传输包并在同一成功路径记录导出审计。"""
 
-    zone = _resolve_timezone(body.selection.timezone)
+    zone = TimezoneHelper.get_user_timezone(owner_id, db)
     records_by_type, counts, (start, end), export_warnings = _build_export_dataset(
         db, owner_id, body.selection, zone
     )
-    bundle_bytes = _build_bundle_bytes(records_by_type, body.selection, start, end)
+    bundle_bytes = _build_bundle_bytes(records_by_type, body.selection, start, end, zone)
     filename     = f"pendo-export-{datetime.now(zone):%Y-%m-%d}.pendo.zip"
 
     db.log_transfer(
@@ -447,4 +437,7 @@ def get_transfer_logs(
     """读取当前所有者最近的迁移操作审计日志。"""
 
     logs = db.get_transfer_logs(owner_id, limit=limit)
+    zone = TimezoneHelper.get_user_timezone(owner_id, db)
+    for entry in logs:
+        entry["created_at"] = zoned_iso(entry["created_at"], zone)
     return {"ok": True, "data": {"logs": logs}, "message": ""}

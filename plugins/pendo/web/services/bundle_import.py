@@ -8,7 +8,7 @@ from typing import Any, Final, cast
 from zoneinfo import ZoneInfo
 
 from ...config import PendoConfig
-from ...utils.time_utils import is_valid_timezone, normalize_datetime_for_storage
+from ...utils.time_utils import normalize_datetime_for_storage
 from ...utils.validators import (
     EVENT_COLLECTION_KINDS,
     MAX_LONG_TEXT_CHARS,
@@ -86,8 +86,6 @@ def normalize_import_payload(
     base.pop("version", None)
     base["created_at"] = base.get("created_at") or default_timestamp
     base["updated_at"] = base.get("updated_at") or base["created_at"]
-    if item_type == "event" and not base.get("timezone"):
-        base["timezone"] = source_zone.key
     if item_type == "task" and base.get("status") == "done":
         base["completed_at"] = base.get("completed_at") or default_timestamp
     if item_type == "task" and base.get("status") == "cancelled":
@@ -135,12 +133,7 @@ def normalize_import_event_collection(
     visibility = sanitize_text(str(normalized.get("visibility") or "private"), 30)
     if visibility not in _COLLECTION_VISIBILITIES:
         raise ValueError("Invalid event collection visibility")
-    normalized["visibility"] = visibility
-
-    timezone_name = sanitize_text(str(normalized.get("timezone") or source_zone.key), 80)
-    if not is_valid_timezone(timezone_name):
-        raise ValueError("Invalid event collection timezone")
-    normalized["timezone"]       = timezone_name
+    normalized["visibility"]     = visibility
     normalized["reminder_rules"] = normalize_reminder_rules(normalized.get("reminder_rules"))
 
     rrule                        = normalized.get("rrule")

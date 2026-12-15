@@ -12,6 +12,7 @@ from ...core.exceptions import ItemNotFoundException, ItemVersionConflictExcepti
 from ...models.item import Item, ItemType
 from ...services import item_operations
 from ...services.db import Database
+from ...utils.time_utils import TimezoneHelper
 from ...utils.validators import TASK_STATUSES
 from ..deps import get_current_user, get_db
 from ..utils import (
@@ -58,7 +59,6 @@ MUTABLE_FIELDS_BY_TYPE: Final[dict[str, frozenset[str]]] = {
             "start_time",
             "end_time",
             "location",
-            "timezone",
             "remind_times",
             "reminder_rules",
             "notes",
@@ -127,7 +127,6 @@ class _ItemPayload(BaseModel):  # type: ignore[misc]
     start_time    : str | None                  = None
     end_time      : str | None                  = None
     location      : str | None                  = None
-    timezone      : str | None                  = None
     remind_times  : list[str] | None            = None
     reminder_rules: list[dict[str, Any]] | None = None
     notes         : str | None                  = None
@@ -440,10 +439,11 @@ def list_items(
     offset = (page - 1) * page_size
     items = db.get_items(owner_id, filters=filters, limit=page_size, offset=offset)
     total = db.count_items(owner_id, filters)
+    zone  = TimezoneHelper.get_user_timezone(owner_id, db)
 
     return {
         "ok"     : True,
-        "data"   : {"items": [item_to_dict(item) for item in items], "total": total},
+        "data"   : {"items": [item_to_dict(item, zone) for item in items], "total": total},
         "message": "",
     }
 
@@ -464,7 +464,8 @@ def get_item(
     """按所有者和 ID 返回一个未删除条目。"""
 
     item = _owned_item(db, item_id, owner_id)
-    return {"ok": True, "data": item_to_dict(item), "message": ""}
+    zone = TimezoneHelper.get_user_timezone(owner_id, db)
+    return {"ok": True, "data": item_to_dict(item, zone), "message": ""}
 
 
 @router.post("/items", status_code=201)

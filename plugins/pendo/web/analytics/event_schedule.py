@@ -7,25 +7,16 @@ from typing import Any
 
 from ...models.item import EventItem
 from ...utils.formatters import collection_node_title
+from ...utils.time_utils import TimezoneHelper
 from ...utils.validators import EVENT_COLLECTION_KINDS
 
 JsonObject = dict[str, Any]
 
 
-def _resolve_datetime(value: str | None, timezone_info: tzinfo) -> tuple[datetime, int] | None:
-    """存储的 UTC 时间换成用户墙钟和对应的真实时间轴毫秒值。"""
-
-    if not value:
-        return None
-    instant = datetime.fromisoformat(value)
-    return instant.astimezone(timezone_info).replace(tzinfo=None), round(instant.timestamp() * 1000)
-
-
 def ensure_datetime(value: str | None, timezone_info: tzinfo) -> datetime | None:
-    """解析 ISO 日期/时间，并转换为调用方明确指定的墙钟时间。"""
+    """存储的 UTC 时间换成用户时区 ``timezone_info`` 里的时刻；空值得到 ``None``。"""
 
-    resolved = _resolve_datetime(value, timezone_info)
-    return resolved[0] if resolved is not None else None
+    return TimezoneHelper.parse(value, timezone_info) if value else None
 
 
 def daterange(start_day: date, end_day: date) -> list[str]:
@@ -63,15 +54,13 @@ def event_display_fields(event: EventItem, collection: JsonObject | None) -> Jso
 def build_event_schedule(
     event: EventItem, range_start_day: date, range_end_day: date, timezone_info: tzinfo
 ) -> JsonObject:
-    """把单个日程展开为范围内每天可直接渲染的时间轴条目。"""
+    """把单个日程展开为范围内每天可直接渲染的时间轴条目；起止时间是用户时区带偏移的 ISO 文本。"""
 
-    kind           = event_kind(event)
-    start_resolved = _resolve_datetime(event.start_time, timezone_info)
-    end_resolved   = _resolve_datetime(event.end_time, timezone_info)
-    if start_resolved is None:
+    kind     = event_kind(event)
+    start_dt = ensure_datetime(event.start_time, timezone_info)
+    end_dt   = ensure_datetime(event.end_time, timezone_info)
+    if start_dt is None:
         return {"kind": kind, "display_days": [], "day_entries": {}}
-    start_dt, start_epoch_ms = start_resolved
-    end_dt, end_epoch_ms = end_resolved if end_resolved is not None else (None, None)
 
     display_start = max(start_dt.date(), range_start_day)
     display_end   = min((end_dt or start_dt).date(), range_end_day)
@@ -97,17 +86,15 @@ def build_event_schedule(
             time_label = "跨天"
         day_entries[day] = [
             {
-                "day"           : day,
-                "kind"          : kind,
-                "title"         : event.title or "无标题",
-                "subtitle"      : time_summary,
-                "time"          : row_time,
-                "time_label"    : time_label,
-                "start_time"    : start_time,
-                "end_time"      : end_time,
-                "start_epoch_ms": start_epoch_ms,
-                "end_epoch_ms"  : end_epoch_ms,
-                "location"      : event.location,
+                "day"       : day,
+                "kind"      : kind,
+                "title"     : event.title or "无标题",
+                "subtitle"  : time_summary,
+                "time"      : row_time,
+                "time_label": time_label,
+                "start_time": start_time,
+                "end_time"  : end_time,
+                "location"  : event.location,
             }
         ]
 

@@ -20,7 +20,11 @@ from core.sdk.interfaces import PluginCapabilities
 from core.shared.log import MetricsCollector
 from plugins.pendo.services.db import Database
 from plugins.pendo.utils import db_ops
-from plugins.pendo.utils.time_utils import utc_now_iso
+from plugins.pendo.utils.time_utils import (
+    TimezoneHelper,
+    normalize_item_datetimes_for_storage,
+    utc_now_iso,
+)
 from plugins.pendo.web.deps import get_current_user, get_db
 from plugins.pendo.web.services.transfer_bundle import (
     BUNDLE_PATHS,
@@ -198,9 +202,15 @@ def assert_cny_aggregate(actual: Any, expected: dict[str, int | float]) -> None:
     assert actual == {**expected, "currency": "CNY", "by_currency": {"CNY": expected}}
 
 
-# 保留真实数据库的默认值、校验、事务和返回 ID。
+# 写入一条完整记录，保留真实数据库的默认值、校验、事务和返回 ID；时间字段和聊天、网页写入一样，
+# 不带偏移的按用户时区读。
+def insert_record(db, record):
+    zone = TimezoneHelper.get_user_timezone(record["owner_id"], db)
+    return db.insert_item(normalize_item_datetimes_for_storage(record, record["type"], zone))
+
+
 def insert_item(db, owner_id, kind, title, **fields):
-    return db.insert_item({"owner_id": owner_id, "type": kind, "title": title, **fields})
+    return insert_record(db, {"owner_id": owner_id, "type": kind, "title": title, **fields})
 
 
 @contextmanager
@@ -235,14 +245,13 @@ def seed_items(db: Database) -> None:
         label    = "in" if month == "03" else "out"
         task_id  = f"task_due_{label}"
         event_id = f"event_{label}"
-        common   = {"owner_id": OWNER_ID, "created_at": stamp, "updated_at": stamp}
+        common   = {"created_at": stamp, "updated_at": stamp}
         rows     = {
             event_id: {
                 "type"        : "event",
                 "start_time"  : stamp,
                 "end_time"    : f"{day}T11:00:00+08:00",
                 "participants": ["A", "B"],
-                "timezone"    : "Asia/Shanghai",
             },
             task_id: {
                 "type"        : "task",
@@ -276,7 +285,7 @@ def seed_items(db: Database) -> None:
         if month == "03":
             rows["task_fallback_created"] = {"type": "task", "status": "open"}
         for item_id, fields in rows.items():
-            db.insert_item(dict(common, id=item_id, title=item_id, **fields))
+            insert_item(db, OWNER_ID, fields.pop("type"), item_id, **common, id=item_id, **fields)
 
 
 def sample_manifest(types: list[str], timezone_name: str = "Asia/Shanghai") -> dict[str, Any]:

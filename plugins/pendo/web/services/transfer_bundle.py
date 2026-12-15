@@ -11,6 +11,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, cast
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
+from zoneinfo import ZoneInfo
 
 from ...models.item import Item
 from ...utils.time_utils import is_valid_timezone
@@ -84,13 +85,13 @@ def dict_copy_or_empty(value: object) -> dict[str, Any]:
 
 
 def build_manifest(selection: dict[str, Any], timezone: str) -> dict[str, Any]:
-    """根据导出选择构建 v2 清单。"""
+    """根据导出选择和用户时区构建 v2 清单。"""
 
     return {
         "format"     : TRANSFER_FORMAT,
         "version"    : TRANSFER_VERSION,
         "bundle_id"  : uuid.uuid4().hex,
-        "exported_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "exported_at": datetime.now(ZoneInfo(timezone)).isoformat(timespec="seconds"),
         "source"     : {"app": "pendo-web", "timezone": timezone},
         "selection"  : {
             # event_collection 是 event 的伴随元数据，不作为独立用户选择项写入清单。

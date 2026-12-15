@@ -231,10 +231,10 @@ def test_ai_parser_build_remind_times_uses_user_timezone(db, monkeypatch):
     assert remind_times == ["2030-01-01T09:00:00-08:00"]
 
 
-async def test_ai_parser_rule_fallback_preserves_absolute_reminder_times(monkeypatch):
+async def test_ai_parser_rule_fallback_preserves_absolute_reminder_times(monkeypatch, db):
     # 没有接入模型能力，解析退回规则；规则按开始时间算出的绝对提醒时间必须原样保留。
     freeze_pendo_clock(monkeypatch, datetime(2030, 1, 1, tzinfo=UTC), ai_parser)
-    parser = AIParser()
+    parser = AIParser(db)
 
     result = await parser.parse_event_with_ai(
         "2030-01-02 10:00 开会，提前1小时提醒", "u-rule-reminder"
@@ -317,7 +317,8 @@ def test_reminder_conflict_compares_absolute_time_across_offsets():
     )
 
     class _FakeDb:
-        settings = SimpleNamespace(get_user_settings=lambda _user_id: {"timezone": "Asia/Shanghai"})
+        def get_user_settings(self, _user_id):
+            return {"timezone": "Asia/Shanghai"}
 
         def get_events_for_range(self, user_id, start_date, end_date):
             assert user_id == "u-shanghai"

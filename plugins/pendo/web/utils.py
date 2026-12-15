@@ -1,8 +1,12 @@
-"""Pendo Web API 共用的查询校验与数据转换辅助函数。"""
+"""Pendo Web API 共用的查询校验与数据转换辅助函数。
+
+接口发给网页的时间戳都是用户时区带偏移的 ISO 文本（``zoned_iso``），网页直接截取日期和钟点；
+网页发来的不带偏移的时间按用户时区的墙钟时间读。
+"""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta, tzinfo
 from math import isfinite
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
@@ -11,7 +15,13 @@ from fastapi import HTTPException
 
 from ..models.item import Item, ItemType
 from ..utils.identifiers import public_id
-from ..utils.time_utils import months_in_range, now_in_timezone, parse_strict_day
+from ..utils.time_utils import (
+    ITEM_DATETIME_FIELDS,
+    TimezoneHelper,
+    months_in_range,
+    now_in_timezone,
+    parse_strict_day,
+)
 from ..utils.validators import LEDGER_TRANSACTION_TYPES, ledger_amount_filter_to_cents
 
 if TYPE_CHECKING:
@@ -31,7 +41,6 @@ _HIDDEN_ITEM_FIELDS: Final = frozenset(
         "remind_times",
         "reminder_rules",
         "participants",
-        "timezone",
         "end_time",
         "event_role",
         "event_collection_kind",
@@ -155,9 +164,24 @@ def collection_payload(collection: Mapping[str, Any] | None) -> dict[str, Any] |
     return {field: collection[field] for field in _COLLECTION_PAYLOAD_FIELDS}
 
 
-def item_to_dict(item: Item) -> dict[str, Any]:
+def zoned_iso(value: str | None, zone: tzinfo) -> str | None:
+    """存储的时间戳换成用户时区 ``zone`` 带偏移的 ISO 文本（到秒）；空值原样返回。"""
+    return TimezoneHelper.parse(value, zone).isoformat(timespec="seconds") if value else value
+
+
+def item_fields(item: Item, names: Iterable[str], zone: tzinfo) -> dict[str, Any]:
+    """条目的指定字段：枚举写成值，时间戳按 ``zoned_iso`` 写。"""
+    data = item.to_dict()
+    return {
+        name: zoned_iso(data[name], zone) if name in ITEM_DATETIME_FIELDS else data[name]
+        for name in names
+    }
+
+
+def item_to_dict(item: Item, zone: tzinfo) -> dict[str, Any]:
     """把条目转成 API 返回的字典，去掉网页不读的内部字段，并给引用的条目补上展示 ID。"""
-    result = {key: value for key, value in item.to_dict().items() if key not in _HIDDEN_ITEM_FIELDS}
+    names  = [name for name in item.__dataclass_fields__ if name not in _HIDDEN_ITEM_FIELDS]
+    result = item_fields(item, names, zone)
     if references := result.get("references"):
         result["references"] = [
             {**reference, "display_id": public_id(reference.get("id"))} for reference in references

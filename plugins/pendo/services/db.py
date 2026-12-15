@@ -23,8 +23,6 @@ from ..utils.identifiers import is_public_id_reference, new_internal_id, public_
 from ..utils.settings_utils import DEFAULT_SETTINGS_JSON, normalize_settings_patch
 from ..utils.time_utils import (
     TimezoneHelper,
-    normalize_event_collection_datetimes_for_storage,
-    normalize_item_datetimes_for_storage,
     parse_remind_times,
     require_canonical_utc_storage,
     utc_now_iso,
@@ -270,7 +268,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         *,
         operation_log: dict[str, Any] | None = None,
     ) -> str:
-        """插入条目，支持dict或Item dataclass实例"""
+        """插入条目，支持 dict 或 Item dataclass 实例；时间字段须已是 UTC 文本。"""
         conn   = self.get_connection()
         cursor = conn.cursor()
 
@@ -287,15 +285,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         item_dict.setdefault("created_at", utc_now_iso())
         item_dict.setdefault("updated_at", utc_now_iso())
         item_dict.setdefault("version", 0)
-        owner = str(item_dict.get("owner_id") or "")
-        if not owner:
+        if not item_dict.get("owner_id"):
             raise ValueError("item owner_id is required")
-        user_timezone = TimezoneHelper.get_user_timezone(owner, self)
-        if str(item_dict.get("type") or "") == ItemType.EVENT.value and not item_dict.get(
-            "timezone"
-        ):
-            item_dict["timezone"] = user_timezone.key
-        item_dict = normalize_item_datetimes_for_storage(item_dict, user_timezone)
 
         # 连接上下文统一管理提交与回滚，避免和 sqlite3 隐式事务冲突。
         with conn:
@@ -322,7 +313,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         operation_log: dict[str, Any] | None = None,
         touch: bool                          = True,
     ) -> bool:
-        """更新条目，支持 dict 或 Item dataclass 实例。"""
+        """更新条目，支持 dict 或 Item dataclass 实例；时间字段须已是 UTC 文本。"""
         if owner_id:
             resolved_id = self.resolve_item_id(owner_id, item_id)
             if resolved_id is None:
@@ -342,19 +333,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             before_item = self._row_to_item(row) if row else None
             if before_item is None:
                 return False
-            user_timezone = TimezoneHelper.get_user_timezone(row["owner_id"], self)
-            normalized    = normalize_item_datetimes_for_storage(
-                {
-                    "owner_id": row["owner_id"],
-                    "type"    : row["type"],
-                    "timezone": row["timezone"] or user_timezone.key,
-                    **update_dict,
-                },
-                user_timezone,
-            )
-            update_dict = {key: normalized[key] for key in update_dict}
-            data        = self._prepare_data(update_dict)
-            set_clause  = ", ".join(f"{self._quote_col(key)} = ?" for key in data)
+            data       = self._prepare_data(update_dict)
+            set_clause = ", ".join(f"{self._quote_col(key)} = ?" for key in data)
             if touch:
                 set_clause = f"{set_clause}, version = version + 1"
 
@@ -410,14 +390,11 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
     def _insert_import_items(
         self, conn: sqlite3.Connection, items: list[dict[str, Any]], owner_id: str
     ) -> None:
-        zone = TimezoneHelper.get_user_timezone(owner_id, self)
         for item in items:
             data = validate_item_data({**item, "owner_id": owner_id})
             data.setdefault("created_at", utc_now_iso())
             data.setdefault("updated_at", data["created_at"])
-            if data["type"] == ItemType.EVENT.value and not data.get("timezone"):
-                data["timezone"] = zone.key
-            self._insert_item(conn, normalize_item_datetimes_for_storage(data, zone))
+            self._insert_item(conn, data)
 
     def batch_insert_items(self, items: list[dict[str, Any]], owner_id: str) -> None:
         """在单事务中插入条目、提醒和全文索引。"""
@@ -549,14 +526,11 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                             )
                 if "source_item_id" in record:
                     record["source_item_id"] = item_ids.get(record["source_item_id"])
-            if groups:
-                zone = TimezoneHelper.get_user_timezone(owner_id, self)
-                for group in groups:
-                    data = self._prepare_new_event_collection(group, now=utc_now_iso())
-                    data = normalize_event_collection_datetimes_for_storage(data, zone)
-                    self._insert_row(
-                        cursor, "event_collections", self._prepare_event_collection_data(data)
-                    )
+            for group in groups:
+                data = self._prepare_new_event_collection(group, now=utc_now_iso())
+                self._insert_row(
+                    cursor, "event_collections", self._prepare_event_collection_data(data)
+                )
             for item in added:
                 if item["type"] == "event" and "event_collection_id" in item:
                     item["event_collection_id"] = group_ids.get(item["event_collection_id"])
@@ -685,7 +659,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         collection.setdefault("notes", "")
         collection.setdefault("context", {})
         collection.setdefault("visibility", "private")
-        collection.setdefault("timezone", PendoConfig.DEFAULT_TIMEZONE)
         collection.setdefault("reminder_rules", [])
         collection.setdefault("created_at", now)
         collection.setdefault("updated_at", collection["created_at"])
@@ -713,15 +686,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         payload: dict[str, Any],
         children: Sequence[tuple[str, dict[str, Any] | EventItem]] = (),
     ) -> str:
-        """原子创建集合、可选的全部 leaf 条目及对应审计记录。"""
-        now                = utc_now_iso()
-        owner_id           = str(payload.get("owner_id") or "")
-        user_timezone      = TimezoneHelper.get_user_timezone(owner_id, self)
-        collection_payload = dict(payload)
-        collection_payload.setdefault("timezone", user_timezone.key)
-        collection = self._prepare_new_event_collection(collection_payload, now=now)
-        collection = normalize_event_collection_datetimes_for_storage(collection, user_timezone)
-
+        """原子创建集合、可选的全部 leaf 条目及对应审计记录；时间字段须已是 UTC 文本。"""
+        now = utc_now_iso()
+        collection = self._prepare_new_event_collection(payload, now=now)
         collection_data      = self._prepare_event_collection_data(collection)
         child_ids: list[str] = []
         with self.transaction(immediate=True) as conn:
@@ -743,11 +710,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                 )
                 item_data.setdefault("created_at", now)
                 item_data.setdefault("updated_at", now)
-                validated = validate_item_data(item_data)
-                validated.setdefault("timezone", str(collection["timezone"]))
-                self._insert_item(
-                    conn, normalize_item_datetimes_for_storage(validated, user_timezone)
-                )
+                self._insert_item(conn, validate_item_data(item_data))
                 child_ids.append(child_id)
             self._log_operation_with_cursor(
                 cursor,

@@ -66,7 +66,6 @@ async def _apply_snooze(
     """写入新的提醒集合，并只确认被延后的具体提醒点。"""
 
     snoozed_remind_time = await run_sync(db.get_last_unconfirmed_remind_time, item.id)
-    timezone            = user_now.tzinfo or TimezoneHelper.DEFAULT_TZ
     if snoozed_remind_time is not None and snoozed_remind_time in item.remind_times:
         other_times = [value for value in item.remind_times if value != snoozed_remind_time]
     else:
@@ -88,7 +87,8 @@ async def _apply_snooze(
     # 没有已发送日志时不能传 None，否则数据库会确认该条目的全部未确认提醒。
     if snoozed_remind_time:
         await run_sync(db.confirm_reminder, item.id, "delayed", user_id, snoozed_remind_time)
-    shown = ItemFormatter.format_datetime(new_remind_time, "%m月%d日 %H:%M", tz=timezone)
+    zone = TimezoneHelper.get_user_timezone(user_id, db)
+    shown = ItemFormatter.format_datetime(new_remind_time, "%m月%d日 %H:%M", tz=zone)
     return success_result(f"已将提醒延后到: {shown}")
 
 

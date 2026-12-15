@@ -743,7 +743,7 @@ def _get_services(context: PluginContextProtocol) -> PendoServices:
         return cached_services
 
     db               = get_database(context)
-    ai_parser        = AIParser(context, db)
+    ai_parser        = AIParser(db, context)
     reminder_service = ReminderService(db)
 
     services: PendoServices = {

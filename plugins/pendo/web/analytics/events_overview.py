@@ -14,7 +14,7 @@ from ...services.db_reminders import ReminderStatus, reminder_status
 from ...services.event_graph import load_event_family
 from ...utils.time_utils import TimezoneHelper
 from ...utils.validators import EVENT_COLLECTION_KINDS
-from ..utils import collection_payload, parse_day_range
+from ..utils import collection_payload, item_fields, parse_day_range, zoned_iso
 from .event_schedule import build_event_schedule, daterange, event_kind
 
 JsonObject          = dict[str, Any]
@@ -22,6 +22,18 @@ EventWithCollection = tuple[EventItem, JsonObject | None]
 
 _EVENT_KINDS     : Final = frozenset({"", "all", "single"}) | EVENT_COLLECTION_KINDS
 _REMINDER_FILTERS: Final = frozenset({"", "all", "with", "none", "pending", "sent", "confirmed"})
+# 单条详情公开的叶子字段，和节点列表里每个节点的字段
+_DETAIL_FIELDS: Final = (
+    "id",
+    "version",
+    "title",
+    "category",
+    "start_time",
+    "end_time",
+    "location",
+    "notes",
+)
+_NODE_FIELDS: Final = ("id", "title", "start_time")
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,8 +128,10 @@ def _select_events(
     return selected
 
 
-def _build_reminder_rows(event: EventItem, reminder_logs: Iterable[JsonObject]) -> list[JsonObject]:
-    """合并计划提醒和发送日志；未写日志的提醒保持待发送状态。"""
+def _build_reminder_rows(
+    event: EventItem, reminder_logs: Iterable[JsonObject], zone: ZoneInfo
+) -> list[JsonObject]:
+    """合并计划提醒和发送日志；未写日志的提醒保持待发送状态。时间按用户时区 ``zone`` 写。"""
 
     log_map                = {log["remind_time"]: log for log in reminder_logs}
     rows: list[JsonObject] = []
@@ -125,9 +139,9 @@ def _build_reminder_rows(event: EventItem, reminder_logs: Iterable[JsonObject]) 
         log = log_map.get(remind_time, {})
         rows.append(
             {
-                "time"        : remind_time,
+                "time"        : zoned_iso(remind_time, zone),
                 "status"      : reminder_status(log.get("sent_at"), log.get("confirmed_at")),
-                "sent_at"     : log.get("sent_at"),
+                "sent_at"     : zoned_iso(log.get("sent_at"), zone),
                 "repeat_count": log.get("repeat_count", 0),
                 # 从未发出就作废的提醒：状态仍归入 confirmed，页面据此显示“已过期”。
                 "missed": log.get("user_action") == "expired" and not log.get("sent_at"),
@@ -190,7 +204,7 @@ def _prepare_overview_events(
         if not display_days:
             continue
         reminder_summary = _summarize_reminders_in_range(
-            _build_reminder_rows(event, logs_by_event.get(event.id, {}).values()),
+            _build_reminder_rows(event, logs_by_event.get(event.id, {}).values(), user_timezone),
             range_start_day,
             range_end_day,
             user_timezone,
@@ -317,9 +331,10 @@ def build_event_detail(db: Database, owner_id: str, event_id: str) -> JsonObject
 
     family = load_event_family(db, owner_id, event_id)
     event  = family.leaf
+    zone   = TimezoneHelper.get_user_timezone(owner_id, db)
     if event is None:
         if family.collection:
-            return _collection_detail(family.collection, family.children)
+            return _collection_detail(family.collection, family.children, zone)
         return None
 
     collection               = family.collection
@@ -333,43 +348,30 @@ def build_event_detail(db: Database, owner_id: str, event_id: str) -> JsonObject
             else family.children[position + 1 : position + 13]
         )
         series = [
-            {
-                "id"        : child.id,
-                "title"     : child.title,
-                "start_time": child.start_time,
-                "current"   : child.id == event.id,
-            }
+            {**item_fields(child, _NODE_FIELDS, zone), "current": child.id == event.id}
             for child in rows
         ]
     return {
         # 详情只公开展示与单条编辑器实际使用的叶子字段。
         "event": {
-            "id"        : event.id,
-            "version"   : event.version,
-            "title"     : event.title,
-            "category"  : event.category,
-            "start_time": event.start_time,
-            "end_time"  : event.end_time,
-            "location"  : event.location,
-            "notes"     : event.notes,
+            **item_fields(event, _DETAIL_FIELDS, zone),
             "kind"      : event_kind(event),
             "collection": collection_payload(collection),
-            "reminders" : _build_reminder_rows(event, db.get_reminder_logs(event.id)),
+            "reminders" : _build_reminder_rows(event, db.get_reminder_logs(event.id), zone),
             "series_id" : event.event_collection_id or None,
         },
         "series": series,
     }
 
 
-def _collection_detail(collection: JsonObject, children: list[EventItem]) -> JsonObject:
+def _collection_detail(
+    collection: JsonObject, children: list[EventItem], zone: ZoneInfo
+) -> JsonObject:
     """集合头及其节点列表的响应体。"""
 
     return {
         "collection": collection_payload(collection),
-        "children"  : [
-            {"id": child.id, "title": child.title, "start_time": child.start_time}
-            for child in children
-        ],
+        "children"  : [item_fields(child, _NODE_FIELDS, zone) for child in children],
     }
 
 
@@ -382,4 +384,4 @@ def build_event_collection_detail(
     if collection is None:
         return None
     children = db.get_collection_events(collection_id, owner_id)
-    return _collection_detail(collection, children)
+    return _collection_detail(collection, children, TimezoneHelper.get_user_timezone(owner_id, db))

@@ -13,13 +13,11 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Final
-from zoneinfo import ZoneInfo
 
 from ..config import PendoConfig
-from .time_utils import is_valid_timezone, next_day_midnight
+from .time_utils import next_day_midnight
 
 DEFAULT_EVENT_REMINDER_RULES: Final[tuple[dict[str, int], ...]] = ({"offset_seconds": 0},)
-DEFAULT_EVENT_TIMEZONE: Final = ZoneInfo(PendoConfig.DEFAULT_TIMEZONE)
 EVENT_ROLES: Final = frozenset({"single", "multi_node_child", "recurring_occurrence"})
 EVENT_COLLECTION_KINDS: Final = frozenset({"multi_node", "recurring"})
 TASK_STATUSES: Final = frozenset({"open", "done", "cancelled"})
@@ -83,7 +81,6 @@ EVENT_COLLECTION_FIELDS = {
     "notes",
     "context",
     "visibility",
-    "timezone",
     "rrule",
     "reminder_rules",
     "start_time",
@@ -100,7 +97,6 @@ TYPE_SPECIFIC_ITEM_FIELDS = {
     "event": {
         "start_time",
         "end_time",
-        "timezone",
         "location",
         "participants",
         "remind_times",
@@ -228,10 +224,9 @@ def validate_tag(tag: str) -> str:
     return _validated_name(tag, "标签名", MAX_TAG_CHARS, spaces=False)
 
 
-def default_task_plan_date(now: datetime | None = None) -> str:
-    """Return the default planned date used by CLI and web create flows."""
-    current = now or datetime.now()
-    target = current + timedelta(days=1) if current.hour >= 20 else current
+def default_task_plan_date(now: datetime) -> str:
+    """Return the default planned date for the user's current time ``now``."""
+    target = now + timedelta(days=1) if now.hour >= 20 else now
     return target.strftime("%Y-%m-%d")
 
 
@@ -562,13 +557,6 @@ def _normalize_iso_datetime(value: Any, field_name: str) -> str:
     return parsed.isoformat(timespec="seconds")
 
 
-def _datetime_for_rule_delta(value: Any, field_name: str) -> datetime:
-    parsed = datetime.fromisoformat(_normalize_iso_datetime(value, field_name))
-    if parsed.tzinfo is not None:
-        return parsed.astimezone(DEFAULT_EVENT_TIMEZONE).replace(tzinfo=None)
-    return parsed
-
-
 def normalize_reminder_rules(value: Any) -> list[dict[str, int]]:
     """Normalize reminder rules into unique non-negative second offsets."""
     if value in (None, ""):
@@ -609,12 +597,12 @@ def derive_reminder_rules(start_time: Any, remind_times: Any) -> list[dict[str, 
     if not isinstance(remind_times, list):
         raise ValueError("remind_times must be a list")
 
-    start_dt          = _datetime_for_rule_delta(start_time, "start_time")
+    start_dt          = datetime.fromisoformat(_normalize_iso_datetime(start_time, "start_time"))
     offsets: set[int] = set()
     for value in remind_times:
         if value in (None, ""):
             continue
-        remind_dt = _datetime_for_rule_delta(value, "remind_times")
+        remind_dt = datetime.fromisoformat(_normalize_iso_datetime(value, "remind_times"))
         offset    = int(round((start_dt - remind_dt).total_seconds()))
         if offset >= 0:
             offsets.add(offset)
@@ -716,22 +704,13 @@ def _normalize_location_field(normalized: dict[str, Any], *, partial: bool) -> N
 
 
 def _normalize_event_context_fields(normalized: dict[str, Any], *, partial: bool) -> None:
-    """规范事件的地点、备注和时区。"""
+    """规范事件的地点和备注。"""
     _normalize_location_field(normalized, partial=partial)
 
     if "notes" in normalized:
         normalized["notes"] = sanitize_text(normalized.get("notes") or "", MAX_LONG_TEXT_CHARS)
     elif not partial:
         normalized["notes"] = ""
-
-    timezone = normalized.get("timezone")
-    if timezone is None and not partial:
-        timezone = PendoConfig.DEFAULT_TIMEZONE
-    if timezone is not None:
-        timezone_name = sanitize_text(str(timezone), 80) or PendoConfig.DEFAULT_TIMEZONE
-        if not is_valid_timezone(timezone_name):
-            raise ValueError("Invalid event timezone")
-        normalized["timezone"] = timezone_name
 
 
 def _normalize_event_role_fields(normalized: dict[str, Any], *, partial: bool) -> None:
@@ -767,20 +746,17 @@ def _normalize_event_identity_fields(normalized: dict[str, Any]) -> None:
 
 
 def _normalize_event_time_fields(normalized: dict[str, Any]) -> None:
-    """规范事件起止时间，并按真实时间顺序比较带偏移时间。"""
+    """规范事件起止时间，并检查结束晚于开始。"""
     start_time = normalized.get("start_time")
     if not start_time:
         raise ValueError("Event start_time is required")
     normalized["start_time"] = _normalize_iso_datetime(start_time, "start_time")
 
     normalized["end_time"] = _optional_iso_datetime(normalized.get("end_time"), "end_time")
-    if normalized["end_time"] is not None:
-        start_dt = datetime.fromisoformat(normalized["start_time"])
-        end_dt   = datetime.fromisoformat(normalized["end_time"])
-        if (start_dt.tzinfo is None) != (end_dt.tzinfo is None):
-            raise ValueError("Event start_time and end_time must use matching timezone forms")
-        if end_dt <= start_dt:
-            raise ValueError("结束时间要晚于开始时间")
+    if normalized["end_time"] is not None and datetime.fromisoformat(
+        normalized["end_time"]
+    ) <= datetime.fromisoformat(normalized["start_time"]):
+        raise ValueError("结束时间要晚于开始时间")
 
 
 def normalize_event_fields(data: dict[str, Any], partial: bool = False) -> dict[str, Any]:

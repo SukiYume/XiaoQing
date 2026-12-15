@@ -268,7 +268,7 @@ async def test_diary_analysis_uses_only_the_writers_current_consent(db):
     )
     handler = DiaryHandler(
         db,
-        ai_parser=AIParser(pendo_context(capabilities=PluginCapabilities(ai=model)), db),
+        ai_parser=AIParser(db, pendo_context(capabilities=PluginCapabilities(ai=model))),
     )
     db.update_user_settings("agreed", {"settings_json": {"ai_sensitive_data_consent": True}})
     first = await handler.handle("agreed", "add 共同读书", pendo_context())
@@ -664,12 +664,12 @@ async def _edit_leaf(db, handler, owner, child):
     ]
 
 
-async def test_pendo_ai_and_llm_degradation_never_logs_raw_exception(caplog):
+async def test_pendo_ai_and_llm_degradation_never_logs_raw_exception(caplog, db):
     class AI:
         async def complete(self, *_args, **_kwargs):
             raise RuntimeError(SENSITIVE_ERROR)
 
-    parser = AIParser(context=pendo_context(capabilities=PluginCapabilities(ai=AI())))
+    parser = AIParser(db, pendo_context(capabilities=PluginCapabilities(ai=AI())))
 
     with caplog.at_level(logging.WARNING):
         result = await parser.parse_event_with_ai("hello", "u1")

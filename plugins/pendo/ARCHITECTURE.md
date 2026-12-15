@@ -71,7 +71,7 @@ plugins/pendo/
 
 - 聊天、Web 和定时任务使用相同的数据模型与数据库，不能各自保存一份。
 - 每条业务数据都按 `owner_id` 区分用户，用户只能访问自己的数据。
-- 时间戳按 UTC 保存，显示时使用用户的 IANA 时区，例如 `Asia/Shanghai`。
+- 用户设置里的 IANA 时区（默认 `Asia/Shanghai`）是唯一的时区。时间戳按 UTC 保存，输入、显示和日期边界都按用户时区计算。
 - 数据库在插件加载时打开，在关闭时释放。网页的监听端口和登录由 Core 负责。
 - 外部输入在路由、数据模型和写入数据库时检查。
 - 定时消息先保存到持久化的 outbox，再根据发送回执更新状态。outbox 是数据库中的待发送记录，重启后仍然存在。
@@ -174,7 +174,7 @@ sequenceDiagram
 | `new_item_defaults` | 给网页的新建表单提供默认的计划日期和分类 |
 | `resolve_references`、`derive_title` | 解析笔记的关联条目，从正文得到笔记标题 |
 
-处理器只解析文字和组织回复，网页接口只核对请求字段和返回 JSON。新的默认值或联动规则加在这个文件里，两边会一起生效。
+处理器只解析文字和组织回复，网页接口只核对请求字段和返回 JSON。新的默认值或联动规则加在这个文件里，两边会一起生效。传进来的时间字段先在这里换成 UTC（见“时间与金额”），之后的合并、联动和写库都用 UTC。
 
 有几处直接调用 `Database`：删除整个集合、提醒的确认和延后、按选择删除提醒、`/pendo undo` 恢复快照、笔记的查看时间、Bundle 导入和待办顺延。它们各自在数据库事务里完成，需要撤销的操作自己写操作日志。
 
@@ -248,11 +248,15 @@ Schema 是数据库的表结构。主要表如下：
 
 ### 时间与金额
 
-完整时间使用标准 UTC 字符串。`plan_date`、`diary_date` 和 `ledger_date` 只表示日期，不包含时间。命令和 API 使用 `TimezoneHelper` 转换用户本地时间。
+库里的完整时间是精确到秒、偏移为 `+00:00` 的 ISO 字符串，`Database` 写入前用 `require_canonical_utc_storage` 核对，不接受别的写法。`plan_date`、`diary_date` 和 `ledger_date` 只表示日期，不包含时间。
 
-用户说“明天 9 点”时，AI 只负责提取日期和钟点。即使 AI 自己添加了时区偏移，也会先删除。然后根据用户或日程的 IANA 时区确定实际时间，避免把上海时间误当作 UTC。
+`user_settings.timezone` 是唯一的时区，`TimezoneHelper.get_user_timezone` 读取它，没设置过的用户是 `Asia/Shanghai`。日程和集合不保存时区。用户改了时区，库里的时刻不变，之后的显示、输入、“今天”和日期边界、重复日程展开、提醒、简报、统计分桶、Widget 和导出都按新时区计算。
 
-Markdown 导出使用当前用户的时区。筛选日期和显示内容时使用同一个时区，具体时间会写出偏移。Widget 日历使用带有偏移的 ISO 时间，显示日期时仍按用户所在时区计算。
+- 输入：不带偏移的时间是用户时区的墙钟时间。`item_operations` 用 `normalize_item_datetimes_for_storage` 把它们换成 UTC；夏令时缺口里不存在、回拨重叠里对应两个时刻的墙钟时间直接报错。带偏移的时间按那个时刻保存，偏移本身不保存。
+- 用户说“明天 9 点”时，AI 只负责提取日期和钟点，模型自己加上的偏移先删掉，再按用户时区读，避免把上海时间误当作 UTC。规则解析直接按用户时区得出带偏移的时刻。
+- 重复日程按用户时区的墙钟时间展开：夏令时前后都是同一个钟点，`UNTIL` 不带 `Z` 时也按用户时区读。
+- SQL 按用户日期分组或筛选时用连接上注册的 `pendo_local_date(时间戳, 时区名)`，时区名由查询绑定为用户时区。
+- Markdown 导出按用户时区筛选日期和显示内容，具体时间写出偏移。日历订阅写 UTC 时刻，`X-WR-TIMEZONE` 是用户时区。网页和 Widget 的写法见“时间格式”。
 
 账本用整数字段 `amount_cents` 保存以分为单位的金额，统计时也使用它。`amount` 只用来显示。导入数据时，会统一这两个字段。
 
@@ -292,7 +296,7 @@ Web 的完整编辑请求必须带上 `version`。服务端先检查读取数据
 
 | 修改的字段 | 更新哪些节点 |
 | --- | --- |
-| 分类和时区 | 更新所有节点 |
+| 分类 | 更新所有节点 |
 | 地点、标签和内容 | 只更新仍与集合旧值相同的节点，保留单独修改过的内容 |
 | 重复日程的标题和备注 | 只更新仍与集合旧值相同的每次日程 |
 | 多节点日程的标题和备注 | 只更新集合，每个节点的名称和备注保持独立 |
@@ -397,7 +401,7 @@ FastAPI 后端和网页文件按下面的目录分工：
 | `web/static/` | 使用原生 JavaScript 的单页应用（SPA） |
 | `web/deps.py` | 提供数据库，并从登录会话、演示空间或 Widget 令牌判断当前用户 |
 | `web/auth.py` | 签发和核对 Widget JWT |
-| `web/utils.py` | 日期范围和查询参数的校验、换算 |
+| `web/utils.py` | 日期范围和查询参数的校验、换算，接口时间的写法 |
 
 API 的 JSON 响应使用统一的 `ok` 和 `message`，成功时数据放在 `data`，出错时还会返回 `error_code`。业务异常返回 400，短标识匹配到多个条目返回 409，请求字段校验失败返回 422 和 `validation_error`。文件下载和日历订阅返回对应的文件内容。安全响应头由 Core 统一加上。
 
@@ -426,6 +430,17 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，成功时数据放在 `d
 | `/api/transfer/logs` | GET | `transfer.py` | 导入导出记录，每次最多 100 条 |
 | `/api/widget/summary`、`/api/widget/calendar` | GET | `widget.py` | Scriptable 的摘要和日历范围，接受 Widget Token |
 | `/api/demo` | GET、POST、DELETE | `demo.py` | 演示空间的会话，不需要登录 |
+
+### 时间格式
+
+接口和网页之间的时间只有用户时区这一种写法，网页不需要自己换算时区：
+
+- 接口发出的时间戳都是用户时区、带偏移、精确到秒的 ISO 字符串，例如 `2026-12-15T14:00:00+08:00`。网页用 `slice(0, 10)` 取日期，`slice(11, 16)` 取钟点；要和当前时刻比较时用 `Date.parse`。`web/utils.py` 的 `zoned_iso` 统一写出这种字符串，`item_to_dict` 和 `item_fields` 用它处理条目的时间字段，其他接口里单独拼出的时间字段也调用它。没有值的字段仍是 `null` 或空字符串。
+- 网页发来的新时间是用户时区的墙钟时间 `YYYY-MM-DDTHH:MM`（秒可以带上），不带偏移，条目和集合里的时间由 `item_operations` 按用户时区读。指向已有时刻的值原样发回接口给出的字符串，读出的是同一时刻：`PUT /api/events/{id}/reminders/confirmation` 的 `remind_time` 用详情里那条提醒的 `time`，路由用 `normalize_datetime_for_storage` 换成 UTC 后按这个时刻找提醒；表单里没改的时间字段也原样发回或不发。重新拼成只到分钟的墙钟时间会丢掉秒数，延后过的提醒因此对不上，夏令时回拨那一小时的钟点还会因为对应两个时刻被拒绝。
+- 只表示日期的字段和参数是 `YYYY-MM-DD`：`plan_date`、`diary_date`、`ledger_date`、`today`，日程概览、统计和 Widget 日历的 `start_date`、`end_date`，以及按日期分组的键。`GET /api/items` 按时间戳字段筛选时，`start_date` 和 `end_date` 可以写日期，取用户时区这一天的 0 点到 23:59:59，也可以写墙钟时间，按用户时区读。
+- 用户时区的名字在 `GET /api/settings` 的 `timezone`。网页只在需要“现在”时用到它，例如新建表单的默认日期和标出今天，这时用 `Intl.DateTimeFormat` 按这个时区取当前日期和钟点。
+- Scriptable 读取的 `generated_at`、日程的 `start_time` 和 `end_time`、日历同步的 `window_start` 和 `window_end` 也是这种写法。
+- Bundle 文件和日历订阅是对外的文件格式，不用这套写法：Bundle 里的时间照库里的 UTC 写出，清单的 `source.timezone` 是导出用户的时区，导入时不带偏移的值按它读；iCalendar 写 UTC 时刻。
 
 ## Web 认证流
 

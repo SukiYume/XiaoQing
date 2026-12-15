@@ -119,26 +119,22 @@ def _event_rows(db: Database, owner_id: str, start_day: date, end_day: date) -> 
     collections = db.get_event_collections_by_ids(
         owner_id, [event.event_collection_id for event in events if event.event_collection_id]
     )
-
-    def wall_time(epoch_ms: int) -> str:
-        # 从真实时间轴换回墙钟，夏令时回拨的重叠时刻仍保持原始偏移。
-        return datetime.fromtimestamp(epoch_ms / 1000, zone).isoformat()
-
     rows: list[JsonObject] = []
     for event in events:
         display  = event_display_fields(event, collections.get(event.event_collection_id or ""))
         schedule = build_event_schedule(event, start_day, end_day, zone)
         for day, (entry,) in schedule["day_entries"].items():
-            end = entry["end_time"]
             rows.append(
                 {
                     **display,
                     "id"           : event.id,
                     "day"          : day,
-                    "start_time"   : wall_time(entry["start_epoch_ms"]),
-                    "end_time"     : wall_time(entry["end_epoch_ms"]) if end else "",
+                    "start_time"   : entry["start_time"],
+                    "end_time"     : entry["end_time"],
                     "sort_time"    : datetime.fromisoformat(entry["start_time"]),
-                    "end_sort_time": datetime.fromisoformat(end or entry["start_time"]),
+                    "end_sort_time": datetime.fromisoformat(
+                        entry["end_time"] or entry["start_time"]
+                    ),
                 }
             )
     rows.sort(key=lambda row: row["sort_time"])
@@ -289,9 +285,9 @@ def _build_note_panel(db: Database, owner_id: str, now: datetime) -> JsonObject:
 
 
 def build_widget_summary(db: Database, owner_id: str, section: str = "auto") -> JsonObject:
-    """构建单板块或全板块小组件响应，时间取用户时区的当前墙钟时间。"""
+    """构建单板块或全板块小组件响应，时间取用户时区的当前时间。"""
 
-    current = now_in_timezone(owner_id, db).replace(tzinfo=None, microsecond=0)
+    current = now_in_timezone(owner_id, db).replace(microsecond=0)
     resolved_section                                 = _section_for(section, current)
     panel_builders: dict[PanelSection, PanelBuilder] = {
         "tasks" : _build_task_panel,

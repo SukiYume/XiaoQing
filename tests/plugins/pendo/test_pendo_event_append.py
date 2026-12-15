@@ -52,9 +52,8 @@ def event_collection(tmp_path):
             "kind"          : "multi_node",
             "title"         : "项目发布",
             "category"      : "工作",
-            "timezone"      : "Asia/Shanghai",
-            "start_time"    : "2030-05-01T10:00:00",
-            "end_time"      : "2030-05-02T18:00:00",
+            "start_time"    : "2030-05-01T02:00:00+00:00",
+            "end_time"      : "2030-05-02T10:00:00+00:00",
             "reminder_rules": [{"offset_seconds": 3600}, {"offset_seconds": 0}],
         },
         [
@@ -63,8 +62,7 @@ def event_collection(tmp_path):
                 EventItem(
                     owner_id       = "u1",
                     title          = "提审",
-                    start_time     = "2030-05-01T10:00:00",
-                    timezone       = "Asia/Shanghai",
+                    start_time     = "2030-05-01T02:00:00+00:00",
                     event_index    = 1,
                     event_node_key = "m01",
                 ),
@@ -74,8 +72,7 @@ def event_collection(tmp_path):
                 EventItem(
                     owner_id       = "u1",
                     title          = "上线",
-                    start_time     = "2030-05-02T18:00:00",
-                    timezone       = "Asia/Shanghai",
+                    start_time     = "2030-05-02T10:00:00+00:00",
                     event_index    = 2,
                     event_node_key = "m02",
                 ),
@@ -256,7 +253,7 @@ def test_recurring_collection_rejects_append(event_collection):
 
 def test_append_reminder_offset_crosses_dst_as_elapsed_time(event_collection):
     db, ai, handler, collection_id = event_collection
-    db.update_event_collection(collection_id, {"timezone": "America/Los_Angeles"}, "u1")
+    db.update_user_settings("u1", {"timezone": "America/Los_Angeles"})
     ai.say(
         {
             "add_nodes"     : [{"name": "验收", "time": "2030-03-10T03:30:00"}],
