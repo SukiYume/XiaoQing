@@ -265,7 +265,7 @@ def _trade_buy(user_id: str, group_id: int, args: str, db: Database) -> tuple[bo
         user_id,
         "TRADE_BUY",
         f"购买订单#{listing_id} {listing['item_id']}x{listing['amount']} 花费{listing['price']}金币",
-        target_user_id=str(listing["seller_user_id"]),
+        target_user_id=listing["seller_user_id"],
     )
 
     return True, (
