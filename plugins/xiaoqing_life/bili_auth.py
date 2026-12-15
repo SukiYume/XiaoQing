@@ -29,7 +29,7 @@ import aiohttp
 from core.sdk.address import channel_name, format_owner_id, parse_owner_id
 from core.sdk.delivery import CommandOutcome
 from core.sdk.plugin_base import qr_image, segments, send_sensitive_private
-from core.shared.atomic_store import protect_directory, write_private_json
+from core.shared.atomic_store import protect_directory, write_json
 from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
     BodyLimits,
@@ -529,7 +529,7 @@ class BiliLogin:
             "saved_at": self.clock(),
         }
         await to_thread_owned(protect_directory, self.credential.path.parent)
-        await to_thread_owned(write_private_json, self.credential.path, document)
+        await to_thread_owned(write_json, self.credential.path, document)
         self.credential.invalid = False
         await self.store.mutate(lambda s: s.state.__setitem__("bili_login", {}))
         log.info(LogEvent("bili_login.saved"))

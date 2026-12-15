@@ -24,7 +24,7 @@ from core.sdk.address import (
     peer_text,
 )
 from core.sdk.interfaces import DeliveryTarget, OwnerHook, OwnerMigration, PluginPrincipal
-from core.shared.atomic_store import atomic_write_bytes, keyed_path_lock, write_private_json
+from core.shared.atomic_store import atomic_write_bytes, keyed_path_lock, write_json
 from core.shared.log import LogEvent
 
 logger = logging.getLogger(__name__)
@@ -61,7 +61,7 @@ class IdentityRegistry:
             originals[key] = (
                 base64.b64encode(path.read_bytes()).decode("ascii") if path.exists() else None
             )
-        write_private_json(
+        write_json(
             self.journal,
             {"alias": migration.alias, "primary": migration.primary, "files": originals},
         )

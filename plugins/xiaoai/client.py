@@ -13,7 +13,7 @@ from urllib.parse import SplitResult, urlsplit
 import aiohttp
 
 from core.sdk.address import PeerId, format_owner_id, format_scope
-from core.shared.atomic_store import write_private_json as write_json
+from core.shared.atomic_store import write_json
 from core.shared.bounded_http import (
     BodyLimits,
     HttpStatusError,

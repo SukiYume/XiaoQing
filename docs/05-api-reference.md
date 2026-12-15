@@ -344,7 +344,7 @@ write_json(path: Path, value: Any) -> None
 
 | 函数 | 作用 |
 |---|---|
-| `atomic_write_bytes()` | 先写同目录的临时文件，执行 `fsync`，再一次性替换目标文件 |
+| `atomic_write_bytes()` | 先写同目录的临时文件，执行 `fsync`，再一次性替换目标文件。POSIX 上目标文件的权限是 0600 |
 | `atomic_write_text()` | 把文字编码成 UTF-8，再用同样的方法保存 |
 | `load_json()` | 读取 JSON。文件不存在时返回 `default`，内容不是合法 JSON 时抛出 `json.JSONDecodeError`（`ValueError` 的子类） |
 | `write_json()` | 用 `atomic_write_text()` 保存 JSON：`ensure_ascii=False`、缩进 2 个空格，值里有 NaN 或无穷时抛出 `ValueError` |
@@ -354,8 +354,7 @@ write_json(path: Path, value: Any) -> None
 | 接口 | 作用 |
 |---|---|
 | `keyed_path_lock(path)` | 上下文管理器，按规范化后的路径加线程锁，最后一个使用者退出后回收锁。同一进程里读写同一个文件的代码共用它，`load_json()` 和 `write_json()` 已经在内部使用 |
-| `write_private_json(path, value)` | 把凭据 JSON 原子写到 `path`，创建父目录，目标文件的权限是 0600 |
-| `protect_directory(directory)` | 创建目录并收紧权限：POSIX 为 0700，Windows 去掉继承、只给当前用户完全控制 |
+| `protect_directory(directory)` | 创建目录并收紧权限：POSIX 为 0700，Windows 去掉继承、只给当前用户完全控制。保存凭据时先用它收紧所在目录，再用 `write_json()` 写入 |
 | `FileCacheLimits(max_entries, max_bytes, ttl_seconds)`、`BoundedFileCache(directory, limits)` | 有界磁盘缓存，见[高级主题的磁盘缓存](07-advanced.md#磁盘缓存) |
 
 ### 长消息拆分

@@ -344,7 +344,7 @@ write_json(path: Path, value: Any) -> None
 
 | Function | What it does |
 |---|---|
-| `atomic_write_bytes()` | Writes a temporary file in the same directory, calls `fsync`, then replaces the target in one step |
+| `atomic_write_bytes()` | Writes a temporary file in the same directory, calls `fsync`, then replaces the target in one step. On POSIX the target file has mode 0600 |
 | `atomic_write_text()` | Encodes text as UTF-8 and saves it the same way |
 | `load_json()` | Reads JSON. If the file is missing, it returns `default`. If the content is not valid JSON, it raises `json.JSONDecodeError` (a subclass of `ValueError`) |
 | `write_json()` | Saves JSON with `atomic_write_text()`, using `ensure_ascii=False` and a two-space indent. A NaN or infinity in the value raises `ValueError` |
@@ -354,8 +354,7 @@ Import these four functions from `core.sdk.plugin_base`. `core.shared.atomic_sto
 | Interface | What it does |
 |---|---|
 | `keyed_path_lock(path)` | Context manager that takes a thread lock on the normalized path and releases the lock entry after the last user leaves. Code in one process that reads and writes the same file shares it, and `load_json()` and `write_json()` already use it |
-| `write_private_json(path, value)` | Atomically writes credential JSON to `path`, creating parent directories. The target file has mode 0600 |
-| `protect_directory(directory)` | Creates a directory and tightens its permissions: 0700 on POSIX, and on Windows inheritance is removed so only the current user has full control |
+| `protect_directory(directory)` | Creates a directory and tightens its permissions: 0700 on POSIX, and on Windows inheritance is removed so only the current user has full control. To save credentials, tighten their directory with it first, then write them with `write_json()` |
 | `FileCacheLimits(max_entries, max_bytes, ttl_seconds)`, `BoundedFileCache(directory, limits)` | A bounded disk cache. See [Disk cache in Advanced topics](07-advanced.md#disk-cache) |
 
 ### Long-message splitting

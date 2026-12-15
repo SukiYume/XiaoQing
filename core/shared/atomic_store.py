@@ -52,7 +52,11 @@ def keyed_path_lock(path: Path) -> Iterator[None]:
 
 
 def atomic_write_bytes(path: Path, payload: bytes) -> None:
-    """通过同目录临时文件、fsync 和原子替换写入字节。"""
+    """通过同目录临时文件、fsync 和原子替换写入字节。
+
+    POSIX 上临时文件由 ``mkstemp`` 以 0600 创建，替换后的目标文件也是 0600；凭据所在的目录
+    再用 ``protect_directory`` 收紧。
+    """
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -124,17 +128,6 @@ def protect_directory(directory: Path) -> None:
         )
     else:
         directory.chmod(0o700)
-
-
-def write_private_json(path: Path, value: dict[str, Any]) -> None:
-    """把凭据 JSON 原子写到目标文件。
-
-    写入走 ``atomic_write_bytes``：同目录临时文件由 ``mkstemp`` 以 0600 创建，落盘后原子替换，
-    替换完的目标文件也是 0600。
-    """
-
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    atomic_write_bytes(path, json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
 
 # 有界文件缓存：原子落盘配合过期时间、最近访问顺序和字节容量。

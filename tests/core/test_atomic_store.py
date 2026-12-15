@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import stat
 import time
@@ -91,19 +90,11 @@ def test_bounded_file_cache_enforces_lru_ttl_entry_and_byte_limits(tmp_path):
     assert byte_cache.put("oversized.webp", b"123456") is None
 
 
-def test_write_private_json_replaces_the_target_atomically(tmp_path):
-    path = tmp_path / "secrets" / "token.json"
-    atomic_store.write_private_json(path, {"token": "旧的"})
-    atomic_store.write_private_json(path, {"token": "新的"})
-    assert json.loads(path.read_text(encoding="utf-8")) == {"token": "新的"}
-    assert [child.name for child in path.parent.iterdir()] == ["token.json"], "临时文件不留下"
-
-
 @pytest.mark.skipif(os.name == "nt", reason="POSIX 权限位")
 def test_private_files_are_owner_only_on_posix(tmp_path):
     directory = tmp_path / "secrets"
     atomic_store.protect_directory(directory)
-    atomic_store.write_private_json(directory / "token.json", {"token": "x"})
+    write_json(directory / "token.json", {"token": "x"})
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700
     assert stat.S_IMODE((directory / "token.json").stat().st_mode) == 0o600
 
