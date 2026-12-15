@@ -7,10 +7,7 @@ import functools
 import logging
 from typing import TYPE_CHECKING
 
-from core.runtime.dispatcher import Dispatcher
-from core.runtime.identity import AppIdentityService
 from core.runtime.plugin_execution import invoke_loaded_plugin
-from core.runtime.plugin_manager import PluginManager
 from core.sdk.address import channel_context
 from core.sdk.delivery import (
     ActionCancelledAfterCommit,
@@ -23,27 +20,27 @@ from core.sdk.execution import (
     PluginExecutionTimeout,
     PluginExecutionUnavailable,
 )
-from core.sdk.message import InboundBacklog
 from core.sdk.plugin_base import build_action
 from core.sdk.types import CanonicalAction, CanonicalEvent
-from core.shared.constants import (
-    MESSAGE_SPLIT_DELAY,
-)
+from core.shared.constants import MESSAGE_SPLIT_DELAY
 from core.shared.log import LogEvent
 
 if TYPE_CHECKING:
     from core.channels.registry import ChannelManager
+    from core.runtime.dispatcher import Dispatcher
+    from core.runtime.identity import AppIdentityService
+    from core.runtime.plugin_manager import PluginManager
 
 logger = logging.getLogger(__name__)
 
 
 class AppDeliveryMixin:
-    channel_manager : ChannelManager
-    dispatcher      : Dispatcher
-    inbound_backlog : InboundBacklog
-    plugin_manager  : PluginManager
-    identity_service: AppIdentityService
-    _stopping       : bool
+    # 由组合类实际提供的成员；这里只为类型检查声明，运行时不存在。
+    if TYPE_CHECKING:
+        channel_manager : ChannelManager
+        dispatcher      : Dispatcher
+        plugin_manager  : PluginManager
+        identity_service: AppIdentityService
 
     async def _process_event(self, event: CanonicalEvent) -> CanonicalAction | None:
         result  = await self.dispatcher.handle_event(event)

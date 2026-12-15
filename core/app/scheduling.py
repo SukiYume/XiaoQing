@@ -46,7 +46,16 @@ from core.sdk.types import CanonicalAction
 from core.shared.atomic_store import atomic_write_text
 from core.shared.log import LogEvent, log_scope, new_request_id
 
+if TYPE_CHECKING:
+    from core.app.plugin_context import PluginContextFactory
+    from core.runtime.plugin_manager import LoadedPlugin, PluginManager
+    from core.runtime.scheduler import SchedulerManager
+    from core.runtime.user_schedules import UserScheduleBook
+
 logger = logging.getLogger(__name__)
+
+# 用户定时任务到点时交给的服务。
+RUN_SCHEDULE_SERVICE = "agent.run_schedule"
 
 
 class ScheduledSettlements:
@@ -138,43 +147,27 @@ class ScheduledSettlements:
         path.unlink(missing_ok=True)
 
 
-# 用户定时任务到点时交给的服务。
-RUN_SCHEDULE_SERVICE = "agent.run_schedule"
-
-if TYPE_CHECKING:
-    from core.app.plugin_context import PluginContextFactory
-    from core.runtime.plugin_manager import LoadedPlugin, PluginManager
-    from core.runtime.scheduler import SchedulerManager
-    from core.runtime.user_schedules import UserScheduleBook
-
-
 class AppSchedulingMixin:
-    # 由组合类实际提供的成员；这里只为类型检查声明契约，运行时不存在。
+    # 由组合类实际提供的成员；这里只为类型检查声明，运行时不存在。
     if TYPE_CHECKING:
-
-        async def send_action(self, action: CanonicalAction) -> bool | None: ...
-
-        _stopping: bool
+        identity_service     : AppIdentityService
+        plugin_context       : PluginContextFactory
+        plugin_manager       : PluginManager
+        scheduled_settlements: ScheduledSettlements
+        scheduler            : SchedulerManager
+        user_schedules       : UserScheduleBook
+        _stopping            : bool
 
         @property
         def config(self) -> Mapping[str, Any]: ...
 
-        identity_service     : AppIdentityService
-        scheduled_settlements: ScheduledSettlements
-
-        plugin_manager: PluginManager
-
-        scheduler: SchedulerManager
-
-        user_schedules: UserScheduleBook
-
-        plugin_context: PluginContextFactory
+        async def send_action(self, action: CanonicalAction) -> bool | None: ...
 
     def _reschedule(self) -> None:
         """插件加载完后登记清单里的定时任务和用户的定时任务。"""
 
         jobs: list[ScheduledJobSpec] = []
-        if self._user_schedules_enabled():
+        if self._schedules_enabled():
             for loaded in self.plugin_manager.loaded_plugins():
                 name = loaded.definition.name
                 for entry in loaded.definition.schedule:
@@ -382,8 +375,8 @@ class AppSchedulingMixin:
 
     # ──────────────────── 用户自己的定时任务 ────────────────────
 
-    def _user_schedules_enabled(self) -> bool:
-        """``enable_plugin_schedules`` 为 false 的隔离运行里，用户的定时任务也不排进调度器。"""
+    def _schedules_enabled(self) -> bool:
+        """``enable_plugin_schedules`` 为 false 的隔离运行里，插件和用户的定时任务都不排进调度器。"""
 
         return self.config.get("enable_plugin_schedules", True) is not False
 
@@ -416,7 +409,7 @@ class AppSchedulingMixin:
             data,
             **self._schedule_options(),
         )
-        if self._user_schedules_enabled():
+        if self._schedules_enabled():
             self._queue_user_run(entry["id"], entry["next_run_at"])
         logger.info(LogEvent("user_schedule.created", schedule=entry["id"], owner=owner))
         return entry

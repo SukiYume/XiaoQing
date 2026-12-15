@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 import aiohttp
 
-from core.app.config import ConfigManager
 from core.shared.constants import (
     DEFAULT_HTTP_CONNECT_TIMEOUT_SECONDS,
     DEFAULT_HTTP_KEEPALIVE_SECONDS,
@@ -18,6 +17,7 @@ from core.shared.constants import (
 from core.shared.log import LogEvent, asyncio_exception_handler
 
 if TYPE_CHECKING:
+    from core.app.config import ConfigManager
     from core.app.plugin_context import PluginContextFactory
     from core.app.web import WebHost
     from core.channels.base import ChannelRuntime
@@ -30,22 +30,22 @@ logger = logging.getLogger(__name__)
 
 
 class AppLifecycleMixin:
+    # 由组合类实际提供的成员；这里只为类型检查声明，运行时不存在。
     if TYPE_CHECKING:
-        plugin_context: PluginContextFactory
+        channel_manager      : ChannelManager
+        config_manager       : ConfigManager
+        plugin_context       : PluginContextFactory
+        plugin_manager       : PluginManager
+        scheduler            : SchedulerManager
+        session_manager      : SessionManager
+        web                  : WebHost
+        http_session         : aiohttp.ClientSession | None
+        shutdown_errors      : list[str]  # 停止时没有收尾的步骤，供进程入口决定退出码
+        _session_cleanup_task: asyncio.Task[None] | None
+        _stopping            : bool
 
         def channel_runtime(self, session: aiohttp.ClientSession) -> ChannelRuntime: ...
         def _reschedule(self) -> None: ...
-
-    channel_manager      : ChannelManager
-    config_manager       : ConfigManager
-    plugin_manager       : PluginManager
-    scheduler            : SchedulerManager
-    session_manager      : SessionManager
-    web                  : WebHost
-    http_session         : aiohttp.ClientSession | None
-    shutdown_errors      : list[str]  # 停止时没有收尾的步骤，供进程入口决定退出码
-    _session_cleanup_task: asyncio.Task[None] | None
-    _stopping            : bool
 
     async def start(self) -> None:
         """启动一次。中途失败时抛出原因，已经建好的资源由 ``stop`` 回收。"""

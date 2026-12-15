@@ -64,6 +64,12 @@ logger = logging.getLogger(__name__)
 # 这几个命名空间的服务另外合成一个对象，插件用 ``capabilities.memory.record(...)`` 的写法调用。
 _SERVICE_GROUPS = {"memory": "memory", "companion": "companion", "life": "life_context"}
 
+# 没清成的范围（插件没加载、出错或超时）记在数据根下的这个文件里，启动时和定时重试时接着清。
+FORGET_PENDING_FILE    = "forget_pending.json"
+FORGET_RETRY_JOB       = "core.forget_retry"
+FORGET_TIMEOUT_SECONDS = 10.0  # 一个插件清一个范围最多等几秒，超时按没清成
+FORGET_RETRY_SECONDS   = 300.0  # 加载着的插件有没清成的范围时，隔多久重试一次
+
 
 class _ServiceView(Mapping[str, Callable[..., Awaitable[Any]]]):
     """插件声明的服务入口里此刻能用的那些；``present`` 在每次取用时判断这一项现在能不能用。"""
@@ -93,19 +99,6 @@ def _scheduled_action_allowed(principal: PluginPrincipal, action: CanonicalActio
     if action.target.kind == "private":
         return mode == "targeted"
     return action.target in principal.delivery_targets
-
-
-# 未加载且存有数据、超时或失败的清理任务记入磁盘。启动时和定时重试时恢复。
-FORGET_PENDING_FILE = "forget_pending.json"
-
-
-FORGET_RETRY_JOB = "core.forget_retry"
-
-
-FORGET_TIMEOUT_SECONDS = 10.0  # 一个插件清一个范围最多等几秒，超时按没清成
-
-
-FORGET_RETRY_SECONDS = 300.0  # 加载着的插件有没清成的范围时，隔多久重试一次
 
 
 class PluginContextFactory:
@@ -172,11 +165,7 @@ class PluginContextFactory:
 
         plugin_settings = self.settings(plugin_name)
         capabilities    = self._build_plugin_capabilities(
-            plugin_name,
-            principal,
-            request_id,
-            declared_capabilities = declared_capabilities,
-            uses_services         = uses_services,
+            plugin_name, principal, request_id, declared_capabilities, uses_services
         )
         channel_settings = self.app.config.get("channels", {}).get(principal.channel_id, {})
         return PluginContext(
@@ -459,10 +448,9 @@ class PluginContextFactory:
         self,
         plugin_name: str,
         principal: PluginPrincipal,
-        request_id: str | None = None,
-        *,
-        declared_capabilities: frozenset[str] = frozenset(),
-        uses_services: frozenset[str]         = frozenset(),
+        request_id: str | None,
+        declared_capabilities: frozenset[str],
+        uses_services: frozenset[str],
     ) -> PluginCapabilities:
         user                    = principal.kind == "user"
         granted: dict[str, Any] = {
@@ -715,7 +703,7 @@ class PluginContextFactory:
         return True
 
     async def _run_forgets(self, targets: list[tuple[str, str]]) -> list[tuple[str, str]]:
-        """``(插件名, 范围)`` 逐个同时去清（没加载的不调用，按没清成算），把结果记进待清表；返回没清成的。
+        """``(插件名, 范围)`` 同时去清（没加载的不调用，按没清成算），把结果记进待清表；返回没清成的。
 
         没清成的里有加载着的插件时，排好 ``FORGET_RETRY_SECONDS`` 秒后的重试。
         """
