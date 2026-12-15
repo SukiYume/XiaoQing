@@ -20,11 +20,11 @@ let _unsubscribeDataChanges = null;
 const _loadGate             = createLatestGate();
 
 function formatTime(value) {
-    return value ? value.slice(11, 16) : '--:--';
+    return value.slice(11, 16);
 }
 
 function formatDateOnly(value) {
-    return value ? value.slice(0, 10) : '未知日期';
+    return value.slice(0, 10);
 }
 
 function buildHero(summary, cny) {
@@ -109,8 +109,7 @@ function renderEventSection(title, items, emptyTitle, emptyText) {
             <div class="dashboard-agenda-list">
                 ${items
                     .map((event) => {
-                        const name    = event.title || '(无标题)';
-                        const heading = event.entry_kind === 'multi_node' && event.display_subtitle ? `${name} · ${event.display_subtitle}` : name;
+                        const heading = event.entry_kind === 'multi_node' && event.display_subtitle ? `${event.title} · ${event.display_subtitle}` : event.title;
                         return `
                         <article class="card dashboard-event-card">
                             <div class="dashboard-event-date">
@@ -170,16 +169,14 @@ function renderActiveTaskItem(task) {
         : task.plan_date
           ? `计划 ${formatDateOnly(task.plan_date)}`
           : '未安排日期';
-    const taskTitle = task.title || '(无标题)';
-    const priority  = PRIORITY_LABELS[task.priority] || '未设优先级';
     return `
         <label class="card dashboard-task-item">
-            <input type="checkbox" data-task-id="${escapeHtml(task.id)}" aria-label="完成待办：${escapeHtml(taskTitle)}">
+            <input type="checkbox" data-task-id="${escapeHtml(task.id)}" aria-label="完成待办：${escapeHtml(task.title)}">
             <div>
-                <div class="dashboard-task-title">${escapeHtml(taskTitle)}</div>
+                <div class="dashboard-task-title">${escapeHtml(task.title)}</div>
                 <div class="dashboard-task-meta">
                     <span class="tag dashboard-meta-pill">待办</span>
-                    <span class="tag dashboard-meta-pill">${priority}</span>
+                    <span class="tag dashboard-meta-pill">${PRIORITY_LABELS[task.priority]}</span>
                     ${task.category ? `<span class="tag dashboard-meta-pill">${escapeHtml(task.category)}</span>` : ''}
                     <span class="tag dashboard-meta-pill">${escapeHtml(schedule)}</span>
                 </div>
@@ -192,7 +189,7 @@ function renderCompletedTaskItem(task) {
         <article class="card dashboard-task-item is-completed">
             <span class="dashboard-task-complete-dot" aria-hidden="true"></span>
             <div>
-                <div class="dashboard-task-title is-done">${escapeHtml(task.title || '(无标题)')}</div>
+                <div class="dashboard-task-title is-done">${escapeHtml(task.title)}</div>
                 <div class="dashboard-task-meta">
                     <span class="tag dashboard-meta-pill">已完成</span>
                     <span class="tag dashboard-meta-pill">${formatDateOnly(task.completed_at)} ${formatTime(task.completed_at)}</span>
@@ -257,12 +254,12 @@ function renderRecentLedger(recentLedger) {
                 .map((item) => {
                     const transactionType = item.transaction_type;
                     const prefix = transactionType === 'transfer' ? '' : transactionType === 'income' ? '+' : '-';
-                    const amount = `${prefix}${formatAmount(Math.abs(item.amount), item.currency)}`;
+                    const amount = `${prefix}${formatAmount(item.amount, item.currency)}`;
                     return `
                     <article class="card dashboard-ledger-item">
                         <div>
                             <strong>${escapeHtml(item.title || '(无摘要)')}</strong>
-                            <span>${escapeHtml(item.ledger_category || '未分类')} · ${formatDateOnly(item.ledger_date)}</span>
+                            <span>${escapeHtml(item.ledger_category)} · ${formatDateOnly(item.ledger_date)}</span>
                         </div>
                         <div class="dashboard-ledger-amount ${transactionType}">${amount}</div>
                     </article>`;

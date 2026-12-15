@@ -314,18 +314,14 @@ export function renderLedgerInsightsPanel(data) {
         currency,
         summary,
         expense_timeline  : timeline,
-        expense_categories: allCategories,
+        expense_categories: categories,
         expense_candles   : candles,
     } = data ?? EMPTY_INSIGHTS;
     const { focus_transaction_type: focusTransactionType, first_occurrence: firstOccurrence } = summary;
     const { label: focusLabel, verb: focusVerb } = FOCUS_COPY[focusTransactionType];
     const bucketLabel = summary.bucket_mode === 'month' ? '按月' : '按日';
 
-    const categories = allCategories
-        .filter((item) => item.total > 0)
-        .map((item) => ({ ...item, category: item.category || '未分类' }));
     const focusTotal = summary.focus_total;
-    const peakLabel  = summary.peak_bucket_label || '暂无峰值';
     const deltaValue = summary.delta_vs_previous;
     const deltaText  = formatPercent(deltaValue, focusLabel, firstOccurrence);
     const deltaLabel = summary.delta_label;
@@ -352,7 +348,7 @@ export function renderLedgerInsightsPanel(data) {
                     </div>
                     <div class="card ledger-pulse-metric">
                         <span class="ledger-pulse-label">峰值时段</span>
-                        <strong class="readout">${escapeHtml(peakLabel)}</strong>
+                        <strong class="readout">${escapeHtml(summary.peak_bucket_label)}</strong>
                         <small>${escapeHtml(formatMoneyCompact(summary.peak_bucket_total, currency))}</small>
                     </div>
                     <div class="card ledger-pulse-metric">

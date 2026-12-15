@@ -114,10 +114,7 @@ function parseAmountInput(value, { allowZero = true } = {}) {
 
 // 转账显示为“转出账户 → 转入账户”，其余只显示账户。
 function accountLabel(item) {
-    const account = item.account_name || '现金';
-    return item.transaction_type === 'transfer' && item.counter_account_name
-        ? `${account} → ${item.counter_account_name}`
-        : account;
+    return item.transaction_type === 'transfer' ? `${item.account_name} → ${item.counter_account_name}` : item.account_name;
 }
 
 function currentFilterParams() {
@@ -135,9 +132,8 @@ function currentFilterParams() {
 function groupByDate(items) {
     const groups = new Map();
     for (const item of items) {
-        const date = item.ledger_date || '未知日期';
-        if (!groups.has(date)) groups.set(date, []);
-        groups.get(date).push(item);
+        if (!groups.has(item.ledger_date)) groups.set(item.ledger_date, []);
+        groups.get(item.ledger_date).push(item);
     }
     return [...groups.entries()]
         .sort(([left], [right]) => right.localeCompare(left))
@@ -169,7 +165,7 @@ async function fetchAggregate() {
 async function fetchCategories() {
     try {
         const { data } = await api.get('/items/categories', { type: 'ledger' });
-        return data.categories.filter(Boolean);
+        return data.categories;
     } catch {
         return [];
     }
@@ -349,12 +345,7 @@ function renderFilterBar() {
 
 function renderItemRow(item) {
     const style = TRANSACTION_STYLES[item.transaction_type];
-    const meta  = _sortMode === 'amount' && item.ledger_date
-            ? `<span class="ledger-row-meta">${escapeHtml(item.ledger_date)}</span>`
-            : '';
-    const catBadge = item.ledger_category
-        ? `<span class="badge ledger-category-badge">${escapeHtml(item.ledger_category)}</span>`
-        : '';
+    const meta  = _sortMode === 'amount' ? `<span class="ledger-row-meta">${escapeHtml(item.ledger_date)}</span>` : '';
     const accountMeta = `<span class="ledger-row-meta">${escapeHtml(accountLabel(item))}${item.merchant ? ' · ' + escapeHtml(item.merchant) : ''}</span>`;
     const id    = escapeHtml(item.id);
     const title = item.title || '(无摘要)';
@@ -366,7 +357,7 @@ function renderItemRow(item) {
                 ${meta}
                 ${accountMeta}
             </button>
-            ${catBadge}
+            <span class="badge ledger-category-badge">${escapeHtml(item.ledger_category)}</span>
             <span class="ledger-row-amount ${style.amountClass}">${style.sign}${formatAmount(item.amount, item.currency)}</span>
             <div class="ledger-row-actions">
                 <button type="button" class="btn btn-icon btn-sm btn-edit-ledger" data-id="${id}" aria-label="编辑：${escapeHtml(title)}"><span class="pixel-icon" data-icon="edit" aria-hidden="true"></span></button>

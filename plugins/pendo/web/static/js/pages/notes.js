@@ -32,7 +32,6 @@ const REFERENCE_LABELS = Object.freeze({
     note: '笔记',
     diary: '日记',
     ledger: '账目',
-    item: '条目',
 });
 
 const NOTE_FIELDS = [
@@ -77,17 +76,6 @@ function tagsFromInput(value) {
 
 function idListFromInput(value) {
     return uniqueTextList(textValue(value).split(/[,，\s]+/));
-}
-
-// 结构化引用在前，只出现在 related_items 里的编号补成普通条目引用。
-function noteReferences(note) {
-    const seen = new Set();
-    const refs = [...note.references, ...note.related_items.map((id) => ({ kind: 'item', id }))];
-    return refs.filter((ref) => {
-        if (seen.has(ref.id)) return false;
-        seen.add(ref.id);
-        return true;
-    });
 }
 
 function noteWordCount(note) {
@@ -170,19 +158,14 @@ function renderMarkdown(content) {
 }
 
 function renderNoteReferences(note) {
-    const refs = noteReferences(note);
+    const refs = note.references;
     if (!refs.length) return '';
     return `
         <section class="note-reference-panel">
             <h4>关联条目</h4>
             <div class="note-reference-list">
                 ${refs
-                    .map((ref) => {
-                        const type  = ref.type || ref.kind || 'item';
-                        const label = REFERENCE_LABELS[type] || REFERENCE_LABELS[ref.kind] || '条目';
-                        const title = ref.title || ref.id;
-                        return `<div class="note-reference-row"><span>${escapeHtml(label)}</span><strong>${escapeHtml(title)}</strong><code>${escapeHtml(ref.display_id || ref.id)}</code></div>`;
-                    })
+                    .map((ref) => `<div class="note-reference-row"><span>${REFERENCE_LABELS[ref.type]}</span><strong>${escapeHtml(ref.title)}</strong><code>${escapeHtml(ref.display_id)}</code></div>`)
                     .join('')}
             </div>
         </section>
@@ -755,7 +738,7 @@ function openNoteFormModal(note = null) {
         let value = '';
         if (note) {
             if (field.name === 'tags') value = note.tags.join(', ');
-            else if (field.name === 'related_items') value = noteReferences(note).map((ref) => ref.id).join(', ');
+            else if (field.name === 'related_items') value = note.related_items.join(', ');
             else value = note[field.name];
         }
         return { ...field, value };

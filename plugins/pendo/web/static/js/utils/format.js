@@ -64,9 +64,9 @@ export function evenIndexes(length, maxCount) {
     return Array.from({ length: count }, (_, index) => Math.round((index * (length - 1)) / (count - 1)));
 }
 
+// 币种代码由服务端写成大写三字母
 function currencyPrefix(currency) {
-    const code = String(currency || 'CNY').trim().toUpperCase();
-    return code === 'CNY' ? '¥' : /^[A-Z]{3}$/.test(code) ? `${code} ` : '未知币种 ';
+    return currency === 'CNY' ? '¥' : `${currency} `;
 }
 
 export function formatAmount(value, currency = 'CNY') {

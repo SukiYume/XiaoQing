@@ -168,7 +168,7 @@ function ensureSelectedDate() {
         _selectedDate = today;
         return;
     }
-    const dates = _items.map((item) => item.diary_date).filter((date) => date.startsWith(monthPrefix));
+    const dates = _items.map((item) => item.diary_date);
     _selectedDate = dates.sort().at(-1) || monthStart(_year, _month);
 }
 
@@ -426,10 +426,9 @@ function renderRecentPanel() {
                         ? `
                     <div class="diary-recent-list">
                         ${recent
-                            .slice(0, 4)
                             .map(
                                 (item) => `
-                            <button type="button" class="card diary-recent-item" data-id="${escapeHtml(item.id)}" data-date="${escapeHtml(item.diary_date)}">
+                            <button type="button" class="card diary-recent-item" data-id="${escapeHtml(item.id)}">
                                 <span class="diary-recent-top"><strong>${item.mood ? moodIcon(item.mood) : pixelIcon('diary')}${escapeHtml(item.title || item.diary_date)}</strong><span>${escapeHtml(formatEntryClock(item))}</span></span>
                                 <span class="diary-recent-preview">${escapeHtml(item.content_preview)}</span>
                             </button>`,
@@ -881,23 +880,10 @@ function attachListeners() {
         };
     });
 
-    _container.querySelectorAll('.diary-recent-item').forEach((button) => {
+    // 最近回看和本月回看都是这个月的日记，_items 里都有
+    _container.querySelectorAll('.diary-recent-item, .diary-stream-item').forEach((button) => {
         button.onclick = () => {
             const item = findDiaryItem(button.dataset.id);
-            if (item) {
-                _selectedDate = item.diary_date;
-                openDiaryViewModal(item);
-                return;
-            }
-            _selectedDate = button.dataset.date;
-            renderPage();
-        };
-    });
-
-    _container.querySelectorAll('.diary-stream-item').forEach((button) => {
-        button.onclick = () => {
-            const item = findDiaryItem(button.dataset.id);
-            if (!item) return;
             _selectedDate = item.diary_date;
             openDiaryViewModal(item);
         };
