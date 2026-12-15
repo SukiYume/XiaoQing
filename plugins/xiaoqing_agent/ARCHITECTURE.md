@@ -57,9 +57,9 @@ flowchart TD
 2. 能启动就登记任务，在后台运行 `loop.run_agent_loop`。
 3. `AgentRuntime.wait_inline` 最多等 `inline_wait_seconds`，等待期间 `task.inline_waiter` 不为空。这段时间里 `tools._send_message` 不发不带文件的进度，回报让模型做完再一次交付。
 4. 执行模型每次在调用工具的同一条消息里说了话，`run_agent_loop` 就把这句存进 `task.preface`。
-5. 等到了结果，`inline_reply` 把它作为这一轮的回复交给聊天。没等到时，这一轮回复 `task.preface`，没有就回空；任务转为后台，之后由 `runtime` 主动发送最终结果。
+5. 等到了结果，`inline_reply` 把它作为这一轮的回复交给聊天。没等到时，这一轮回复 `task.preface`，没有就回空；任务转为后台，之后由 `runtime` 主动发送最终结果。任务结束时先保存任务记录、会话和办事记忆，再把结果交给等待方，等待在这段时间里到点也算没等到。
 
-`agent.md` 的“回复”一节要求模型动手时在调用工具的那条消息里说一句去做什么，第 4 步取的就是这句。`_act` 只在任务已经有结局时把 `status` 交回聊天，转到后台的任务交回空串，所以聊天侧不会把这句当成待回答的问题收回。`inline_reply` 把任务登记进 `_awaiting_report`，`report_delivery` 只认这里的任务；转到后台的任务不在其中，那句顺带的话的发送结果不改任务记录。
+`agent.md` 的“回复”一节要求模型动手时在调用工具的那条消息里说一句去做什么，第 4 步取的就是这句。`_start_and_wait` 返回当轮等到的结局：`_act` 把它作为 `status` 交回聊天，`/agent run` 按它定命令结局；转到后台的任务是空串，所以聊天侧不会把这句当成待回答的问题收回。`inline_reply` 把任务登记进 `_awaiting_report`，`report_delivery` 只认这里的任务；转到后台的任务不在其中，那句顺带的话的发送结果不改任务记录。
 
 ---
 

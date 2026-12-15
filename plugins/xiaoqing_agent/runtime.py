@@ -802,8 +802,13 @@ class AgentRuntime:
         self._track(self._finish_inline(context, task, uploads))
         return message
 
-    def command_reply(self, task: AgentTask, message: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """``/agent run`` 直接返回的当轮结果没有聊天侧回报，改由 Core 的发送回执回报。"""
+    def command_reply(
+        self, task: AgentTask, message: list[dict[str, Any]], status: str
+    ) -> list[dict[str, Any]]:
+        """``/agent run`` 直接返回的当轮结果没有聊天侧回报，改由 Core 的发送回执回报。
+
+        ``status`` 是当轮等到的结局，转到后台时为空串。
+        """
 
         receipt = (
             _receipt(partial(self.report_delivery, task.task_id))
@@ -811,11 +816,7 @@ class AgentRuntime:
             else None
         )
         outcome = CommandOutcome(
-            "completed"
-            if task.status == "done"
-            else "accepted"
-            if task.status == "running"
-            else "unknown"
+            "completed" if status == "done" else "accepted" if not status else "unknown"
         )
         return DeliverySegments(message, receipt, outcome=outcome)
 

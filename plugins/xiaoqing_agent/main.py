@@ -127,11 +127,12 @@ async def _start_and_wait(
     *,
     persona: str = "",
     **request: Any,
-) -> tuple[list[dict[str, Any]], AgentTask | None]:
-    """启动并等待当轮结果；``request`` 是 ``AgentRuntime.start`` 的请求字段。
+) -> tuple[list[dict[str, Any]], AgentTask | None, str]:
+    """启动并等待当轮结果；``request`` 是 ``AgentRuntime.start`` 的请求字段。返回（这一轮的回复，任务，
+    当轮等到的结局）。
 
     当轮等不到结果时任务转到后台，由执行阶段发送进度和最终结果；这一轮回复模型动手时顺带说的那句话，
-    没说就不回。
+    没说就不回，结局为空串。任务可能已经有了结局、还在写记录，那时等待到点也算转到后台。
     """
 
     config  = load_agent_config(context)
@@ -145,11 +146,11 @@ async def _start_and_wait(
         **request,
     )
     if isinstance(started, str):
-        return segments(started), None
+        return segments(started), None, ""
     outcome = await runtime.wait_inline(context, started, config.inline_wait_seconds)
     if outcome is not None:
-        return await runtime.inline_reply(context, started, outcome), started
-    return (segments(started.preface) if started.preface else []), started
+        return await runtime.inline_reply(context, started, outcome), started, outcome.status
+    return (segments(started.preface) if started.preface else []), started, ""
 
 
 def _handled(message: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
@@ -286,7 +287,7 @@ async def _act(
         )
         return _handled(segments(note))
 
-    message, task = await _start_and_wait(
+    message, task, status = await _start_and_wait(
         context,
         chat,
         request_text                = text,
@@ -305,7 +306,7 @@ async def _act(
         message,
         task_id=task.task_id if task is not None else "",
         # 当轮做完时的结局（needs_user 是在等发起人回答）；转入后台的任务还没有结局。
-        status=task.status if task is not None and task.status != "running" else "",
+        status=status,
     )
 
 
@@ -668,7 +669,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         config = load_agent_config(context)
         if not config.enabled:
             return command_result(_DISABLED_TIP, "error")
-        message, task = await _start_and_wait(
+        message, task, status = await _start_and_wait(
             context,
             chat,
             request_text = rest,
@@ -676,7 +677,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             sender       = sender_display_name(request.event.get("sender")),
         )
         return (
-            runtime.command_reply(task, message)
+            runtime.command_reply(task, message, status)
             if task is not None
             else command_result(message, "error")
         )

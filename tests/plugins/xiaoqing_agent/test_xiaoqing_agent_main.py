@@ -268,11 +268,31 @@ async def test_chat_decision_and_triage_failure_fall_back_to_chat(context):
     assert "主人: 之前聊的" in messages[1]["content"]
 
 
+class _SlowMemory:
+    """办完以后写记忆很慢的统一记忆：``record`` 一直等到 ``release``。"""
+
+    def __init__(self, working: asyncio.Event, release: asyncio.Event) -> None:
+        self.working = working
+        self.release = release
+
+    async def recall(self, _payload: dict) -> None:
+        return None
+
+    async def record(self, _payload: dict) -> dict:
+        self.working.set()
+        await self.release.wait()
+        return {"ids": []}
+
+
+@pytest.mark.parametrize("slow_step", ["model", "memory"])
 @pytest.mark.parametrize("said", ["", "我先跑起来，跑完告诉你"])
 async def test_slow_task_ignores_pregenerated_completion_and_delivers_once(
-    context, said, monkeypatch
+    tmp_path, said, slow_step, monkeypatch
 ):
-    """当轮等不到结果：这一轮只回模型动手时顺带说的那句（没说就不回），结果办完再发一次。"""
+    """当轮等不到结果：这一轮只回模型动手时顺带说的那句（没说就不回），结果办完再发一次。
+
+    任务已经有了结局、还在写记忆时等待到点，也是转入后台：当轮还没有结局。
+    """
 
     release, working = asyncio.Event(), asyncio.Event()
 
@@ -284,8 +304,14 @@ async def test_slow_task_ignores_pregenerated_completion_and_delivers_once(
     start_work = ai_response(
         said, [tool_call("update_plan", {"steps": [{"step": "跑", "status": "in_progress"}]})]
     )
+    if slow_step == "model":
+        context = agent_context(tmp_path, catalog=_catalog())
+        context.ai.script = [_triage("task"), start_work, slow]
+    else:
+        memory = _SlowMemory(working, release)
+        context = agent_context(tmp_path, catalog=_catalog(), memory=memory)
+        context.ai.script = [_triage("task"), start_work, _final("跑完了")]
     context.agent_config["inline_wait_seconds"] = 20
-    context.ai.script = [_triage("task"), start_work, slow]
     turn = asyncio.create_task(agent_main.handle_turn(_turn("帮我跑个长任务"), context))
     # 模型动手、顺带的那句已经说出后，把事件循环的时钟拨过当轮的等待时间，让这一轮等不到结果
     await working.wait()
