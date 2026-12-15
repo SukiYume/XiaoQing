@@ -115,7 +115,8 @@ class ToolEnv:
     command_files: set[Path] = field(default_factory=set)
     # 执行中交给模型的补充要求（含 Bot 管理员和群友的）：写进办事会话和统一记忆，也交给插件核对字段来源。
     user_updates: list[str] = field(default_factory=list)
-    # 发起人在这个办事会话前几轮说的原话（旧→新）；和本轮原话、补充一起交给插件核对字段来源。
+    # 本轮原话之前发起人说过的原话（旧→新）：这个办事会话前几轮的，无人值守时还有排这件事时说的，
+    # 同意待批准项时还有那一条存下来的；和本轮原话、补充一起交给插件核对字段来源。
     session_requests: tuple[str, ...] = ()
     # 本任务里已经成功执行的写入命令（规范化后的命令 → 回报里的记录 ID）：完全相同的不再执行第二遍。
     writes: dict[str, str] = field(default_factory=dict)
@@ -753,19 +754,13 @@ async def _xiaoqing_commands(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     return ToolResult(heading + "\n\n".join(pages[page - 1]) + suffix)
 
 
-_MEDIA_LABELS = {
-    "image": "图片",
-    "emoji": "图片",
-    "audio": "语音",
-    "video": "视频",
-    "file" : "文件",
-}
-_BASE64_SUFFIX = {
-    "image": ".png",
-    "emoji": ".png",
-    "audio": ".mp3",
-    "video": ".mp4",
-    "file" : ".bin",
+# 命令回复里的媒体段：给模型看的名称，以及 base64 内容存成文件时的后缀。
+_MEDIA = {
+    "image": ("图片", ".png"),
+    "emoji": ("图片", ".png"),
+    "audio": ("语音", ".mp3"),
+    "video": ("视频", ".mp4"),
+    "file" : ("文件", ".bin"),
 }
 
 
@@ -792,11 +787,11 @@ async def _segments_to_text(
         if kind == "text":
             texts.append(str(data.get("text", "")))
             continue
-        if kind not in _MEDIA_LABELS:
+        if kind not in _MEDIA:
             if kind:
                 texts.append(f"[{kind}]")
             continue
-        label    = _MEDIA_LABELS[kind]
+        label, suffix = _MEDIA[kind]
         source   = str(data.get("file") or data.get("url") or "")
         from_uri = file_uri_to_path(source)
         local    = str(from_uri) if from_uri else (source if Path(source).is_absolute() else None)
@@ -806,9 +801,7 @@ async def _segments_to_text(
         elif source.startswith("base64://"):
             # 同一任务里每次命令都从第一个消息段数起；用任务内递增序号命名，不会互相覆盖。
             env.media_counter += 1
-            target = env.out_dir / (
-                f"command-{kind}-{env.media_counter}{_BASE64_SUFFIX.get(kind, '.bin')}"
-            )
+            target = env.out_dir / f"command-{kind}-{env.media_counter}{suffix}"
             try:
                 saved = await asyncio.to_thread(_save_base64_media, target, source[9:])
                 media.setdefault(label, []).append(saved)
@@ -876,7 +869,7 @@ async def hold_for_approval(
 
     unattended = env.task.unattended
     assert unattended is not None
-    env.unresolved_commands[json.dumps([name, args], sort_keys=True)] = "incomplete"
+    env.unresolved_commands[call_key(name, args)] = "incomplete"
     known = next((item for item in env.held if (item.name, item.args) == (name, args)), None)
     if known is not None:
         return _halted(f"没有执行：这一步已经记成待批准项 [{known.approval_id}]。")
@@ -1518,7 +1511,7 @@ def build_tools(env: ToolEnv) -> dict[str, Tool]:
             image    = "string",
             question = "string",
         )
-    if capabilities.local_tools is not None or {
+    if local or {
         "qingssh.agent_command",
         "codex.agent_task",
     }.intersection(env.context.services):

@@ -67,9 +67,6 @@ class FakeAI:
                 item = await item
         return AICompletionResult(item, "fake", "stop")
 
-    def list_models(self, route: str, **_kwargs: Any) -> tuple[Any, ...]:
-        return ()
-
 
 def agent_context(
     data_dir: Path,
@@ -79,7 +76,6 @@ def agent_context(
     user_id      = ADMIN_ID,
     group_id     = None,
     is_admin     = True,
-    plugins      = ("xiaoqing_agent", "xiaoqing_chat"),
     catalog      = (),
     unattended   = False,
     **capabilities,
@@ -115,7 +111,6 @@ def agent_context(
             "plugins"         : {"xiaoqing_agent": options},
         },
         get_command_catalog = lambda: catalog,
-        list_plugins        = lambda: list(plugins),
         principal           = principal,
         capabilities        = PluginCapabilities(
             is_bot_admin=is_admin, ai=model, services=services, **capabilities
@@ -159,13 +154,16 @@ async def run_unattended_schedule(
 
     monkeypatch.setattr("core.app.plugin_context.complete_configured_route", scripted)
     monkeypatch.setattr(app, "http_session", SimpleNamespace(closed=False))
-    task  = "每周一帮我处理一下"
-    entry = await app.create_user_schedule(
-        f"qq:{owner}",
-        {"at": time.time() + 3600},
-        task,
-        {"kind": "task", "request_texts": [task], "on_time": True},
-    )
+    task = "每周一帮我处理一下"
+    data = {
+        "kind"         : "task",
+        "request_texts": [task],
+        "chain"        : "",
+        "depth"        : 0,
+        "on_time"      : True,
+        "repeat"       : "once",
+    }
+    entry = await app.create_user_schedule(f"qq:{owner}", {"at": time.time() + 3600}, task, data)
     await run_user_schedule(app, entry["id"])
     context = app.plugin_manager.build_context("xiaoqing_agent")
     runtime = app.plugin_manager.get("xiaoqing_agent").module.get_runtime(context)

@@ -50,7 +50,7 @@ class Session:
 
     @property
     def last_task_id(self) -> str:
-        return str(self.turns[-1].get("task_id") or "") if self.turns else ""
+        return str(self.turns[-1]["task_id"]) if self.turns else ""
 
 
 def settle_turn(messages: list[dict[str, Any]], reply: str) -> list[dict[str, Any]]:
@@ -225,7 +225,7 @@ class SessionStore:
             while len(turns) > 1 and sum(_size(item) for item in turns) > _MAX_SESSION_CHARS:
                 turns.pop(0)
             # 工具说明随所在轮次一起保留；裁掉该轮后，下一次使用时重新加载说明。
-            plugins = dict.fromkeys(plugin for item in turns for plugin in item.get("plugins", ()))
+            plugins = dict.fromkeys(plugin for item in turns for plugin in item["plugins"])
             payload = {
                 "revision"  : revision + 1,
                 "session_id": base.session_id,

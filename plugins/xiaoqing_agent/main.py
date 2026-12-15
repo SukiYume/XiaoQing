@@ -358,16 +358,16 @@ async def run_schedule(
     if not (config.enabled and runtime.accepting and principal.unattended) or not principal.user_id:
         return None
     data       = payload["data"]
-    words      = tuple(text for text in data.get("request_texts") or () if str(text).strip())
-    kind       = "wake" if data.get("kind") == "wake" else "task"
+    words      = tuple(data["request_texts"])
+    kind       = data["kind"]
     unattended = Unattended(
-        schedule_id  = str(payload["id"]),
-        chain        = str(data.get("chain") or payload["id"]),
+        schedule_id  = payload["id"],
+        chain        = data["chain"] or payload["id"],
         kind         = kind,
-        task         = str(payload["task"]),
-        scheduled_at = float(payload["scheduled_at"]),
-        on_time      = data.get("on_time") is True,
-        depth        = int(data.get("depth") or 0),
+        task         = payload["task"],
+        scheduled_at = payload["scheduled_at"],
+        on_time      = data["on_time"],
+        depth        = data["depth"],
         words        = words,
     )
     chat    = ChatRef(principal.user_id, None)
@@ -375,7 +375,7 @@ async def run_schedule(
         context,
         config,
         chat,
-        request_text = words[-1] if words else unattended.task,
+        request_text = words[-1],
         source       = "wake" if kind == "wake" else "schedule",
         admin        = _actor(context, chat).admin,
         persona      = configured_persona(context),
@@ -436,14 +436,12 @@ async def overview(
         ],
         "recent": [
             {
-                "id"     : record.get("task_id"),
-                "request": record.get("request_text"),
-                "status" : record.get("status"),
-                "source" : record.get("source"),
-                "result" : str(record.get("result") or record.get("error") or "")[
-                    :_OVERVIEW_RESULT_CHARS
-                ],
-                "finished_at": record.get("finished_at"),
+                "id"         : record["task_id"],
+                "request"    : record["request_text"],
+                "status"     : record["status"],
+                "source"     : record["source"],
+                "result"     : (record["result"] or record["error"])[:_OVERVIEW_RESULT_CHARS],
+                "finished_at": record["finished_at"],
             }
             for record in reversed(await runtime.recent_records(chat, _OVERVIEW_TASKS))
         ],

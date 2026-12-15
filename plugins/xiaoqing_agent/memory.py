@@ -127,7 +127,7 @@ def task_event(
     summary = _short(f"{task.request_text}（{status}）", 80)
     return {
         "kind"  : "task",
-        "ts"    : float(task.finished_at or task.created_at),
+        "ts"    : task.finished_at,
         "actor" : {"role": "user", "user_id": task.chat.user_id, "name": task.sender},
         "origin": "tool",
         "text"  : "\n".join(rows)[:_MAX_TEXT_CHARS],

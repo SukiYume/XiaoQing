@@ -172,13 +172,12 @@ class AgentRuntime:
 
         def move_record(row: dict[str, Any]) -> None:
             row.update(chat=target, person_id=migration.primary)
-            if "files" in row:
-                row["files"] = [
-                    str(target_root / path.relative_to(source_root))
-                    if path.is_relative_to(source_root)
-                    else str(path)
-                    for path in map(Path, row["files"])
-                ]
+            row["files"] = [
+                str(target_root / path.relative_to(source_root))
+                if path.is_relative_to(source_root)
+                else str(path)
+                for path in map(Path, row["files"])
+            ]
 
         tasks       = self.store._path(source)
         destination = self.store._path(target)
@@ -248,7 +247,7 @@ class AgentRuntime:
             return []
         records = await self.store.recent(chat.key, limit + len(self.running))
         running = set(self.running)
-        return [item for item in records if item.get("task_id") not in running][-limit:]
+        return [item for item in records if item["task_id"] not in running][-limit:]
 
     # ──────────────────── 启动与执行 ────────────────────
 
@@ -377,7 +376,7 @@ class AgentRuntime:
             chat         = ChatRef(context.principal.user_id, None),
             request_text = request_text,
             source       = source,
-            admin        = bool(context.capabilities.is_bot_admin),
+            admin        = context.capabilities.is_bot_admin,
         )
         env = await self._new_env(context, config, task)
         try:
@@ -442,7 +441,7 @@ class AgentRuntime:
         session.system       = system
         task.continues       = session.last_task_id
         env.session_requests = tuple(
-            text for turn in session.turns for text in (turn["request"], *turn.get("updates", ()))
+            text for turn in session.turns for text in (turn["request"], *turn["updates"])
         )
         if task.unattended is not None:
             # 他排这件事时说的前几句也是原话；最后一句就是这一轮的“本轮原话”。
@@ -615,7 +614,7 @@ class AgentRuntime:
             # 当轮还有人在等就交给它作为回复，否则主动发回原会话。
             if task.unattended is not None and env is not None:
                 try:
-                    await self._deliver_unattended(context, task, outcome, env)
+                    await self._deliver_unattended(context, task, task.unattended, outcome, env)
                 finally:
                     await receipts.release(task.held_receipts)
             elif not self._resolve_waiter(task, outcome):
@@ -704,11 +703,10 @@ class AgentRuntime:
         await self._persist(task, [])
 
     async def _deliver_unattended(
-        self, context: Any, task: AgentTask, outcome: Outcome, env: ToolEnv
+        self, context: Any, task: AgentTask, unattended: Unattended, outcome: Outcome, env: ToolEnv
     ) -> None:
         """定时任务优先交付待批准项，其余按到点、续跑和素材账本的结果交付。"""
 
-        unattended = task.unattended
         if env.held:
             # 结果照常发出，待批准项在它后面另外成条：完整的调用不和回复挤在一条里被拆开。
             await self._deliver(context, task, outcome)
@@ -717,33 +715,32 @@ class AgentRuntime:
                 if result is False:
                     log.warning(LogEvent("approval.request.not_delivered", task=task.task_id))
             return
-        if unattended is not None:
-            if env.woke_later:
-                task.delivery = "held"
+        if env.woke_later:
+            task.delivery = "held"
+            await self._persist(task, [])
+            return
+        if (
+            task.status == "done"
+            and not unattended.on_time
+            and not outcome.files
+            and len(outcome.text) <= _MAX_OFFER_CHARS
+        ):
+            offered = await offer_material(
+                context,
+                {
+                    "scope"     : task.chat.key,
+                    "kind"      : _RESULT_KIND,
+                    "title"     : unattended.task[:200],
+                    "detail"    : outcome.text,
+                    "dedupe_key": task.task_id,
+                    "source_ref": unattended.schedule_id,
+                    "expires_at": time.time() + _RESULT_EXPIRY_HOURS * 3600,
+                },
+            )
+            if offered is not None and offered.get("accepted"):
+                task.delivery = "offered"
                 await self._persist(task, [])
                 return
-            if (
-                task.status == "done"
-                and not unattended.on_time
-                and not outcome.files
-                and len(outcome.text) <= _MAX_OFFER_CHARS
-            ):
-                offered = await offer_material(
-                    context,
-                    {
-                        "scope"     : task.chat.key,
-                        "kind"      : _RESULT_KIND,
-                        "title"     : unattended.task[:200],
-                        "detail"    : outcome.text,
-                        "dedupe_key": task.task_id,
-                        "source_ref": unattended.schedule_id,
-                        "expires_at": time.time() + _RESULT_EXPIRY_HOURS * 3600,
-                    },
-                )
-                if isinstance(offered, dict) and offered.get("accepted"):
-                    task.delivery = "offered"
-                    await self._persist(task, [])
-                    return
         await self._deliver(context, task, outcome)
 
     def _track(self, coroutine: Coroutine[Any, Any, None]) -> None:
@@ -1001,15 +998,15 @@ class AgentRuntime:
         if task_id in self.running:
             return f"任务 {task_id} 还在运行，用 /agent status {task_id} 看进度。"
         records = await self.store.recent(chat.key, MAX_RECORDS_PER_CHAT)
-        record  = next((item for item in records if item.get("task_id") == task_id), None)
+        record  = next((item for item in records if item["task_id"] == task_id), None)
         if record is None:
             return f"这个会话里没有任务 {task_id} 的记录。"
-        text = str(record.get("result") or "").strip()
+        text = record["result"].strip()
         if not text:
-            error  = str(record.get("error") or "").strip()
+            error  = record["error"].strip()
             detail = f"：{error}" if error else ""
-            return f"任务 {task_id} 没有结果（{record.get('status')}{detail}）。"
-        message, _, uploads = outcome_message(Outcome(text, record.get("files") or []))
+            return f"任务 {task_id} 没有结果（{record['status']}{detail}）。"
+        message, _, uploads = outcome_message(Outcome(text, record["files"]))
         parts = PartResults(1 + len(uploads))
 
         async def record_part(key: str, sent: bool | None) -> None:

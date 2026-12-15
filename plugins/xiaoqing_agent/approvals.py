@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -73,8 +73,8 @@ class Approval:
     code         : str
     effect       : str | None
     expires_at   : float
-    request_texts: list[str] = field(default_factory=list)
-    keep_seconds : float = 0.0
+    request_texts: list[str]
+    keep_seconds : float
 
     @property
     def exempt_key(self) -> str:
@@ -210,7 +210,7 @@ def _settle(data: dict[str, Any], now: float) -> None:
         if expires > now:
             pending.append(call)
         else:
-            data["ended"].append(_terminal(call, "expired", expires + call.get("keep_seconds", 0)))
+            data["ended"].append(_terminal(call, "expired", expires + call["keep_seconds"]))
     data["pending"] = pending
     data["ended"]   = [item for item in data["ended"] if item["until"] > now]
 

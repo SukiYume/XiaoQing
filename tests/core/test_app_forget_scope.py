@@ -359,14 +359,16 @@ async def _fill(app: XiaoQingApp, user_id: int) -> None:
 
 def _approval(user_id: int) -> Approval:
     return Approval(
-        approval_id = "a1b2c3",
-        owner       = f"qq:{user_id}",
-        chain       = "s1",
-        name        = "xiaoqing_command",
-        args        = {"command": "/companion off"},
-        code        = "xiaoqing_companion.companion.off",
-        effect      = "write",
-        expires_at  = time.time() + 3600,
+        approval_id   = "a1b2c3",
+        owner         = f"qq:{user_id}",
+        chain         = "s1",
+        name          = "xiaoqing_command",
+        args          = {"command": "/companion off"},
+        code          = "xiaoqing_companion.companion.off",
+        effect        = "write",
+        expires_at    = time.time() + 3600,
+        request_texts = ["每周一帮我关掉账本"],
+        keep_seconds  = 3600,
     )
 
 

@@ -38,7 +38,8 @@ _WEEKDAY_WORDS     = "一二三四五六日"
 
 def configured_zone(context: Any) -> ZoneInfo:
     zone = now_in_configured_timezone(context).tzinfo
-    return zone if isinstance(zone, ZoneInfo) else ZoneInfo("UTC")
+    assert isinstance(zone, ZoneInfo)
+    return zone
 
 
 def parse_at(raw: str, zone: ZoneInfo) -> datetime:
@@ -72,7 +73,7 @@ def trigger_for(at: datetime, repeat: str) -> dict[str, Any]:
 def repeat_words(entry: dict[str, Any], zone: ZoneInfo) -> str:
     """怎么重复：只办一次的是空串。"""
 
-    repeat = str((entry.get("data") or {}).get("repeat") or "once")
+    repeat = entry["data"]["repeat"]
     nxt    = datetime.fromtimestamp(entry["next_run_at"], zone)
     return {
         "once"    : "",
@@ -88,7 +89,7 @@ def describe(entry: dict[str, Any], zone: ZoneInfo) -> str:
 
     nxt  = datetime.fromtimestamp(entry["next_run_at"], zone)
     when = f"{nxt:%Y-%m-%d %H:%M}（周{_WEEKDAY_WORDS[nxt.weekday()]}）"
-    kind = "叫醒自己接着做" if (entry.get("data") or {}).get("kind") == "wake" else "要做"
+    kind = "叫醒自己接着做" if entry["data"]["kind"] == "wake" else "要做"
     rule = repeat_words(entry, zone)
     return f"[{entry['id']}] {rule + '，' if rule else ''}下次 {when}，{kind}：{entry['task']}"
 
@@ -188,7 +189,7 @@ async def _cancel_schedule(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
 def live_chains(entries: list[dict[str, Any]]) -> set[str]:
     """还排着的定时任务各属于哪一串：免问清单只留这些串的。"""
 
-    return {str((entry.get("data") or {}).get("chain") or entry["id"]) for entry in entries}
+    return {entry["data"]["chain"] or entry["id"] for entry in entries}
 
 
 async def cancel_own(

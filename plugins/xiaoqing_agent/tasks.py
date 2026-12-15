@@ -45,10 +45,10 @@ class ChatRef:
     user_id   : int | str
     group_id  : int | str | None
     channel_id: str = field(default_factory=channel_name)
-    person_id : int | str = field(init=False)
+    owner     : int | str = field(init=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "person_id", scoped_owner(self.channel_id, self.user_id))
+        object.__setattr__(self, "owner", scoped_owner(self.channel_id, self.user_id))
 
     @property
     def key(self) -> str:
@@ -57,10 +57,6 @@ class ChatRef:
             if self.group_id is not None
             else owner_scope(self.owner)
         )
-
-    @property
-    def owner(self) -> int | str:
-        return self.person_id
 
     @property
     def is_private(self) -> bool:
@@ -220,13 +216,10 @@ def new_task_id() -> str:
 def record_initiator(record: dict[str, Any]) -> str:
     """群聊任务的发起人；私聊只有一个人，不必标出。"""
 
-    if record.get("group_id") is None:
+    if record["group_id"] is None:
         return ""
-    name = str(record.get("sender") or "").strip()
-    user = record.get("user_id")
-    if name and user is not None:
-        return f"{name}({user})"
-    return name or (str(user) if user is not None else "")
+    name = record["sender"].strip()
+    return f"{name}({record['user_id']})" if name else str(record["user_id"])
 
 
 def describe_record(
@@ -234,21 +227,21 @@ def describe_record(
 ) -> str:
     """把一条任务记录压成一行；给模型看完整路径便于续做，给人看只留文件名。"""
 
-    status = str(record.get("status") or "?")
-    if record.get("delivery") == "failed":
+    status = record["status"]
+    if record["delivery"] == "failed":
         status += "（结果没发出去）"
-    elif record.get("delivery") == "unknown":
+    elif record["delivery"] == "unknown":
         status += "（结果是否送达未确认）"
-    request   = str(record.get("request_text") or "").strip().replace("\n", " ")
-    result    = str(record.get("result") or record.get("error") or "").strip().replace("\n", " ")
+    request   = record["request_text"].strip().replace("\n", " ")
+    result    = (record["result"] or record["error"]).strip().replace("\n", " ")
     initiator = record_initiator(record)
-    line      = f"[{record.get('task_id', '?')}] {status} · "
+    line: str = f"[{record['task_id']}] {status} · "
     if initiator:
         line += f"{initiator} 发起 · "
     line += request[:120]
     if result:
         line += f" → {result[:result_chars]}"
-    files = [str(item) for item in record.get("files") or [] if isinstance(item, str)]
+    files = record["files"]
     if files:
         shown = files[:5] if full_paths else [Path(item).name for item in files[:5]]
         line += f"（文件: {', '.join(shown)}）"
@@ -290,7 +283,7 @@ class TaskStore:
 
     @staticmethod
     def _write(path: Path, records: list[dict[str, Any]]) -> None:
-        running = [row for row in records[:-MAX_RECORDS_PER_CHAT] if row.get("status") == "running"]
+        running = [row for row in records[:-MAX_RECORDS_PER_CHAT] if row["status"] == "running"]
         payload = {"tasks": [*running, *records[-MAX_RECORDS_PER_CHAT:]]}
         atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
@@ -304,8 +297,6 @@ class TaskStore:
         return [path for path in self.transcript_root.glob("*.json") if path.stem not in kept]
 
     async def recent(self, chat_key: str, limit: int) -> list[dict[str, Any]]:
-        if limit <= 0:
-            return []
         path    = self._path(chat_key)
         records = await run_locked(self._lock, path, lambda: self._read(path))
         return records[-limit:]
@@ -315,7 +306,7 @@ class TaskStore:
         record = task.record()
 
         def update() -> None:
-            records = [item for item in self._read(path) if item.get("task_id") != task.task_id]
+            records = [item for item in self._read(path) if item["task_id"] != task.task_id]
             records.append(record)
             self._write(path, records)
             if len(records) > MAX_RECORDS_PER_CHAT:
@@ -335,7 +326,7 @@ class TaskStore:
         def update() -> None:
             records = self._read(path)
             for record in records:
-                if record.get("task_id") == task_id:
+                if record["task_id"] == task_id:
                     record["delivery"] = delivery
             self._write(path, records)
 
@@ -353,7 +344,7 @@ class TaskStore:
                     records = self._read(path)
                     dirty   = False
                     for record in records:
-                        if record.get("status") not in TERMINAL_STATUSES:
+                        if record["status"] not in TERMINAL_STATUSES:
                             record["status"] = "interrupted"
                             record["error"]  = "进程重启时任务尚未完成"
                             dirty            = True

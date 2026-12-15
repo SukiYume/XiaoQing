@@ -92,8 +92,7 @@ def current_time(context: Any) -> tuple[str, str]:
     """按配置时区的当前时间和时区名；判断与执行两阶段用同一种写法。"""
 
     current = now_in_configured_timezone(context)
-    zone    = str(getattr(current.tzinfo, "key", "") or current.tzname() or "UTC")
-    return current.strftime("%Y-%m-%d %H:%M %A"), zone
+    return current.strftime("%Y-%m-%d %H:%M %A"), str(current.tzinfo)
 
 
 def command_allowed(node: CommandCatalogNode, principal: PluginPrincipal) -> bool:
@@ -206,13 +205,14 @@ def build_triage_messages(
         sections.append(
             "说话人正在和你办的事（最近几轮，旧→新）：\n"
             + "\n".join(
-                f"[{turn.get('task_id', '?')}] {str(turn.get('request') or '')[:200]}"
-                f" → {str(turn.get('reply') or '')[:300]}".replace("\n", " ")
+                f"[{turn['task_id']}] {turn['request'][:200]} → {turn['reply'][:300]}".replace(
+                    "\n", " "
+                )
                 for turn in session
             )
         )
-    shown  = {turn.get("task_id") for turn in session}
-    recent = [item for item in recent if item.get("task_id") not in shown]
+    shown  = {turn["task_id"] for turn in session}
+    recent = [item for item in recent if item["task_id"] not in shown]
     if recent:
         sections.append("最近完成的任务：\n" + "\n".join(describe_record(item) for item in recent))
     if quoted:
