@@ -6,13 +6,14 @@ import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, TypeAlias, cast
+from zoneinfo import ZoneInfo
 
 from core.shared.log import LogEvent
 
 from ..config import PendoConfig
 from ..models.item import EventItem, TaskItem, TaskStatus
 from ..utils.formatters import ItemFormatter
-from ..utils.time_utils import TimezoneHelper, now_in_timezone, parse_and_localize
+from ..utils.time_utils import TimezoneHelper
 
 if TYPE_CHECKING:
     from .db import Database
@@ -53,13 +54,14 @@ class ReminderService:
         if not settings["settings_json"]["reminder_enabled"]:
             return []
 
-        current_time = now_in_timezone(item.owner_id, self.db)
+        zone = ZoneInfo(settings["timezone"])
+        current_time = TimezoneHelper.now(zone)
         log_map = {str(row["remind_time"]): row for row in self.db.get_reminder_logs(item.id)}
         messages: list[dict[str, Any]] = []
         for remind_time in item.remind_times:
             try:
                 delivery = self._claim_initial_delivery(
-                    item, remind_time, current_time, log_map.get(remind_time), settings
+                    item, remind_time, current_time, zone, log_map.get(remind_time), settings
                 )
             except Exception as exc:
                 log.warning(LogEvent("reminder.point_failed", error=exc))
@@ -73,16 +75,15 @@ class ReminderService:
         item: ReminderItem,
         remind_time: str,
         current_time: datetime,
+        zone: ZoneInfo,
         reminder_log: dict[str, Any] | None,
         settings: dict[str, Any],
     ) -> dict[str, Any] | None:
-        """原子领取一个首次提醒，并在静默时段延迟或生成投递消息。"""
+        """原子领取一个首次提醒，并在静默时段延迟或生成投递消息；``current_time`` 是用户时区 ``zone`` 的现在。"""
         # 数据库已按上次检查时刻把补发期限外的提醒标成 confirmed；已送达的行领取不到，没有新的首次投递。
         if reminder_log is None or reminder_log["confirmed_at"]:
             return None
-        overdue_seconds = (
-            current_time - parse_and_localize(remind_time, item.owner_id, self.db)
-        ).total_seconds()
+        overdue_seconds = (current_time - TimezoneHelper.parse(remind_time, zone)).total_seconds()
         if overdue_seconds < 0:
             return None
         # 投递失败或进程中断后重新领取的是重试，不算停机期间晚到；租约负责阻止并发投递。
@@ -97,7 +98,7 @@ class ReminderService:
         if not claim_token:
             return None
         try:
-            if self._should_suppress(item, current_time, settings):
+            if self._should_suppress(item, current_time, zone, settings):
                 self.db.release_reminder(
                     item.id,
                     remind_time,
@@ -152,8 +153,9 @@ class ReminderService:
         settings = self.db.get_user_settings(item.owner_id)
         if not settings["settings_json"]["reminder_enabled"]:
             return None
-        user_now = now_in_timezone(item.owner_id, self.db)
-        if not self._repeat_is_due(reminder_log, item, user_now, settings):
+        zone     = ZoneInfo(settings["timezone"])
+        user_now = TimezoneHelper.now(zone)
+        if not self._repeat_is_due(reminder_log, item, user_now, zone, settings):
             return None
 
         claim_token = self.db.claim_reminder_repeat(
@@ -173,9 +175,10 @@ class ReminderService:
         reminder_log: dict[str, Any],
         item: ReminderItem,
         user_now: datetime,
+        zone: ZoneInfo,
         settings: dict[str, Any],
     ) -> bool:
-        """判断重复间隔、最大次数和静默时段是否允许本次投递。"""
+        """判断重复间隔、最大次数和静默时段是否允许本次投递；``user_now`` 是用户时区 ``zone`` 的现在。"""
         last_sent_at = datetime.fromisoformat(reminder_log["last_sent_at"])
         # 持续时间在 UTC 时间轴上计算：同一 ZoneInfo 的 datetime 相减按钟面差，
         # 夏令时回拨或跳时会得到负值或错误间隔。本地时间只用于静默时段判断。
@@ -195,17 +198,17 @@ class ReminderService:
             return False
         if sent_all or seconds_since_last < PendoConfig.REMINDER_REPEAT_INTERVAL_SECONDS:
             return False
-        return not self._should_suppress(item, user_now, settings)
+        return not self._should_suppress(item, user_now, zone, settings)
 
     def _should_suppress(
-        self, item: ReminderItem, check_time: datetime, settings: dict[str, Any]
+        self, item: ReminderItem, check_time: datetime, zone: ZoneInfo, settings: dict[str, Any]
     ) -> bool:
-        """静默时段抑制普通提醒，但保留重要条目和静默时段内发生的日程。"""
+        """静默时段抑制普通提醒，但保留重要条目和用户时区 ``zone`` 里落在静默时段内的日程。"""
         if not self._is_in_quiet_hours(check_time, settings) or self._is_important_item(item):
             return False
         # 例如 06:00 的日程本身就在静默时段，不能因为静默规则错过事件。
         if isinstance(item, EventItem) and item.start_time:
-            event_time = parse_and_localize(item.start_time, item.owner_id, self.db)
+            event_time = TimezoneHelper.parse(item.start_time, zone)
             return not self._is_in_quiet_hours(event_time, settings)
         return True
 
@@ -257,13 +260,12 @@ class ReminderService:
         读取一次：重复日程一次展开几百个实例，不能每个实例都把用户的全部日程读一遍。
         """
         default_duration = timedelta(hours=1)
+        zone                                   = TimezoneHelper.get_user_timezone(user_id, self.db)
         spans: list[tuple[datetime, datetime]] = []
         for start_time, end_time in windows:
-            start_dt = parse_and_localize(start_time, user_id, self.db)
+            start_dt = TimezoneHelper.parse(start_time, zone)
             end_dt   = (
-                parse_and_localize(end_time, user_id, self.db)
-                if end_time
-                else start_dt + default_duration
+                TimezoneHelper.parse(end_time, zone) if end_time else start_dt + default_duration
             )
             if end_dt <= start_dt:
                 raise ValueError("日程结束时间必须晚于开始时间")

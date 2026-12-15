@@ -254,11 +254,6 @@ def get_user_now_from_settings(settings: dict[str, Any], current_utc: datetime) 
     return current_utc.astimezone(ZoneInfo(settings["timezone"]))
 
 
-def parse_and_localize(dt_str: str, user_id: str, db: UserTimezoneSettingsReader) -> datetime:
-    """解析时间字符串并换到用户时区；不带偏移的值是用户的墙钟时间。"""
-    return TimezoneHelper.parse(dt_str, TimezoneHelper.get_user_timezone(user_id, db))
-
-
 def parse_date_optional(date_str: str, now: datetime) -> str | None:
     """按用户当前时间 ``now`` 解析日期字符串为 YYYY-MM-DD，失败返回 None"""
     text = date_str.strip()
