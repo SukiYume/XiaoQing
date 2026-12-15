@@ -81,9 +81,9 @@ class LogMonitor:
     MAX_EVENTS_PER_CHECK        = 1000
     MAX_SKIPPED_LINE_SCAN_BYTES = 4 * 1024 * 1024
 
-    def __init__(self, log_path: str, *, state_path: str | Path | None = None) -> None:
-        self.log_path                   = Path(log_path)
-        self.state_path                 = Path(state_path) if state_path is not None else None
+    def __init__(self, log_path: Path, *, state_path: Path) -> None:
+        self.log_path                   = log_path
+        self.state_path                 = state_path
         self._last_position             = 0
         self._file_identity: str | None = None
         self._initialized               = False
@@ -95,13 +95,14 @@ class LogMonitor:
     def _load_saved_position(self, *, file_identity: str, current_size: int) -> int | None:
         """已持久化的游标；日志换了文件或变短时从头读，没有游标时返回 ``None``。"""
 
-        if self.state_path is None or not self.state_path.is_file():
+        if not self.state_path.is_file():
             return None
         try:
             state = json.loads(self.state_path.read_text(encoding="utf-8"))
-            if state["file_identity"] != file_identity or state["position"] > current_size:
+            position: int = state["position"]
+            if state["file_identity"] != file_identity or position > current_size:
                 return 0
-            return int(state["position"])
+            return position
         except (ValueError, KeyError, TypeError) as exc:
             # 游标文件读不懂时从当前文件末尾继续，避免重放整份历史日志造成洪泛。
             log.error(LogEvent("log_monitor.cursor_rejected", error=exc))
@@ -256,9 +257,8 @@ class LogMonitor:
             return False
         # 文件身份与位置都没变时静止日志不必每轮原子写盘。
         if cursor_after != self._last_position or file_identity != self._file_identity:
-            if self.state_path is not None:
-                state = {"version": 1, "position": cursor_after, "file_identity": file_identity}
-                atomic_write_text(self.state_path, json.dumps(state))
+            state = {"position": cursor_after, "file_identity": file_identity}
+            atomic_write_text(self.state_path, json.dumps(state))
             self._last_position = cursor_after
             self._file_identity = file_identity
         return True

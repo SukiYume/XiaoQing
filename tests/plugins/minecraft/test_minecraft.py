@@ -396,7 +396,7 @@ class TestLogMonitor:
     def test_unterminated_line_is_delivered_only_after_newline(self, tmp_path):
         log_path = tmp_path / "latest.log"
         log_path.write_bytes(b"")
-        monitor = LogMonitor(str(log_path))
+        monitor = LogMonitor(log_path, state_path=tmp_path / "cursor.json")
         assert monitor.initialize()
         with log_path.open("ab") as file:
             file.write(b"[12:00:00] [Server thread/INFO]: <Steve> partial")
@@ -412,7 +412,7 @@ class TestLogMonitor:
     def test_bounded_tail_reports_exact_skip_and_retains_latest_events(self, tmp_path):
         log_path = tmp_path / "latest.log"
         log_path.write_bytes(b"")
-        monitor = LogMonitor(str(log_path))
+        monitor = LogMonitor(log_path, state_path=tmp_path / "cursor.json")
         assert monitor.initialize()
         # 积压的日志超过一次读取的上限（1 MiB）。
         payload = (b"ignored line\n" * 90_000) + (
@@ -436,7 +436,7 @@ class TestLogMonitor:
     def test_truncation_with_same_identity_restarts_from_zero(self, tmp_path):
         log_path = tmp_path / "latest.log"
         log_path.write_bytes(b"")
-        monitor = LogMonitor(str(log_path))
+        monitor = LogMonitor(log_path, state_path=tmp_path / "cursor.json")
         assert monitor.initialize()
         log_path.write_text(
             "[12:00:00] [Server thread/INFO]: <Steve> a very long first message\n", encoding="utf-8"
@@ -454,14 +454,14 @@ class TestLogMonitor:
         log_path   = tmp_path / "latest.log"
         state_path = tmp_path / "state" / "cursor.json"
         log_path.write_bytes(b"")
-        first_monitor = LogMonitor(str(log_path), state_path=state_path)
+        first_monitor = LogMonitor(log_path, state_path=state_path)
         assert first_monitor.initialize()
         with log_path.open("a", encoding="utf-8") as file:
             file.write("[12:00:00] [Server thread/INFO]: A joined the game\n")
         first_batch = first_monitor.check_updates()
         assert first_monitor.commit(first_batch)
 
-        second_monitor = LogMonitor(str(log_path), state_path=state_path)
+        second_monitor = LogMonitor(log_path, state_path=state_path)
         assert second_monitor.initialize()
         with log_path.open("a", encoding="utf-8") as file:
             file.write("[12:00:01] [Server thread/INFO]: B joined the game\n")
@@ -472,7 +472,7 @@ class TestLogMonitor:
     def test_stale_and_uncommittable_batches_are_rejected(self, tmp_path):
         log_path = tmp_path / "latest.log"
         log_path.write_bytes(b"")
-        monitor = LogMonitor(str(log_path))
+        monitor = LogMonitor(log_path, state_path=tmp_path / "cursor.json")
         assert monitor.initialize()
         assert monitor.commit(LogBatch(events=[])) is False
         stale = LogBatch(events=[], cursor_before=99, cursor_after=100, file_identity="1:2")

@@ -243,7 +243,7 @@ def _create_log_monitor(
         )
         cursor_name = hashlib.sha256(cursor_material).hexdigest() + ".json"
         monitor     = LogMonitor(
-            str(resolved_path), state_path=context.data_dir / "log_cursors" / cursor_name
+            resolved_path, state_path=context.data_dir / "log_cursors" / cursor_name
         )
         return monitor if monitor.initialize() else None
     except Exception as exc:
