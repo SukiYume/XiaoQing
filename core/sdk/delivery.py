@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, field_serializer, field_validator
 
 from core.sdk.address import (
     PeerId,
+    channel_context,
     channel_name,
     format_owner_id,
     parse_owner_id,
@@ -160,11 +161,16 @@ class DeliveryReceipt:
 
 
 async def settle_receipts(actions: Iterable[CanonicalAction], delivered: bool | None) -> None:
-    """把这些动作的回执记成同一个结果；调用方此时被取消，正在进行的结算仍会做完。"""
+    """把这些动作的回执记成同一个结果；调用方此时被取消，正在进行的结算仍会做完。
+
+    回调在动作所在通道的上下文里运行：HTTP 响应体和 WebSocket 连接上的回复在处理事件的任务之外结算，
+    插件的回调照样能按通道读写自己的数据。
+    """
 
     for action in actions:
         if action.receipt:
-            await asyncio.shield(action.receipt.record(delivered))
+            with channel_context(action.channel_id):
+                await asyncio.shield(action.receipt.record(delivered))
 
 
 def merge_delivery_outcomes(outcomes: Iterable[bool | None]) -> bool | None:

@@ -12,7 +12,8 @@ from aiohttp import ClientError, ClientSession, WSMsgType, WSServerHandshakeErro
 from aiohttp.test_utils import TestServer
 
 from core.channels.onebot.adapter import Adapter
-from core.sdk.delivery import ActionCancelledAfterCommit
+from core.sdk.address import channel_context, channel_name
+from core.sdk.delivery import ActionCancelledAfterCommit, DeliveryReceipt
 from core.shared.constants import MAX_MESSAGE_TEXT_LENGTH
 from core.shared.log import LogEvent, current_request_id
 from tests.helpers.app_test_support import LoggedLines
@@ -112,11 +113,18 @@ async def test_actions_mode_returns_the_split_reply_and_keeps_other_segments(
 async def test_actions_mode_settles_the_receipt_by_how_far_the_response_got(
     temp_app_root, unused_tcp_port, monkeypatch, logged_lines: LoggedLines, broken, outcome
 ):
-    """响应写完才算送达；开始写之前失败算没送到，写到一半断开时结果未知。"""
+    """响应写完才算送达；开始写之前失败算没送到，写到一半断开时结果未知。
 
-    outcomes: list[bool | None] = []
-    receipt                     = recorded_receipt(outcomes)
-    original                    = web.Response.write_eof
+    回执在请求处理之外结算，回调照样处在回复所在的通道里。
+    """
+
+    outcomes: list[tuple[bool | None, str]] = []
+    receipt                                 = DeliveryReceipt(
+        commit   = lambda: outcomes.append((True, channel_name())),
+        rollback = lambda: outcomes.append((False, channel_name())),
+        unknown  = lambda: outcomes.append((None, channel_name())),
+    )
+    original = web.Response.write_eof
 
     async def process(event):
         probe_log.info(LogEvent("probe.handled"))
@@ -130,15 +138,17 @@ async def test_actions_mode_settles_the_receipt_by_how_far_the_response_got(
         raise ConnectionResetError("client disconnected")
 
     monkeypatch.setattr(web.Response, broken or "write_eof", disconnect if broken else write_eof)
-    async with inbound_session(temp_app_root, unused_tcp_port, process) as session:
-        try:
-            response = await post_event(session, onebot_message_payload())
-            assert broken is None and response.status == 200
-        except ClientError:
-            assert broken
-        await wait_until(lambda: receipt.resolved)
-        monkeypatch.undo()
-    assert outcomes == [outcome]
+    # 应用和生产一样在任何通道之外启动，请求处理不会继承测试的通道。
+    with channel_context(""):
+        async with inbound_session(temp_app_root, unused_tcp_port, process) as session:
+            try:
+                response = await post_event(session, onebot_message_payload())
+                assert broken is None and response.status == 200
+            except ClientError:
+                assert broken
+            await wait_until(lambda: receipt.resolved)
+            monkeypatch.undo()
+    assert outcomes == [(outcome, "qq")]
 
 
 @pytest.mark.parametrize(
