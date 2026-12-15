@@ -122,7 +122,7 @@ class PluginContextFactory:
         declared_capabilities: frozenset[str] = frozenset(),
         uses_services: frozenset[str]         = frozenset(),
     ) -> Any:
-        """构建插件上下文。没给 ``principal`` 时签发生命周期主体，``user_id``、``group_id`` 只决定回复发往哪里。"""
+        """构建插件上下文。没给 ``principal`` 时签发生命周期主体，这时 ``user_id``、``group_id`` 只作为上下文的当前用户和群，不带权限。"""
 
         if principal is None:
             principal = self.app.identity_service.issue(kind="lifecycle")
