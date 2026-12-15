@@ -17,6 +17,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def require_permission(authorized: Callable[[], bool]) -> None:
+    """每次调用前复核：发起人此刻仍有这项能力对应的命令权限。"""
+
+    if not authorized():
+        raise PermissionError("capability is no longer authorized for this user")
+
+
 @dataclass(frozen=True)
 class SecretAdminService:
     """全局密钥的读写；每次调用前按 ``/set_secret`` 命令的声明复核此人此刻仍有权使用。"""
@@ -25,12 +32,8 @@ class SecretAdminService:
     _snapshot  : Callable[[], Mapping[str, Any]]
     _writer    : Callable[[str, Any], None]
 
-    def _ensure_authorized(self) -> None:
-        if not self._authorized():
-            raise PermissionError("global secret administration is no longer authorized")
-
     def get(self, path: str) -> Any:
-        self._ensure_authorized()
+        require_permission(self._authorized)
         current: Any = self._snapshot()
         for part in secret_path_parts(path):
             if not isinstance(current, Mapping) or part not in current:
@@ -39,8 +42,9 @@ class SecretAdminService:
         return materialize_snapshot_value(current)
 
     def set(self, path: str, value: Any) -> None:
-        self._ensure_authorized()
-        secret_path_parts(path)
+        """写入一项已有的密钥；路径的写法和是否存在由写入方检查。"""
+
+        require_permission(self._authorized)
         self._writer(path, value)
 
 
@@ -100,13 +104,6 @@ async def invoke_settled(
         call.add_done_callback(_cancel_returned_work)
         raise
     return await result if isinstance(result, asyncio.Future) else result
-
-
-def require_permission(authorized: Callable[[], bool]) -> None:
-    """每次调用前复核：发起人此刻仍有这项能力对应的命令权限。"""
-
-    if not authorized():
-        raise PermissionError("capability is no longer authorized for this user")
 
 
 async def read_person_summary(

@@ -64,10 +64,7 @@ def command_request_texts(event: Mapping[str, Any]) -> tuple[str, ...]:
 
     if not event.get(COMMAND_RUNNER_EVENT_KEY):
         return ()
-    texts = event.get(COMMAND_REQUEST_TEXTS_EVENT_KEY)
-    if not isinstance(texts, (list, tuple)):
-        return ()
-    return tuple(text for text in texts if isinstance(text, str) and text.strip())
+    return tuple(event.get(COMMAND_REQUEST_TEXTS_EVENT_KEY, ()))
 
 
 def plugin_namespace(source: Mapping[str, Any], plugin_name: str) -> Mapping[str, Any]:

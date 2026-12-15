@@ -81,22 +81,13 @@ def resolve_schedule_targets(
     return tuple(format_owner_id(*parse_owner_id(value)) for value in raw_groups), field_name
 
 
-def message_length(message: Any) -> int:
-    """统计逻辑消息总长，供指标与日志使用。"""
+def message_length(message: list[dict[str, Any]]) -> int:
+    """统计一条消息的长度，供发送日志使用：文字段按字数计，其他段各计 1。"""
 
-    if isinstance(message, str):
-        return len(message)
-    if not isinstance(message, list):
-        return 0
-    length = 0
-    for segment in message:
-        if not isinstance(segment, Mapping) or segment.get("type") != "text":
-            length += 1
-            continue
-        data = segment.get("data")
-        if isinstance(data, Mapping):
-            length += len(str(data.get("text", "")))
-    return length
+    return sum(
+        len(str(segment["data"].get("text", ""))) if segment["type"] == "text" else 1
+        for segment in message
+    )
 
 
 class DeliveryReceipt:
