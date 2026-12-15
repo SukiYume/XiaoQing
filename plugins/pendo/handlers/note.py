@@ -129,10 +129,6 @@ class NoteHandler(DbOpsMixin):
         - /pendo note delete <id|cat:xxx>
         """
         parts = args.split(maxsplit=1)
-        if not parts or not parts[0]:
-            # 无参数查询表示请求概览，不应按语法错误处理。
-            return await self.list_notes(user_id, "")
-
         command = parts[0].casefold()
         rest    = parts[1] if len(parts) > 1 else ""
 

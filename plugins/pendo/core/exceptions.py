@@ -6,12 +6,10 @@ import uuid
 class PendoException(Exception):
     """同时保存内部诊断信息与可公开给用户的固定消息。"""
 
-    def __init__(
-        self, message: str, user_message: str | None = None, error_code: str | None = None
-    ) -> None:
+    def __init__(self, message: str, user_message: str | None = None) -> None:
         super().__init__(message)
         self.user_message = user_message or message
-        self.error_code   = error_code or uuid.uuid4().hex[:8].upper()
+        self.error_code   = uuid.uuid4().hex[:8].upper()
 
 
 class ItemNotFoundException(PendoException):
@@ -19,14 +17,6 @@ class ItemNotFoundException(PendoException):
 
     def __init__(self, item_id: str) -> None:
         super().__init__(f"Item not found: {item_id}", f"❌ 找不到ID为 {item_id} 的条目")
-        self.item_id = item_id
-
-
-class ItemAlreadyDeletedException(PendoException):
-    """指定条目已经被软删除。"""
-
-    def __init__(self, item_id: str) -> None:
-        super().__init__(f"Item already deleted: {item_id}", f"❌ ID为 {item_id} 的条目已被删除")
 
 
 class AmbiguousIdentifierException(PendoException):

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime, tzinfo
-from typing import Any, Final
+from typing import Final, cast
 
 from core.sdk.args import parse, parse_int
 from core.sdk.plugin_base import run_sync
 
 from ..config import PendoConfig
-from ..models.item import EventItem, Item, TaskItem
+from ..core.types import CommandMessage
+from ..models.item import EventItem, TaskItem
 from ..services.db import Database
 from ..utils.db_ops import DbOpsMixin
 from ..utils.error_handlers import error_result, success_result
@@ -17,9 +18,7 @@ from ..utils.formatters import ItemFormatter
 from ..utils.identifiers import public_id
 from ..utils.time_utils import TimezoneHelper, now_in_timezone, parse_delay_time
 
-CommandResult = dict[str, Any]
-
-_CONFIRM_ICONS    : Final = {"event": "🗓️", "task": "📝", "note": "📒", "diary": "📔"}
+_CONFIRM_ICONS    : Final = {"event": "🗓️", "task": "📝"}
 _EDIT_ACTION_NAMES: Final = {
     "edit_event" : "日程",
     "edit_task"  : "待办",
@@ -29,12 +28,11 @@ _EDIT_ACTION_NAMES: Final = {
 }
 
 
-def _confirmed_item_message(item: Item, now: datetime) -> str:
+def _confirmed_item_message(item: EventItem | TaskItem, now: datetime) -> str:
     """构造确认成功消息，并统计同一条目后续仍有效的提醒。"""
 
-    icon          = _CONFIRM_ICONS.get(item.type.value, "📌")
-    remind_times  = item.remind_times if isinstance(item, (EventItem, TaskItem)) else []
-    future_count  = sum(datetime.fromisoformat(time) > now for time in remind_times)
+    icon          = _CONFIRM_ICONS[item.type.value]
+    future_count  = sum(datetime.fromisoformat(time) > now for time in item.remind_times)
     reminder_note = f"后续还有 {future_count} 个提醒" if future_count else "没有更多提醒了"
     return (
         f"✅ 已确认{icon} {item.title or '无标题'}\n\n"
@@ -42,7 +40,7 @@ def _confirmed_item_message(item: Item, now: datetime) -> str:
     )
 
 
-async def handle_confirm(user_id: str, args: str, db: Database) -> CommandResult:
+async def handle_confirm(user_id: str, args: str, db: Database) -> CommandMessage:
     """确认当前用户指定条目的最近一条已发送提醒。"""
 
     parsed = parse(args)
@@ -58,7 +56,8 @@ async def handle_confirm(user_id: str, args: str, db: Database) -> CommandResult
         return error_result("未找到待确认的已发送提醒")
     await run_sync(db.confirm_reminder, item.id, "confirmed", user_id, target_remind_time)
     now = await run_sync(now_in_timezone, user_id, db)
-    return success_result(_confirmed_item_message(item, now))
+    # 只有日程和待办有提醒，别的类型在上面已经找不到待确认的提醒
+    return success_result(_confirmed_item_message(cast(EventItem | TaskItem, item), now))
 
 
 async def _apply_snooze(
@@ -68,7 +67,7 @@ async def _apply_snooze(
     new_remind_time: str,
     user_now: datetime,
     zone: tzinfo,
-) -> CommandResult:
+) -> CommandMessage:
     """写入新的提醒集合，并只确认被延后的具体提醒点；``zone`` 是用户时区，用来显示新的提醒时刻。"""
 
     snoozed_remind_time = await run_sync(db.get_last_unconfirmed_remind_time, item.id)
@@ -97,7 +96,7 @@ async def _apply_snooze(
     return success_result(f"已将提醒延后到: {shown}")
 
 
-async def handle_snooze(user_id: str, args: str, db: Database) -> CommandResult:
+async def handle_snooze(user_id: str, args: str, db: Database) -> CommandMessage:
     """把当前提醒延后，同时保留同一条目的其他有效提醒。"""
 
     parsed = parse(args)
@@ -124,7 +123,7 @@ async def handle_snooze(user_id: str, args: str, db: Database) -> CommandResult:
     return await _apply_snooze(db, user_id, item, new_remind_time, user_now, zone)
 
 
-async def _undo_delete(user_id: str, minutes: int, db: Database) -> CommandResult:
+async def _undo_delete(user_id: str, minutes: int, db: Database) -> CommandMessage:
     """撤销最近删除，并把恢复条目格式化为用户消息。"""
 
     result = await run_sync(db.undo_delete, user_id, minutes)
@@ -137,7 +136,7 @@ async def _undo_delete(user_id: str, minutes: int, db: Database) -> CommandResul
     return success_result(f"✅ 已恢复{type_name}: {item.title or '无标题'} ({item.display_id})")
 
 
-async def _undo_edit(user_id: str, minutes: int, db: Database) -> CommandResult:
+async def _undo_edit(user_id: str, minutes: int, db: Database) -> CommandMessage:
     """撤销最近编辑，并报告单条或批量恢复结果。"""
 
     result = await run_sync(db.undo_edit, user_id, minutes)
@@ -153,7 +152,7 @@ async def _undo_edit(user_id: str, minutes: int, db: Database) -> CommandResult:
     return success_result(message)
 
 
-async def handle_undo(user_id: str, args: str, db: Database) -> CommandResult:
+async def handle_undo(user_id: str, args: str, db: Database) -> CommandMessage:
     """撤销指定分钟范围内最近一次删除或编辑。"""
 
     parsed = parse(args)

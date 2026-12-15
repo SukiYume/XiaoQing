@@ -134,9 +134,6 @@ class DiaryHandler(DbOpsMixin):
         - /pendo diary <模板ID> -> 使用模板写日记
         - /pendo diary delete <日期|ID> -> 删除日记
         """
-        if not args or not args.strip():
-            return {"status": "success", "message": self._show_help()}
-
         parts = args.split(maxsplit=1)
         command = parts[0].lower()
         rest    = parts[1] if len(parts) > 1 else ""

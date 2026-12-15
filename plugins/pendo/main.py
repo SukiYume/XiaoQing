@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from fastapi import FastAPI
 
@@ -46,7 +46,7 @@ from .commands.scheduled import settle_delivery as settle_delivery
 from .commands.session import handle_session_message
 from .commands.settings import handle_settings_result
 from .config import PendoConfig
-from .core.exceptions import MissingRequiredFieldException, PendoException
+from .core.exceptions import PendoException
 from .core.router import CommandRouter
 from .core.types import PendoServices
 from .handlers.diary import DiaryHandler
@@ -155,14 +155,8 @@ async def handle_session(request: PluginRequest, context: PluginContextProtocol)
         return segments("✅ 已退出当前会话")
 
     services = _get_services(context)
-    try:
-        owner  = context.principal.person_id
-        result = await handle_session_message(
-            owner, request.text, request.session, services, context
-        )
-    except MissingRequiredFieldException as exc:
-        log.info(LogEvent("session.business_error", error_code=exc.error_code, error=exc))
-        return _format_result(error_result(exc.user_message))
+    owner    = context.principal.person_id
+    result   = await handle_session_message(owner, request.text, request.session, services, context)
     if result.get("status") == "error":
         await context.end_session()
     return _format_result(result)
@@ -390,7 +384,7 @@ def _build_command_router(context, group_id: int | str | None = None) -> Command
                 "message": "❌ /pendo import 不接收文件路径或其他参数\n用法: /pendo import",
             }
         if ctx.capabilities.web is None:
-            return cast(dict[str, Any], error_result(WEB_DISABLED))
+            return error_result(WEB_DISABLED)
         return success_result(
             "\n".join(
                 [
@@ -411,7 +405,7 @@ def _build_command_router(context, group_id: int | str | None = None) -> Command
 
     async def _settings_cmd(user_id: str, args: str, ctx: Any) -> dict[str, Any]:
         ok, message = await handle_settings_result(user_id, args, db)
-        return success_result(message) if ok else cast(dict[str, Any], error_result(message))
+        return success_result(message) if ok else error_result(message)
 
     def _help_or_exec(handler_method, help_key):
         """Helper to return help if args is empty, otherwise execute handler"""

@@ -204,9 +204,6 @@ class TaskHandler(DbOpsMixin):
         - /pendo todo edit <id> <内容> [plan:/deadline:/remind:/cat:/p:/#标签]
         """
         parts = args.split(maxsplit=1)
-        if not parts:
-            return await self.list_all_categories(user_id)
-
         command = parts[0].lower()
         rest    = parts[1] if len(parts) > 1 else ""
 

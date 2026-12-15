@@ -63,7 +63,6 @@ async def handle_session_message(
     if session_type == PendoConfig.SESSION_TYPE_LEDGER_ADD:
         return await services["ledger_handler"].handle_session_step(user_id, text, session, context)
 
-    await context.end_session()
     return error_result(f"未知的会话类型: {session_type}")
 
 

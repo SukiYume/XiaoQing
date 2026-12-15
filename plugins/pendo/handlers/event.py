@@ -183,9 +183,6 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
     ) -> CommandMessage:
         """处理日程相关命令"""
         parts = args.split(maxsplit=1)
-        if not parts:
-            return await self.list_events(user_id, "today")
-
         command = parts[0].lower()
         rest    = parts[1] if len(parts) > 1 else ""
 
@@ -304,11 +301,9 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
                 parsed_data["start_time"] = milestones[0].get("time")
             if not parsed_data.get("start_time"):
                 return {
-                    "status"        : "need_info",
-                    "message"       : "❌ 请问日程的开始时间是？(例如: 明天9点)",
-                    "pending_action": "create_event",
-                    "missing_fields": ["start_time"],
-                    "data"          : parsed_data,
+                    "status" : "need_info",
+                    "message": "❌ 请问日程的开始时间是？(例如: 明天9点)",
+                    "data"   : parsed_data,
                 }
 
         zone = await self._user_zone(user_id)
@@ -397,10 +392,9 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         conflicts = await run_sync(self.reminder_service.detect_conflicts, user_id, windows)
         if conflicts:
             return {
-                "status"        : "need_confirm",
-                "message"       : format_conflicts(conflicts, parsed_data, zone),
-                "pending_action": "create_event_with_conflict",
-                "data"          : parsed_data,
+                "status" : "need_confirm",
+                "message": format_conflicts(conflicts, parsed_data, zone),
+                "data"   : parsed_data,
             }
         return None
 

@@ -11,7 +11,7 @@ from core.sdk.plugin_base import run_sync
 from core.shared.log import LogEvent
 
 from ..config import PendoConfig
-from ..core.exceptions import ItemAlreadyDeletedException, ItemNotFoundException
+from ..core.exceptions import ItemNotFoundException
 from ..models.item import DiaryItem, Item, ItemType
 from ..services import item_operations
 
@@ -84,15 +84,10 @@ class DbOpsMixin:
         return await run_sync(self.db.get_item, item_id, owner_id)
 
     async def _db_get_and_check(self, item_id: str, owner_id: str) -> Item:
-        """校验所有者并区分条目缺失与软删除。"""
+        """读取所有者的条目；软删除的条目读不到，和不存在一样报错。"""
         item = await self._db_get_item(item_id, owner_id)
-
         if not item:
             raise ItemNotFoundException(item_id)
-
-        if item.deleted:
-            raise ItemAlreadyDeletedException(item_id)
-
         return item
 
     @classmethod
