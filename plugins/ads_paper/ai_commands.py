@@ -1,6 +1,7 @@
 """AI 摘要、每日推荐与个人 BibTeX 文献库命令。"""
 
 import asyncio
+import logging
 from datetime import date
 from typing import Any
 
@@ -8,6 +9,7 @@ from core.sdk.ai import AIConfigError, declare_route_defaults
 from core.sdk.delivery import command_result
 from core.sdk.plugin_base import PluginContextProtocol, Segments, segments
 from core.sdk.public_errors import public_error_message
+from core.shared.log import LogEvent
 
 from .abstract_sources import resolve_abstracts
 from .bibtex import citation_entries
@@ -16,6 +18,8 @@ from .formatting import paper_list_text, paper_title
 from .paper_commands import resolve_paper
 from .scix_client import PAPER_LIST_FIELDS, SciXClient, escape_query_term
 from .storage import PaperStorage
+
+log = logging.getLogger(__name__)
 
 # 论文摘要：主配置里只需要给 summary 指定模型。
 declare_route_defaults(
@@ -89,8 +93,10 @@ async def cmd_summarize(client: SciXClient, args: str, context: PluginContextPro
         if ai is None:
             raise AIConfigError("ads_paper AI capability is unavailable")
         result = await ai.complete("summary", _summary_messages(title, abstract.text))
-    except AIConfigError:
-        # 没给 summary route 配模型（或配置不可用）时，ai.complete 在发请求前就抛出这个错
+    except AIConfigError as exc:
+        # 没给 summary route 配模型，或模型、凭据配置不可用时，ai.complete 在发请求前就抛出这个错；
+        # 用户看到启用提示；日志记下抛出位置，管理员据此分辨是没配 route 还是配置写错
+        log.info(LogEvent("summary.ai_unconfigured", error=exc))
         lines = [f"📄 论文: {title}\n", original, "💡 提示: 配置 AI summary route 后可生成 AI 摘要"]
         return segments("\n".join(lines))
     except Exception as exc:
