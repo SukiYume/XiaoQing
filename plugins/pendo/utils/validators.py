@@ -14,13 +14,14 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Final
 
-from ..config import PendoConfig
+from ..config import DIARY_MOODS, PendoConfig
+from ..models.item import TaskStatus
 from .time_utils import next_day_midnight
 
 DEFAULT_EVENT_REMINDER_RULES: Final[tuple[dict[str, int], ...]] = ({"offset_seconds": 0},)
 EVENT_ROLES: Final = frozenset({"single", "multi_node_child", "recurring_occurrence"})
 EVENT_COLLECTION_KINDS: Final = frozenset({"multi_node", "recurring"})
-TASK_STATUSES: Final = frozenset({"open", "done", "cancelled"})
+TASK_STATUSES: Final = frozenset(status.value for status in TaskStatus)
 
 LEDGER_TRANSACTION_TYPES       : Final = frozenset({"expense", "income", "transfer"})
 LEDGER_TRANSACTION_TYPE_ALIASES: Final = {
@@ -49,6 +50,9 @@ MAX_LONG_TEXT_CHARS       = 50_000  # 正文、备注、日记回答
 MAX_LEDGER_CATEGORY_CHARS = 60
 MAX_LEDGER_ACCOUNT_CHARS  = 80
 MAX_LEDGER_MERCHANT_CHARS = 120
+
+# 分类名和标签名允许的字符（正则字符类的内容）：中文、英文字母、数字、下划线和短横线
+NAME_CHARS = r"\u4e00-\u9fa5a-zA-Z0-9_\-"
 
 COMMON_ITEM_FIELDS = {
     "id",
@@ -146,20 +150,6 @@ TYPE_SPECIFIC_ITEM_FIELDS = {
     },
 }
 
-SUPPORTED_ITEM_TYPES = set(TYPE_SPECIFIC_ITEM_FIELDS)
-
-DIARY_MOOD_VALUES = {
-    "happy",
-    "calm",
-    "excited",
-    "sad",
-    "angry",
-    "tired",
-    "anxious",
-    "grateful",
-    "neutral",
-}
-
 DIARY_MOOD_ALIASES = {
     "😊" : "happy",
     "😄" : "happy",
@@ -208,9 +198,7 @@ def _validated_name(value: str, label: str, maximum: int, *, spaces: bool) -> st
     if not value:
         raise ValueError(f"{label}不能为空")
     name = sanitize_text(value, maximum)
-    if not re.fullmatch(
-        r"[\u4e00-\u9fa5a-zA-Z0-9_\-\s]+" if spaces else r"[\u4e00-\u9fa5a-zA-Z0-9_\-]+", name
-    ):
+    if not re.fullmatch(rf"[{NAME_CHARS}\s]+" if spaces else rf"[{NAME_CHARS}]+", name):
         allowed = "短横线和空格" if spaces else "短横线"
         raise ValueError(f"{label}只能包含中文、英文、数字、下划线和{allowed}")
     return name
@@ -259,8 +247,8 @@ def normalize_diary_mood(value: Any) -> str:
     if not mood:
         return ""
     mood = DIARY_MOOD_ALIASES.get(mood, mood)
-    if mood not in DIARY_MOOD_VALUES:
-        allowed = ", ".join(sorted(DIARY_MOOD_VALUES))
+    if mood not in DIARY_MOODS:
+        allowed = ", ".join(sorted(DIARY_MOODS))
         raise ValueError(f"Invalid diary mood: {mood}. Allowed values: {allowed}")
     return mood
 

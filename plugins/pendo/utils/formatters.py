@@ -6,6 +6,7 @@ from datetime import datetime, tzinfo
 from typing import Any
 
 from ..config import PendoConfig
+from .validators import NAME_CHARS
 
 UNSAFE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
@@ -71,8 +72,8 @@ TITLE_EDIT_PREFIXES = (
     r"(?:改名|重命名)\s*(?:为|成)?",
 )
 
-# 标签名的字符和 validators.validate_tag 允许的一致：中文、英文字母、数字、下划线和短横线
-TAG_NAME_PATTERN = r"[\u4e00-\u9fa5a-zA-Z0-9_-]+"
+# 标签名的写法：validators.validate_tag 允许的字符
+TAG_NAME_PATTERN = rf"[{NAME_CHARS}]+"
 TAG_TOKEN_RE     = re.compile(rf"(?<!\S)#({TAG_NAME_PATTERN})(?=\s|$)")
 
 

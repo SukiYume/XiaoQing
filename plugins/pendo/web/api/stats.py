@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from ...models.item import ItemType
 from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper, month_bounds
 from ..analytics.dashboard_overview import build_dashboard_overview
@@ -24,7 +25,7 @@ StatsRange = Annotated[Literal["all"] | None, Query(alias="range")]
 DateQuery = Annotated[str | None, Query(max_length=10)]
 DayQuery = Annotated[str, Query(max_length=10)]
 TextQuery = Annotated[str | None, Query(max_length=120)]
-ITEM_KINDS = ("event", "task", "note", "diary", "ledger")
+ITEM_KINDS = tuple(kind.value for kind in ItemType)
 
 
 def _resolve_stats_range(

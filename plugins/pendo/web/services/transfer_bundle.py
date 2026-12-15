@@ -13,24 +13,23 @@ from typing import Any, Final, cast
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 from zoneinfo import ZoneInfo
 
-from ...models.item import Item
+from ...models.item import Item, ItemType
 from ...utils.time_utils import is_valid_timezone
 from ...utils.validators import (
     COMMON_ITEM_FIELDS,
     EVENT_COLLECTION_FIELDS,
-    SUPPORTED_ITEM_TYPES,
     TYPE_SPECIFIC_ITEM_FIELDS,
 )
 
-TRANSFER_FORMAT              : Final = "pendo-bundle"
-TRANSFER_VERSION             : Final = 2
-MAX_BUNDLE_MANIFEST_BYTES    : Final = 1 * 1024 * 1024
-MAX_BUNDLE_MEMBER_BYTES      : Final = 50 * 1024 * 1024
-MAX_BUNDLE_UNCOMPRESSED_BYTES: Final = 100 * 1024 * 1024
-MAX_BUNDLE_RECORDS           : Final = 100_000
-MAX_IMPORT_RECORDS           : Final = MAX_BUNDLE_RECORDS * (len(SUPPORTED_ITEM_TYPES) + 1)
-SUPPORTED_TYPES              : Final[frozenset[str]] = frozenset(SUPPORTED_ITEM_TYPES)
-EVENT_COLLECTION_TYPE        : Final = "event_collection"
+TRANSFER_FORMAT              : Final                 = "pendo-bundle"
+TRANSFER_VERSION             : Final                 = 2
+MAX_BUNDLE_MANIFEST_BYTES    : Final                 = 1 * 1024 * 1024
+MAX_BUNDLE_MEMBER_BYTES      : Final                 = 50 * 1024 * 1024
+MAX_BUNDLE_UNCOMPRESSED_BYTES: Final                 = 100 * 1024 * 1024
+MAX_BUNDLE_RECORDS           : Final                 = 100_000
+MAX_IMPORT_RECORDS           : Final                 = MAX_BUNDLE_RECORDS * (len(ItemType) + 1)
+SUPPORTED_TYPES              : Final[frozenset[str]] = frozenset(kind.value for kind in ItemType)
+EVENT_COLLECTION_TYPE        : Final                 = "event_collection"
 # v2 的数据文件固定：五类条目各一个，外加一个日程集合文件。
 BUNDLE_PATHS: Final[Mapping[str, str]] = MappingProxyType(
     {
