@@ -61,7 +61,7 @@ function renderPage() {
                     eyebrow: 'SETTINGS',
                     title: '设置',
                     subtitle: '管理时区、提醒和默认设置。',
-                    actions: `<button type="button" class="btn btn-primary" id="btn-save-settings" ${_saving ? 'disabled aria-busy="true"' : ''}>${_saving ? '保存中...' : '保存设置'}</button>`,
+                    actions: `<button type="button" class="btn btn-primary" id="btn-save-settings">保存设置</button>`,
                 })}
 
                 <section class="settings-layout">
@@ -159,7 +159,7 @@ function renderPage() {
                                 </div>
                             </div>
                             <div class="settings-danger">
-                                <button type="button" class="btn btn-secondary" id="btn-logout" ${_loggingOut ? 'disabled aria-busy="true"' : ''}>${_loggingOut ? '正在退出...' : '退出登录'}</button>
+                                <button type="button" class="btn btn-secondary" id="btn-logout">退出登录</button>
                             </div>
                         </section>
                     </div>
