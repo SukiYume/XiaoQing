@@ -535,8 +535,9 @@ async def _group_audience(
     ):
         return False, False
     answered = next((msg for msg in reversed(earlier[:-1]) if msg.role == "user"), None)
-    opened   = answered is None or said.ts - answered.ts > _FOLLOW_UP_WINDOW_SECONDS
-    return False, opened or str(answered.user_id) == sender
+    if answered is None or said.ts - answered.ts > _FOLLOW_UP_WINDOW_SECONDS:
+        return False, True
+    return False, str(answered.user_id) == sender
 
 
 def _apply_routine(event: dict[str, Any], hctx: HandlerContext) -> float:
