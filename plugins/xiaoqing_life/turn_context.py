@@ -555,7 +555,7 @@ def build_life_lines(
     if work:
         rows.append((works_mod.excerpt_block(work) if show else works_mod.work_line(work), [], []))
     if learning := matching_learning(store, req, now):
-        rows.append((f"- {_learned(learning)}", [], [f"learning:{learning['id']}"]))
+        rows.append((f"- {_learned(learning)}", [], [learning["id"]]))
     if thread := matching_thread(store, req):
         rows.append((thread_line(thread), [], []))
     for episode in select_episodes(store, req, moment):
@@ -597,7 +597,7 @@ def share_candidates(
     if work and work["episode_id"] not in req["exclude"]:
         candidates.append(work)
     for row in _recent_learnings(store, now):
-        key = f"learning:{row['id']}"
+        key = row["id"]
         if key not in req["exclude"] and now - row["created_at"] <= SHARE_LEARNING_DAYS * DAY:
             candidates.append({"episode_id": key, "line": _learned(row), "topics": [row["topic"]]})
             break

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,6 +17,7 @@ from core.sdk.interfaces import PluginCapabilities
 from core.sdk.message import PluginRequest
 from plugins.xiaoqing_life import commands, memory_bridge, threads
 from plugins.xiaoqing_life import main as life_main
+from plugins.xiaoqing_life import turn_context as turn_context_mod
 from plugins.xiaoqing_life.config import LifeConfig, load_life_config
 from plugins.xiaoqing_life.stores import LifeStore
 from plugins.xiaoqing_life.wind_down import validate_diary
@@ -370,6 +372,31 @@ async def test_publish_sends_new_items_with_stable_keys_and_moves_the_cursor(tmp
     assert ops[2]["data"]["verified"] is True
     assert store.state[memory_bridge.CURSOR_KEY] == 400.0
     assert await memory_bridge.publish(context, store, LifeConfig(), 500.0, settled=True) == 0
+
+    # 交给聊天的查明白的事报的是发布时的键：聊天据此不再放自我页里只引用这条的行。
+    moment = datetime.fromtimestamp(400.0, MOMENT.tzinfo)
+    reply, _ = turn_context_mod.turn_context(
+        store,
+        LifeConfig(),
+        {"text": "最近学到了啥"},
+        moment,
+        random.Random(0),
+        [],
+        ready    = "now",
+        activity = "",
+    )
+    offer, _ = turn_context_mod.turn_context(
+        store,
+        LifeConfig(),
+        {"mode": "proactive"},
+        moment,
+        random.Random(0),
+        [],
+        ready    = "now",
+        activity = "",
+    )
+    assert reply and "l1" in reply["shown_keys"]
+    assert offer and "l1" in [row["episode_id"] for row in offer["share_candidates"]]
 
 
 async def test_cursor_waits_while_a_session_is_running_so_late_entries_still_go_out(
