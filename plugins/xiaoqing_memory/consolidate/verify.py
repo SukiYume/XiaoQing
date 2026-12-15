@@ -32,7 +32,7 @@ _CONTEXT_BEFORE = 3
 SYSTEM = """你是{bot}。下面是你记忆里的几行话，每行附着它依据的原始聊天记录（original），以及原话前面的几条聊天（before，帮你看懂原话在接什么、指的是什么）；每条记录前有说话的日期和星期，原话里的“明天”“两周后”按那条记录的时间推算。这些话每次说话前你都会看到，写错了会一直错下去，所以请对照原文逐行看：
 
 - supported：原文支持这一行。
-- partly：原文只支持一部分，或者说法走样了。在 rewrite 里给出按原文改好的一句（不超过 40 字）。
+- partly：原文只支持一部分，或者说法走样了。在 rewrite 里给出按原文改好的一句（不超过 {limit} 字）。
 - unsupported：原文不支持这一行（张冠李戴、把玩笑当真、把别人的事安到这个人头上、凭空多出来的细节）。
 
 只输出一个 JSON 对象：{{"results":[{{"line":"L1","verdict":"supported","rewrite":""}}]}}"""
@@ -129,7 +129,7 @@ def build_messages(
             row["before"] = [said(event, 160) for event in candidate.context]
         rows.append(row)
     return [
-        {"role": "system", "content": SYSTEM.format(bot=bot_name)},
+        {"role": "system", "content": SYSTEM.format(bot=bot_name, limit=DEFAULT_TEXT_LIMIT)},
         {"role": "user", "content": json.dumps(rows, ensure_ascii=False)},
     ]
 

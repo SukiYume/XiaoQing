@@ -546,7 +546,9 @@ def _task_promises(notes: Mapping[str, Note], req: _Request, now: float) -> list
         if note.kind != "self.promise" or note.scope != req.scope or not note.is_active(now):
             continue
         who = note.data.get("counterpart", "")
-        lines.append(f"- {ago(now - note.said_at())}答应{who or '对方'}：{note.text}（还没办完）")
+        # 和聊天侧“你最近说过的关于自己的事”同一种写法。
+        promised = f"答应{who}" if who else "答应过"
+        lines.append(f"- {ago(now - note.said_at())}{promised}：{note.text}（还没办完）")
     return lines[-4:]
 
 

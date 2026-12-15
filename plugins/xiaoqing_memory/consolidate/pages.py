@@ -20,6 +20,7 @@ from core.sdk.ai import first_json_object
 
 from ..model import (
     DAY,
+    DOING_DAYS,
     GLOBAL,
     GROUP_SECTIONS,
     PAGE_LIMITS,
@@ -35,7 +36,7 @@ from ..model import (
 )
 from ..scopes import SELF_SUBJECT, note_visible
 from ..text import clip, listing, mapping, squash
-from .common import PROMPT_VERSION
+from .common import KEEP_SCOPE, PROMPT_VERSION, SPECIFIC_DATES
 
 PAGE_NOTE_KINDS = {
     "person": frozenset({"person.fact", "person.pref", "person.work", "work.task"}),
@@ -68,7 +69,7 @@ SECTION_USES = {
         "recent": "群里最近几天的事",
     },
     "self": {
-        "doing"    : "最近三天有进展的事，随口的打算过期即移除",
+        "doing"    : f"最近{DOING_DAYS}天有进展的事",
         "interests": "你这阵子的兴趣、在网上常看的东西",
         "stories"  : "你讲过的自己以前的事",
     },
@@ -95,8 +96,8 @@ _PURPOSE = {
 SYSTEM = """你是{bot}。{purpose}
 
 下面给你现有的页面和全部相关笔记（每条有 id）。写出完整的新页面：每一行用你自己的话写，必须在 notes 里列出它依据的笔记 id；没有笔记依据的内容不要写。整页（简介加所有行）不超过 {limit} 字。
-时间写成具体日期，不写“明天”“周五”这类说法（笔记的 date 是说这话的那天）；写着日子的事（带 until 的、行程、活动、截止）过了日子，且没有后续进展就从近况移除。Pendo 的单次待办、日程和变更回执由业务记录显示。
-笔记里的条件和范围（在群里、某段时间、对某件事）照写，别写成笼统的说法。
+{specific_dates}（笔记的 date 是说这话的那天）；写着日子的事（带 until 的、行程、活动、截止）过了日子，且没有后续进展就从近况移除。Pendo 的单次待办、日程和变更回执由业务记录显示。
+笔记里的{keep_scope}
 
 小节：
 {sections}
@@ -181,10 +182,12 @@ def build_messages(
     kind     = page_kind(subject)
     sections = SECTIONS[kind]
     system   = SYSTEM.format(
-        bot      = bot_name,
-        purpose  = _PURPOSE[kind],
-        limit    = PAGE_LIMITS[kind],
-        sections = "\n".join(
+        bot            = bot_name,
+        purpose        = _PURPOSE[kind],
+        limit          = PAGE_LIMITS[kind],
+        specific_dates = SPECIFIC_DATES,
+        keep_scope     = KEEP_SCOPE,
+        sections       = "\n".join(
             f"- {name}（{SECTION_TITLES[name]}）：{SECTION_USES[kind][name]}" for name in sections
         ),
         example=",".join(f'"{name}":[{{"text":"...","notes":["n..."]}}]' for name in sections[:2]),

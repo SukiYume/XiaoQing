@@ -24,7 +24,7 @@ from .. import topics as topics_mod
 from ..model import DAY, QUOTE_LIMIT, USAGES, Event, Note, new_note_id, text_limit
 from ..scopes import group_subject, person_subject
 from ..text import clip, listing, similarity, squash
-from .common import ENDED_KEEP_DAYS, day_end, event_line, seq_of
+from .common import ENDED_KEEP_DAYS, KEEP_SCOPE, SPECIFIC_DATES, day_end, event_line, seq_of
 
 EXTRACT_KINDS = frozenset({"person.fact", "person.pref", "person.work", "group.fact", "group.work"})
 _SAME_NOTE    = 0.6
@@ -44,10 +44,10 @@ SYSTEM = """你是{bot}。下面是你最近在{place}里的一段聊天记录�
  "same":[{{"id":"n...","source":"e15","quote":"..."}}],
  "changed":[{{"id":"n...","text":"新的说法","usage":"","until":"","source":"e20","quote":"..."}}]{topics_shape}}}
 
-kind：person.fact 是关于这个人自己的事；person.work 是他手头在做的事：研究方向、在做的项目和做到了哪一步、常用的服务器和工具、一起做的人、要投的期刊和会议——下次帮他做事、聊到这些时你接得上，不用他再讲一遍；person.pref 是以后帮他办事还用得上的：固定的习惯和默认做法、他纠正过你的地方、办事时踩过的坑——某一次具体办了什么不用记，办事记录会留着；group.fact 是关于这个群的事，group.work 是这个群大家一起在做的事（这两种 about 都不填）。
-about 是尖括号里的完整用户标识（原样照填，包含通道前缀）。text 用你自己的话写成一句，不超过 40 字，写清是谁的事；原话里的条件和范围（在群里、某段时间、对某件事）照写，别写成笼统的说法。attribute 在这件事是住址、学校、专业、年级、工作、城市这类同一时间只有一个答案的属性时填属性名，否则留空。
+kind：person.fact 是关于这个人自己的事；person.work 是他手头在做的事：研究方向、在做的项目和做到了哪一步、常用的服务器和工具、一起做的人、要投的期刊和会议——下次帮他做事、聊到这些时你接得上，不用他再讲一遍；person.pref 是以后帮他办事还用得上的：固定的习惯和默认做法、他纠正过你的地方、办事时踩过的坑；group.fact 是关于这个群的事，group.work 是这个群大家一起在做的事（这两种 about 都不填）。
+about 是尖括号里的完整用户标识（原样照填，包含通道前缀）。text 用你自己的话写成一句，不超过 {text_chars} 字，写清是谁的事；原话里的{keep_scope}attribute 在这件事是住址、学校、专业、年级、工作、城市这类同一时间只有一个答案的属性时填属性名，否则留空。
 usage：normal 以后可以自然提起；tone 影响你和他说话的方式和分寸，不必说出来；avoid 是他本人明确要求避免主动提起的事，除非他自己提起，你不主动说。
-时间写成具体日期（每条记录前有日期和星期），不写“明天”“下周五”这类说法。until：这件事过了某一天就不再是眼下的事（行程、活动、考试、截止日期、约好的时间、有截止的项目）时，填那一天 YYYY-MM-DD，否则留空。{topics_rule}"""
+{specific_dates}（每条记录前有日期和星期）。until：这件事过了某一天就不再是眼下的事（行程、活动、考试、截止日期、约好的时间、有截止的项目）时，填那一天 YYYY-MM-DD，否则留空。{topics_rule}"""
 
 _TOPICS_SHAPE = """,
  "topics":[{"topic":"...","keywords":["..."],"usage":"normal","source":"e12"}]"""
@@ -115,10 +115,13 @@ def build_messages(
         if part
     )
     system = SYSTEM.format(
-        bot          = bot_name,
-        place        = place,
-        topics_shape = _TOPICS_SHAPE if group else "",
-        topics_rule  = _TOPICS_RULE if group else "",
+        bot            = bot_name,
+        place          = place,
+        text_chars     = text_limit("person.fact"),
+        keep_scope     = KEEP_SCOPE,
+        specific_dates = SPECIFIC_DATES,
+        topics_shape   = _TOPICS_SHAPE if group else "",
+        topics_rule    = _TOPICS_RULE if group else "",
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 

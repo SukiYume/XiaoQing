@@ -21,6 +21,10 @@ Complete = Callable[[list[dict[str, str]]], Awaitable[str]]
 # 写着的日子过了以后，笔记再留这么久：被问到时还记得这件事发生过，之后结束。
 ENDED_KEEP_DAYS = 30
 
+# 写笔记和写页面共用的两句要求。
+KEEP_SCOPE     = "条件和范围（在群里、某段时间、对某件事）照写，别写成笼统的说法。"
+SPECIFIC_DATES = "时间写成具体日期，不写“明天”“下周五”这类说法"
+
 
 def local_time(ts: float, zone: ZoneInfo) -> str:
     """带星期的本地时间，模型才能把“周五”“明天”换成具体日期。"""

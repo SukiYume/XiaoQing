@@ -30,7 +30,9 @@ PERSON_SECTIONS = ("stable", "work", "recent", "between_us", "errands", "avoid")
 GROUP_SECTIONS  = ("about", "work", "topics", "jokes", "recent")
 SELF_SECTIONS   = ("doing", "interests", "stories")
 PAGE_LIMITS     = {"person": 900, "group": 1100, "self": 800}
-SECTION_TITLES  = {
+# 自我页“最近在做的”只放这么多天以内说的事。
+DOING_DAYS     = 3
+SECTION_TITLES = {
     "stable"    : "稳定的事",
     "work"      : "在做的事",
     "recent"    : "最近在忙",
@@ -79,7 +81,7 @@ def supported(
             return False
         if section == "avoid" and note.usage != "avoid":
             return False
-        if section == "doing" and now - note.said_at() > 3 * DAY:
+        if section == "doing" and now - note.said_at() > DOING_DAYS * DAY:
             return False
     return bool(note_ids)
 
