@@ -128,13 +128,7 @@ class RuntimeJob:
 
 
 class CodexQueueManager:
-    def __init__(
-        self,
-        context: PluginContextProtocol,
-        *,
-        config: CodexPluginConfig,
-        runner: CodexRunner | None = None,
-    ) -> None:
+    def __init__(self, context: PluginContextProtocol, *, config: CodexPluginConfig) -> None:
         self.context             = context
         self.config              = config
         self.last_maintenance_at = time.monotonic()
@@ -148,7 +142,7 @@ class CodexQueueManager:
         self.session_root         = self.data_dir / "session"
         self.deleted_session_root = self.data_dir / "deleted_sessions"
         self.session_root.mkdir(parents=True, exist_ok=True)
-        self.runner = runner or CodexRunner(self.config, self.output_dir)
+        self.runner = CodexRunner(self.config, self.output_dir)
         self.sessions: dict[str, CodexSession] = {}
         self.queues: dict[str, deque[RuntimeJob]] = {}
         self.running: dict[str, RuntimeJob] = {}

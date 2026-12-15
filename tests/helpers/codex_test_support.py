@@ -14,7 +14,7 @@ from plugins.codex import main as codex_main
 from plugins.codex import manager as codex_manager_module
 from plugins.codex.config import load_plugin_config
 from plugins.codex.manager import CodexQueueManager
-from plugins.codex.runner import CodexRunner, CodexRunResult
+from plugins.codex.runner import CodexRunResult
 from tests.helpers.http import PNG_BYTES
 from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import plugin_test_context
@@ -125,11 +125,11 @@ def set_manager_singleton(manager: CodexQueueManager | None) -> None:
 def install_fake_manager(
     context: PluginContext, runner: FakeRunner | None = None
 ) -> CodexQueueManager:
+    """建 manager 并设为单例；给了 ``runner`` 时用它代替真实的 Codex 执行器。"""
+
     config = load_plugin_config(context.get_settings_snapshot(), data_dir=context.data_dir)
-    manager = CodexQueueManager(
-        context,
-        config = config,
-        runner = runner or CodexRunner(config, context.data_dir / "outputs"),
-    )
+    manager = CodexQueueManager(context, config=config)
+    if runner is not None:
+        manager.runner = runner
     set_manager_singleton(manager)
     return manager
