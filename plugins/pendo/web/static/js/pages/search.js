@@ -194,7 +194,7 @@ function renderSummary() {
                 <h3>检索结果</h3>
                 <p>“${escapeHtml(PRESET_LABELS[_preset] || _query)}”${summary}，本页覆盖 ${activeTypes.length} 个模块。</p>
             </div>
-            <div class="search-query-meta">
+            <div>
                 ${_total > PAGE_SIZE ? `<span class="tag search-pill">第 ${_page} / ${Math.ceil(_total / PAGE_SIZE)} 页</span>` : ''}
                 ${activeTypes.map((type) => `<span class="tag search-pill"><span class="pixel-icon" data-module="${TYPE_CONFIG[type].module}" aria-hidden="true"></span>${TYPE_CONFIG[type].label} · ${counts[type]}</span>`).join('')}
             </div>
@@ -226,12 +226,12 @@ function renderCard(item) {
 
 function renderResults() {
     if (_loading)
-        return '<div class="empty search-empty" role="status"><span class="search-empty-icon pixel-icon" data-icon="hourglass" aria-hidden="true"></span><div>正在搜索...</div></div>';
+        return '<div class="empty" role="status"><span class="search-empty-icon pixel-icon" data-icon="hourglass" aria-hidden="true"></span><div>正在搜索...</div></div>';
     if (!_query.trim() && !_preset) {
-        return `<div class="empty search-empty"><span class="search-empty-icon pixel-icon" data-icon="search" aria-hidden="true"></span><div>输入关键词开始检索，也可以直接点上面的建议。</div></div>`;
+        return `<div class="empty"><span class="search-empty-icon pixel-icon" data-icon="search" aria-hidden="true"></span><div>输入关键词开始检索，也可以直接点上面的建议。</div></div>`;
     }
     if (_hasSearched && !_results.length) {
-        return `<div class="empty search-empty"><span class="search-empty-icon pixel-icon" data-icon="compass" aria-hidden="true"></span><div>没有找到结果。试试换关键词、切类型，或先清空主题切片。</div></div>`;
+        return `<div class="empty"><span class="search-empty-icon pixel-icon" data-icon="compass" aria-hidden="true"></span><div>没有找到结果。试试换关键词、切类型，或先清空主题切片。</div></div>`;
     }
     return `<div class="search-results-stack">${groupedResults()
         .map(
@@ -252,7 +252,7 @@ function renderPage() {
     const typeCounts  = resultCounts();
     const activeTypes = TYPE_ORDER.filter((type) => typeCounts[type]);
     _container.innerHTML = `
-        <div class="page search-shell">
+        <div class="page">
             ${pageHeader({
                 eyebrow: 'SEARCH',
                 title: '搜索',
@@ -277,7 +277,7 @@ function renderPage() {
                     </span>
                     <input id="search-input" class="search-input" type="text" autocomplete="off" placeholder="搜索标题、内容、标签、地点、备注、天气..." value="${escapeHtml(_query)}" aria-label="全局搜索关键词">
                 </div>
-                <div class="search-query-meta">
+                <div>
                     <span class="tag search-pill">Enter 立即搜索</span>
                     <span class="tag search-pill">Esc 清空</span>
                 </div>

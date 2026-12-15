@@ -392,7 +392,7 @@ function renderCategoryPanel() {
                         <p>写下笔记后，这里会显示分类分布。</p>
                     </div>
                 </div>
-                <div class="notes-panel-body"><div class="empty notes-empty">当前没有笔记分类数据。</div></div>
+                <div class="notes-panel-body"><div class="empty">当前没有笔记分类数据。</div></div>
             </section>
         `;
     }
@@ -442,7 +442,7 @@ function renderTagPanel() {
                         <p>添加标签后，这里会显示常用主题。</p>
                     </div>
                 </div>
-                <div class="notes-panel-body"><div class="empty notes-empty">当前还没有标签数据。</div></div>
+                <div class="notes-panel-body"><div class="empty">当前还没有标签数据。</div></div>
             </section>
         `;
     }
@@ -564,7 +564,7 @@ function renderNoteRow(note, index) {
 
 function renderWorkspaceCollection() {
     if (!_items.length) {
-        return `<div class="empty notes-empty writing-empty">
+        return `<div class="empty writing-empty">
             <img src="assets/note-library.webp" width="448" height="252" loading="lazy" alt="" />
             <div class="writing-prompt"><strong>小青的摘录夹</strong><p>${_filters.keyword || _filters.tag || _filters.category
                 ? '当前筛选下有 0 条笔记。可以重置筛选，看看其他笔记。'
@@ -618,15 +618,15 @@ function renderPage() {
 
     if (_loading && !_overview) {
         _container.innerHTML = `
-            <div class="page notes-shell" aria-busy="true">
-                <div class="empty notes-empty" role="status">正在加载笔记空间...</div>
+            <div class="page" aria-busy="true">
+                <div class="empty" role="status">正在加载笔记空间...</div>
             </div>
         `;
         return;
     }
 
     _container.innerHTML = `
-        <div class="page notes-shell">
+        <div class="page">
             ${renderHero()}
             <div class="notes-stack">
                 ${renderRangeControls()}

@@ -383,7 +383,7 @@ function renderMoodPanel() {
         return `
             <section class="panel diary-panel">
                 <div class="diary-panel-head"><div><h3>心情分布</h3><p>记录心情后，这里会显示本月情绪分布。</p></div></div>
-                <div class="diary-panel-body"><div class="empty diary-empty-card">当前还没有可统计的心情数据。</div></div>
+                <div class="diary-panel-body"><div class="empty">当前还没有可统计的心情数据。</div></div>
             </section>`;
     }
     return `
@@ -455,7 +455,7 @@ function renderRecentPanel() {
                             )
                             .join('')}
                     </div>`
-                        : '<div class="empty diary-empty-card">这个月还没有可以回看的日记。</div>'
+                        : '<div class="empty">这个月还没有可以回看的日记。</div>'
                 }
                 ${
                     templates.length
@@ -521,7 +521,7 @@ function renderSelectedDay(entriesByDate) {
                     entries.length
                         ? `<div class="diary-entry-stack">${entries.map(renderEntryCard).join('')}</div>`
                         : `
-                    <div class="empty diary-empty-card writing-empty">
+                    <div class="empty writing-empty">
                         <img src="assets/diary-desk.webp" width="448" height="252" loading="lazy" alt="" />
                         <div class="writing-prompt"><strong>小青的手帐</strong><p>窗边的灯亮了。今天哪一幕，你想留给明天的自己？</p></div>
                     </div>`
@@ -554,7 +554,7 @@ function renderMonthStream() {
                             )
                             .join('')}
                     </div>`
-                        : '<div class="empty diary-empty-card">本月还没有任何日记记录。</div>'
+                        : '<div class="empty">本月还没有任何日记记录。</div>'
                 }
             </div>
         </section>
@@ -565,12 +565,12 @@ function renderPage() {
     if (!_container) return;
     if (_loading && !_overview) {
         _container.innerHTML =
-            '<div class="page diary-shell"><div class="empty diary-empty-card diary-empty-large">正在加载日记空间...</div></div>';
+            '<div class="page"><div class="empty diary-empty-large">正在加载日记空间...</div></div>';
         return;
     }
     const entriesByDate = buildItemsByDate(_items);
     _container.innerHTML = `
-        <div class="page diary-shell">
+        <div class="page">
             ${renderHero()}
             <div class="diary-stack">
                 ${renderSummaryCards()}
