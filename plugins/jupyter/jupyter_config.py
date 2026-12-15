@@ -4,6 +4,10 @@ DEFAULT_TIMEOUT       = 30.0
 MIN_EXECUTION_TIMEOUT = 0.1
 MAX_EXECUTION_TIMEOUT = 600.0
 
+# 启动内核的总时限：进程就绪和首次初始化 matplotlib 共用。首次导入 matplotlib 要建字体缓存，
+# 机器繁忙时这一步比空闲时慢几倍，不另设更短的时限。
+KERNEL_START_TIMEOUT = 60.0
+
 # 内核空闲约 5 分钟关闭；REPL 编辑会话独立保留 10 分钟。
 AUTO_SHUTDOWN_TIMEOUT = 300.0
 CHECK_INTERVAL        = 60.0

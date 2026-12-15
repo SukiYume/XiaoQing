@@ -26,6 +26,7 @@ from .jupyter_config import (
     AUTO_SHUTDOWN_TIMEOUT,
     CHECK_INTERVAL,
     DEFAULT_TIMEOUT,
+    KERNEL_START_TIMEOUT,
     MAX_IMAGE_BYTES,
     MAX_IMAGE_PIXELS,
     MAX_IMAGES,
@@ -342,13 +343,14 @@ class JupyterKernelManager:
 
             km: Any | None = None
             kc: Any | None = None
+            deadline       = time.monotonic() + KERNEL_START_TIMEOUT
             try:
                 km = factory(kernel_name=kernel_name)
                 km.start_kernel()
                 kc = km.client()
                 kc.start_channels()
-                kc.wait_for_ready(timeout=30)
-                self._initialize_matplotlib(kc)
+                kc.wait_for_ready(timeout=deadline - time.monotonic())
+                self._initialize_matplotlib(kc, deadline)
             except Exception as exc:
                 if left := self._release_kernel(km, kc):
                     self._mark_broken(km, kc)
@@ -362,8 +364,8 @@ class JupyterKernelManager:
             self._last_activity   = time.monotonic()
 
     @staticmethod
-    def _initialize_matplotlib(kc: Any) -> None:
-        """在发布内核前等待可选 matplotlib 初始化消息完整收敛。"""
+    def _initialize_matplotlib(kc: Any, deadline: float) -> None:
+        """在发布内核前等待可选 matplotlib 初始化消息完整收敛，最晚等到启动期限 ``deadline``。"""
 
         init_code = """
 import warnings
@@ -385,8 +387,7 @@ try:
 except ImportError:
     pass
 """
-        msg_id   = str(kc.execute(init_code))
-        deadline = time.monotonic() + 10.0
+        msg_id = str(kc.execute(init_code))
         while time.monotonic() < deadline:
             try:
                 message = kc.get_iopub_msg(timeout=0.2)
