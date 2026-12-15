@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 BUNDLED_PERSONA_FILE = Path(__file__).resolve().parents[1] / "persona.md"
 
@@ -50,14 +50,7 @@ WEEKDAY_NAMES = "一二三四五六日"
 
 
 def now_in_configured_timezone(context: Any) -> datetime:
-    timezone_name = DEFAULT_CONFIG_TIMEZONE
-    try:
-        settings   = context.get_settings_snapshot()
-        config     = getattr(settings, "config", {})
-        configured = config.get("timezone") if hasattr(config, "get") else None
-        if isinstance(configured, str) and configured.strip():
-            timezone_name = configured.strip()
-        zone = ZoneInfo(timezone_name)
-    except (AttributeError, TypeError, ZoneInfoNotFoundError, ValueError):
-        zone = ZoneInfo(DEFAULT_CONFIG_TIMEZONE)
-    return datetime.now(zone)
+    """按配置的 ``timezone`` 取当前时间，没配时用默认时区；时区名已由配置校验保证有效。"""
+
+    configured = context.get_settings_snapshot().config.get("timezone")
+    return datetime.now(ZoneInfo(configured or DEFAULT_CONFIG_TIMEZONE))
