@@ -20,6 +20,16 @@ from core.sdk.execution import (
 from tests.helpers.asyncio_tools import BlockingConcurrencyProbe, wait_until
 
 
+async def offload_after(submitted: asyncio.Event, callback, *args):
+    """置位 ``submitted`` 后把 ``callback`` 交给线程池。
+
+    ``offload_plugin_sync`` 在第一次挂起前就已提交，等到 ``submitted`` 时回调已在线程池里排队或运行。
+    """
+
+    submitted.set()
+    return await offload_plugin_sync(callback, *args)
+
+
 @pytest.mark.parametrize(
     ("mode", "limit", "expected"), [("sequential", 4, 1), ("parallel", 1, 1), ("parallel", 4, 2)]
 )
@@ -30,7 +40,8 @@ async def test_gate_bounds_parallel_plugin_callbacks(mode, limit, expected):
     probe = BlockingConcurrencyProbe(asyncio.Event(), asyncio.Event())
     calls = [asyncio.create_task(gate.run(probe.run)) for _ in range(2)]
     try:
-        await wait_until(lambda: gate.admitted_operations == 2 and probe.active == expected)
+        # 两次调用刚创建时都还没运行，条件要隔一次轮询才成立，那时两次调用都已走到能走的最远处
+        await wait_until(lambda: probe.active == expected)
     finally:
         probe.release.set()
         await asyncio.gather(*calls)
@@ -193,15 +204,16 @@ async def test_gate_admission_queue_overflow_is_fast_and_bounded():
     first = asyncio.create_task(gate.run(blocking))
     await asyncio.wait_for(entered.wait(), timeout=10)
     second = asyncio.create_task(gate.run(blocking))
-    await wait_until(lambda: gate.admitted_operations == 2, timeout=10)
+    # gate.run 在第一次挂起前就收下调用，让出一轮后第二次调用已在排队
+    await asyncio.sleep(0)
 
     with pytest.raises(PluginExecutionOverloaded):
         await gate.run(blocking)
-    assert gate.admitted_operations == 2
     assert calls == 1
 
     release.set()
     await asyncio.gather(first, second)
+    assert calls == 2
 
 
 async def test_global_sync_queue_limit_bounds_many_plugin_backlog():
@@ -224,14 +236,14 @@ async def test_global_sync_queue_limit_bounds_many_plugin_backlog():
         rejected_calls += 1
 
     running = asyncio.create_task(gates[0].run(lambda: offload_plugin_sync(blocking)))
+    submitted = asyncio.Event()
     queued: asyncio.Task[None] | None = None
     try:
         assert await asyncio.to_thread(started.wait, 1)
-        queued = asyncio.create_task(gates[1].run(lambda: offload_plugin_sync(blocking)))
-        await wait_until(lambda: broker.queued_callbacks == 1, timeout=10)
+        queued = asyncio.create_task(gates[1].run(lambda: offload_after(submitted, blocking)))
+        await asyncio.wait_for(submitted.wait(), timeout=10)
         with pytest.raises(PluginExecutionOverloaded):
             await gates[2].run(lambda: offload_plugin_sync(rejected))
-        assert broker.queued_callbacks == 1
         assert rejected_calls == 0
     finally:
         release.set()
@@ -257,17 +269,20 @@ async def test_cancelled_queued_sync_callback_never_runs_or_accumulates_work():
         calls.append(label)
 
     first = asyncio.create_task(gate.run(lambda: offload_plugin_sync(blocking)))
+    submitted = asyncio.Event()
     second: asyncio.Task[None] | None = None
     third : asyncio.Task[None] | None = None
     try:
         assert await asyncio.to_thread(started.wait, 1)
-        second = asyncio.create_task(gate.run(lambda: offload_plugin_sync(record, "cancelled")))
-        await wait_until(lambda: broker.queued_callbacks == 1, timeout=10)
+        second = asyncio.create_task(
+            gate.run(lambda: offload_after(submitted, record, "cancelled"))
+        )
+        await asyncio.wait_for(submitted.wait(), timeout=10)
         second.cancel()
         with pytest.raises(asyncio.CancelledError):
             await second
-        await wait_until(lambda: not broker.queued_callbacks, timeout=10)
 
+        # 取消的排队项要等线程从执行器队列取走它才归还容量
         with pytest.raises(PluginExecutionOverloaded):
             await gate.run(lambda: offload_plugin_sync(record, "overflow"))
         release.set()
@@ -318,7 +333,6 @@ async def test_queued_sync_timeout_never_executes_late_side_effect():
         assert await asyncio.to_thread(started.wait, 1)
         with pytest.raises(PluginExecutionTimeout):
             await gate_b.run(lambda: offload_plugin_sync(late_side_effect))
-        assert broker.queued_callbacks == 0
         release.set()
         await running
         await asyncio.sleep(0.02)
@@ -357,7 +371,6 @@ async def test_running_sync_timeout_retains_own_slot_without_blocking_other_plug
             await gate_a.run(lambda: offload_plugin_sync(blocking))
         assert started.is_set()
         assert gate_a.pending_sync_callbacks == 1
-        assert broker.running_callbacks == 1
         assert await gate_a.run(lambda: asyncio.sleep(0, result="available")) == "available"
         assert (
             await asyncio.wait_for(
@@ -433,9 +446,10 @@ async def test_many_plugin_gates_share_fixed_broker_thread_bound():
     tasks = [asyncio.create_task(gate.run(lambda: offload_plugin_sync(blocking))) for gate in gates]
     try:
         assert await asyncio.to_thread(four_started.wait, 1)
-        assert broker.running_callbacks == 4
+        await asyncio.sleep(0.01)
+        with started_lock:
+            assert started == 4
         assert len(broker_threads()) == 4
-        assert broker.queued_callbacks <= 32
     finally:
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -515,15 +529,15 @@ async def test_gate_close_physically_cancels_queued_sync_job_before_worker_relea
         queued_side_effects += 1
 
     running = asyncio.create_task(gate.run(lambda: offload_plugin_sync(blocking)))
+    submitted = asyncio.Event()
     queued: asyncio.Task[None] | None = None
     try:
         assert await asyncio.to_thread(started.wait, 1)
-        queued = asyncio.create_task(gate.run(lambda: offload_plugin_sync(queued_callback)))
-        await wait_until(lambda: broker.queued_callbacks == 1, timeout=10)
+        queued = asyncio.create_task(gate.run(lambda: offload_after(submitted, queued_callback)))
+        await asyncio.wait_for(submitted.wait(), timeout=10)
 
         first_close = await gate.close(timeout_seconds=0.01)
         assert first_close.drained is False
-        assert broker.queued_callbacks == 0
         assert queued.cancelled()
 
         release.set()

@@ -79,10 +79,6 @@ class PluginExecutionGate:
                 for future, scope in self.sync_broker._slots.items()
             )
 
-    @property
-    def admitted_operations(self) -> int:
-        return len(self._tasks)
-
     def close_admission(self) -> None:
         with self.sync_broker._lock:
             self.closed = True

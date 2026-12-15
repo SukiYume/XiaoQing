@@ -37,7 +37,6 @@ from tests.helpers.app_test_support import (
     run_schedule,
     run_user_schedule,
 )
-from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.pendo_test_support import freeze_pendo_reminder_clock
 from tests.helpers.plugin_manager_test_support import shipped_service
 from tests.helpers.server_test_support import recorded_receipt
@@ -314,7 +313,7 @@ async def test_same_numeric_id_requires_a_link_for_admin_access(linked_app):
     assert linked_app.telegram_messages[-1] == {"chat_id": "123", "text": "个人通知"}
 
 
-async def test_command_queued_before_unlink_does_not_run_as_the_primary(linked_app):
+async def test_command_queued_before_unlink_does_not_run_as_the_primary(linked_app, monkeypatch):
     app = linked_app.app
     await load_test_plugin(
         app,
@@ -328,9 +327,18 @@ async def test_command_queued_before_unlink_does_not_run_as_the_primary(linked_a
 
     # 另一条命令占着插件的执行位，副账号的命令还在排队时主账号解绑
     gate, finish = app.plugin_manager.get("probe").execution_gate, asyncio.Event()
-    running = asyncio.create_task(gate.run(finish.wait))
-    queued  = asyncio.create_task(linked_app.say("tg", "/probe"))
-    await wait_until(lambda: gate.admitted_operations == 2)
+    running  = asyncio.create_task(gate.run(finish.wait))
+    admitted = asyncio.Event()
+    original = gate.run
+
+    async def run(operation, **kwargs):
+        # 屏障：命令走到执行门时置位；gate.run 在第一次挂起前就收下它，等到时它已在排队
+        admitted.set()
+        return await original(operation, **kwargs)
+
+    monkeypatch.setattr(gate, "run", run)
+    queued = asyncio.create_task(linked_app.say("tg", "/probe"))
+    await asyncio.wait_for(admitted.wait(), timeout=5)
     app.identity_service.registry.command("qq:123", "unlink", "tg:456", {}, None)
     finish.set()
     assert await queued != "ran"

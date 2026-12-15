@@ -92,16 +92,6 @@ class PluginSyncBroker:
         with self._lock:
             return not self._slots
 
-    @property
-    def running_callbacks(self) -> int:
-        with self._lock:
-            return sum(job.running() for job in self._slots)
-
-    @property
-    def queued_callbacks(self) -> int:
-        with self._lock:
-            return sum(not job.running() and not job.done() for job in self._slots)
-
     def configure(self, *, global_queue_limit: int) -> None:
         with self._lock:
             self._limit = global_queue_limit
