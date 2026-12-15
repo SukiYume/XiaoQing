@@ -131,8 +131,6 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
     month_ledger = db.aggregate_ledger_amounts_by_day(owner_id, month_filters)
     by_currency  = db.aggregate_ledger_by_currency(owner_id, month_filters)
 
-    cny = by_currency.get("CNY", {"income": 0, "expense": 0})
-    month_expense, month_income = cny["expense"], cny["income"]
     spending_trend = [
         {"date": day.isoformat(), "amount": month_ledger.get(day.isoformat(), (0, 0))[0] / 100}
         for day in daterange(month_start_date, today_date)
@@ -171,9 +169,4 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
         ],
         "spending_trend"    : spending_trend,
         "ledger_by_currency": by_currency,
-        "month_summary"     : {
-            "income" : round(month_income, 2),
-            "expense": round(month_expense, 2),
-            "balance": round(month_income - month_expense, 2),
-        },
     }
