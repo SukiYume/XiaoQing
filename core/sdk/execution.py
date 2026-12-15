@@ -17,9 +17,8 @@ if TYPE_CHECKING:
     from core.runtime.plugin_execution import PluginExecutionGate
 
 T = TypeVar("T")
-# 同步舱壁与执行策略的默认值。
-# 同步线程实际退出后执行器才运行下一项。
-DEFAULT_SYNC_WORKERS            = 4
+# 所有插件共用的同步线程数；同步线程实际退出后执行器才运行下一项。
+SYNC_WORKERS                    = 4
 DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT = 256
 DEFAULT_DRAIN_TIMEOUT_SECONDS   = 5.0
 
@@ -71,17 +70,10 @@ current_scope: ContextVar[ExecutionScope | None] = ContextVar(
 
 class PluginSyncBroker:
     # 所有插件共用一个先进先出队列，线程真正结束才允许下一项进入线程池。
-    def __init__(
-        self,
-        *,
-        max_workers: int        = DEFAULT_SYNC_WORKERS,
-        global_queue_limit: int = DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT,
-        thread_name_prefix: str = "xiaoqing-plugin",
-    ):
-        self._workers  = max_workers
-        self._limit    = global_queue_limit
+    def __init__(self) -> None:
+        self._limit    = DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT
         self._executor = ThreadPoolExecutor(
-            max_workers=max_workers, thread_name_prefix=thread_name_prefix
+            max_workers=SYNC_WORKERS, thread_name_prefix="xiaoqing-plugin"
         )
         self._lock                                                      = threading.RLock()
         self._slots: dict[ConcurrentFuture[Any], ExecutionScope | None] = {}
@@ -118,7 +110,7 @@ class PluginSyncBroker:
                 scope and (not scope.active or scope.gate.closed and not scope.allow_closed)
             ):
                 raise PluginExecutionClosed("plugin execution is closed")
-            if len(self._slots) >= self._workers + self._limit:
+            if len(self._slots) >= SYNC_WORKERS + self._limit:
                 raise PluginExecutionOverloaded("plugin sync queue is full")
             future: ConcurrentFuture[Any] = ConcurrentFuture()
             self._slots[future]           = scope
@@ -143,15 +135,14 @@ class PluginSyncBroker:
             with self._lock:
                 del self._slots[future]
 
-    async def close(self, *, timeout_seconds: float | None = None) -> PluginDrainResult:
-        start   = time.monotonic()
-        timeout = DEFAULT_DRAIN_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+    async def close(self, *, timeout_seconds: float) -> PluginDrainResult:
+        start = time.monotonic()
         with self._lock:
             self.closed = True
             for future in self._slots:
                 future.cancel()
             self._executor.shutdown(wait=False)
-        while not self.drained and time.monotonic() - start < timeout:
+        while not self.drained and time.monotonic() - start < timeout_seconds:
             await asyncio.sleep(0.01)
         with self._lock:
             return PluginDrainResult(len(self._slots))

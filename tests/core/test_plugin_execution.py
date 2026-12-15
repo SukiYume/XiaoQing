@@ -9,6 +9,7 @@ import pytest
 
 from core.runtime.plugin_execution import PluginExecutionGate, PluginExecutionPolicy
 from core.sdk.execution import (
+    SYNC_WORKERS,
     PluginCallbackFatalError,
     PluginExecutionClosed,
     PluginExecutionOverloaded,
@@ -28,6 +29,24 @@ async def offload_after(submitted: asyncio.Event, callback, *args):
 
     submitted.set()
     return await offload_plugin_sync(callback, *args)
+
+
+async def occupy_workers(gate: PluginExecutionGate, release: threading.Event):
+    """经 ``gate`` 用阻塞回调占满共享线程池的全部线程，``release`` 置位前一直占着；返回这些调用。"""
+
+    started = threading.Semaphore(0)
+
+    def blocking() -> None:
+        started.release()
+        release.wait(timeout=2)
+
+    calls = [
+        asyncio.create_task(gate.run(lambda: offload_plugin_sync(blocking)))
+        for _ in range(SYNC_WORKERS)
+    ]
+    for _ in calls:
+        assert await asyncio.to_thread(started.acquire, timeout=1)
+    return calls
 
 
 @pytest.mark.parametrize(
@@ -217,64 +236,57 @@ async def test_gate_admission_queue_overflow_is_fast_and_bounded():
 
 
 async def test_global_sync_queue_limit_bounds_many_plugin_backlog():
-    broker = PluginSyncBroker(max_workers=1, global_queue_limit=1)
+    broker = PluginSyncBroker()
+    broker.configure(global_queue_limit=1)
     policy = PluginExecutionPolicy(timeout_seconds=None)
     gates = [
         PluginExecutionGate("parallel", plugin_name=name, policy=policy, sync_broker=broker)
         for name in ("a", "b", "c")
     ]
-    started        = threading.Event()
     release        = threading.Event()
+    submitted      = asyncio.Event()
     rejected_calls = 0
-
-    def blocking() -> None:
-        started.set()
-        release.wait(timeout=2)
 
     def rejected() -> None:
         nonlocal rejected_calls
         rejected_calls += 1
 
-    running = asyncio.create_task(gates[0].run(lambda: offload_plugin_sync(blocking)))
-    submitted = asyncio.Event()
-    queued: asyncio.Task[None] | None = None
+    running: list[asyncio.Task[None]] = []
     try:
-        assert await asyncio.to_thread(started.wait, 1)
-        queued = asyncio.create_task(gates[1].run(lambda: offload_after(submitted, blocking)))
+        running = await occupy_workers(gates[0], release)
+        running.append(
+            asyncio.create_task(gates[1].run(lambda: offload_after(submitted, release.wait, 2)))
+        )
         await asyncio.wait_for(submitted.wait(), timeout=10)
         with pytest.raises(PluginExecutionOverloaded):
             await gates[2].run(lambda: offload_plugin_sync(rejected))
         assert rejected_calls == 0
     finally:
         release.set()
-        await asyncio.gather(running, *([queued] if queued else []), return_exceptions=True)
+        await asyncio.gather(*running, return_exceptions=True)
         for gate in gates:
             await gate.close()
         await broker.close(timeout_seconds=1)
 
 
 async def test_cancelled_queued_sync_callback_never_runs_or_accumulates_work():
-    broker = PluginSyncBroker(max_workers=1, global_queue_limit=1)
-    policy = PluginExecutionPolicy(timeout_seconds=None, parallel_limit=3)
+    broker = PluginSyncBroker()
+    broker.configure(global_queue_limit=1)
+    policy = PluginExecutionPolicy(timeout_seconds=None, parallel_limit=SYNC_WORKERS + 2)
     gate = PluginExecutionGate("parallel", plugin_name="cancel", policy=policy, sync_broker=broker)
-    started          = threading.Event()
     release          = threading.Event()
+    submitted        = asyncio.Event()
     calls: list[str] = []
-
-    def blocking() -> None:
-        started.set()
-        release.wait(timeout=2)
 
     def record(label: str) -> None:
         calls.append(label)
 
-    first = asyncio.create_task(gate.run(lambda: offload_plugin_sync(blocking)))
-    submitted = asyncio.Event()
-    second: asyncio.Task[None] | None = None
-    third : asyncio.Task[None] | None = None
+    running: list[asyncio.Task[None]]  = []
+    second : asyncio.Task[None] | None = None
+    third  : asyncio.Task[None] | None = None
     try:
-        assert await asyncio.to_thread(started.wait, 1)
-        second = asyncio.create_task(
+        running = await occupy_workers(gate, release)
+        second  = asyncio.create_task(
             gate.run(lambda: offload_after(submitted, record, "cancelled"))
         )
         await asyncio.wait_for(submitted.wait(), timeout=10)
@@ -288,12 +300,12 @@ async def test_cancelled_queued_sync_callback_never_runs_or_accumulates_work():
         release.set()
         await wait_until(lambda: broker.drained, timeout=10)
         third = asyncio.create_task(gate.run(lambda: offload_plugin_sync(record, "third")))
-        await asyncio.gather(first, third)
+        await asyncio.gather(*running, third)
         assert calls == ["third"]
     finally:
         release.set()
         await asyncio.gather(
-            first,
+            *running,
             *([second] if second else []),
             *([third] if third else []),
             return_exceptions=True,
@@ -303,7 +315,7 @@ async def test_cancelled_queued_sync_callback_never_runs_or_accumulates_work():
 
 
 async def test_queued_sync_timeout_never_executes_late_side_effect():
-    broker = PluginSyncBroker(max_workers=1, global_queue_limit=4)
+    broker = PluginSyncBroker()
     gate_a = PluginExecutionGate(
         "parallel",
         plugin_name="blocker",
@@ -316,37 +328,32 @@ async def test_queued_sync_timeout_never_executes_late_side_effect():
         policy=PluginExecutionPolicy(timeout_seconds=0.02),
         sync_broker=broker,
     )
-    started    = threading.Event()
     release    = threading.Event()
     late_calls = 0
-
-    def blocking() -> None:
-        started.set()
-        release.wait(timeout=2)
 
     def late_side_effect() -> None:
         nonlocal late_calls
         late_calls += 1
 
-    running = asyncio.create_task(gate_a.run(lambda: offload_plugin_sync(blocking)))
+    running: list[asyncio.Task[None]] = []
     try:
-        assert await asyncio.to_thread(started.wait, 1)
+        running = await occupy_workers(gate_a, release)
         with pytest.raises(PluginExecutionTimeout):
             await gate_b.run(lambda: offload_plugin_sync(late_side_effect))
         release.set()
-        await running
+        await asyncio.gather(*running)
         await asyncio.sleep(0.02)
         assert late_calls == 0
     finally:
         release.set()
-        await asyncio.gather(running, return_exceptions=True)
+        await asyncio.gather(*running, return_exceptions=True)
         await gate_a.close()
         await gate_b.close()
         await broker.close(timeout_seconds=1)
 
 
 async def test_running_sync_timeout_retains_own_slot_without_blocking_other_plugin():
-    broker = PluginSyncBroker(max_workers=2, global_queue_limit=4)
+    broker = PluginSyncBroker()
     gate_a = PluginExecutionGate(
         "parallel",
         plugin_name="slow",
@@ -387,8 +394,8 @@ async def test_running_sync_timeout_retains_own_slot_without_blocking_other_plug
 
 
 async def test_closed_gate_allows_sync_lifecycle_callback_but_rejects_detached_scope():
-    broker = PluginSyncBroker(max_workers=2, global_queue_limit=4)
-    gate = PluginExecutionGate(
+    broker = PluginSyncBroker()
+    gate   = PluginExecutionGate(
         "parallel",
         plugin_name="lifecycle",
         policy=PluginExecutionPolicy(timeout_seconds=None),
@@ -417,12 +424,8 @@ async def test_closed_gate_allows_sync_lifecycle_callback_but_rejects_detached_s
 
 
 async def test_many_plugin_gates_share_fixed_broker_thread_bound():
-    prefix = "shared-broker-bound-test"
-
-    def broker_threads() -> list[threading.Thread]:
-        return [thread for thread in threading.enumerate() if thread.name.startswith(prefix)]
-
-    broker = PluginSyncBroker(max_workers=4, global_queue_limit=32, thread_name_prefix=prefix)
+    broker = PluginSyncBroker()
+    broker.configure(global_queue_limit=32)
     policy = PluginExecutionPolicy(timeout_seconds=None)
     gates = [
         PluginExecutionGate(
@@ -430,26 +433,27 @@ async def test_many_plugin_gates_share_fixed_broker_thread_bound():
         )
         for index in range(20)
     ]
-    release      = threading.Event()
-    started      = 0
-    started_lock = threading.Lock()
-    four_started = threading.Event()
+    release                        = threading.Event()
+    started                        = 0
+    started_lock                   = threading.Lock()
+    all_busy                       = threading.Event()
+    threads: set[threading.Thread] = set()
 
     def blocking() -> None:
         nonlocal started
         with started_lock:
             started += 1
-            if started == 4:
-                four_started.set()
+            threads.add(threading.current_thread())
+            if started == SYNC_WORKERS:
+                all_busy.set()
         release.wait(timeout=2)
 
     tasks = [asyncio.create_task(gate.run(lambda: offload_plugin_sync(blocking))) for gate in gates]
     try:
-        assert await asyncio.to_thread(four_started.wait, 1)
+        assert await asyncio.to_thread(all_busy.wait, 1)
         await asyncio.sleep(0.01)
         with started_lock:
-            assert started == 4
-        assert len(broker_threads()) == 4
+            assert started == SYNC_WORKERS
     finally:
         release.set()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -458,9 +462,10 @@ async def test_many_plugin_gates_share_fixed_broker_thread_bound():
         result = await broker.close(timeout_seconds=1)
         assert result.drained is True
     assert started == 20
-    for thread in broker_threads():
+    assert len(threads) == SYNC_WORKERS
+    for thread in threads:
         await asyncio.to_thread(thread.join, 1)
-    assert broker_threads() == []
+    assert not any(thread.is_alive() for thread in threads)
 
 
 async def test_sync_fatal_reaches_the_plugin_caller():
@@ -476,8 +481,8 @@ async def test_sync_fatal_reaches_the_plugin_caller():
 
 
 async def test_timed_out_broker_close_auto_shuts_executor_after_late_callback():
-    broker = PluginSyncBroker(max_workers=1, global_queue_limit=4)
-    gate = PluginExecutionGate(
+    broker = PluginSyncBroker()
+    gate   = PluginExecutionGate(
         "parallel",
         plugin_name="late-broker-close",
         policy=PluginExecutionPolicy(timeout_seconds=None),
@@ -507,33 +512,28 @@ async def test_timed_out_broker_close_auto_shuts_executor_after_late_callback():
 
 
 async def test_gate_close_physically_cancels_queued_sync_job_before_worker_release():
-    broker = PluginSyncBroker(max_workers=1, global_queue_limit=4)
-    gate = PluginExecutionGate(
+    broker = PluginSyncBroker()
+    gate   = PluginExecutionGate(
         "parallel",
         plugin_name = "close-queued",
         policy      = PluginExecutionPolicy(
-            timeout_seconds=None, parallel_limit=3, drain_timeout_seconds=0.01
+            timeout_seconds=None, parallel_limit=SYNC_WORKERS + 2, drain_timeout_seconds=0.01
         ),
         sync_broker=broker,
     )
-    started             = threading.Event()
     release             = threading.Event()
+    submitted           = asyncio.Event()
     queued_side_effects = 0
-
-    def blocking() -> None:
-        started.set()
-        release.wait(timeout=2)
 
     def queued_callback() -> None:
         nonlocal queued_side_effects
         queued_side_effects += 1
 
-    running = asyncio.create_task(gate.run(lambda: offload_plugin_sync(blocking)))
-    submitted = asyncio.Event()
-    queued: asyncio.Task[None] | None = None
+    running: list[asyncio.Task[None]]  = []
+    queued : asyncio.Task[None] | None = None
     try:
-        assert await asyncio.to_thread(started.wait, 1)
-        queued = asyncio.create_task(gate.run(lambda: offload_after(submitted, queued_callback)))
+        running = await occupy_workers(gate, release)
+        queued  = asyncio.create_task(gate.run(lambda: offload_after(submitted, queued_callback)))
         await asyncio.wait_for(submitted.wait(), timeout=10)
 
         first_close = await gate.close(timeout_seconds=0.01)
@@ -541,12 +541,12 @@ async def test_gate_close_physically_cancels_queued_sync_job_before_worker_relea
         assert queued.cancelled()
 
         release.set()
-        await asyncio.gather(running, return_exceptions=True)
+        await asyncio.gather(*running, return_exceptions=True)
         assert (await gate.close(timeout_seconds=1)).drained is True
         assert queued_side_effects == 0
     finally:
         release.set()
         await asyncio.gather(
-            running, *([queued] if queued is not None else []), return_exceptions=True
+            *running, *([queued] if queued is not None else []), return_exceptions=True
         )
         await broker.close(timeout_seconds=1)
