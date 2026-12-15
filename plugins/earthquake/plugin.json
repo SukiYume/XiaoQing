@@ -18,6 +18,7 @@
             "subcommands": [
                 {
                     "name": "latest",
+                    "aliases": ["最新"],
                     "help": "获取最近一条地震快讯",
                     "usage": "/earthquake latest",
                     "match": "exact",

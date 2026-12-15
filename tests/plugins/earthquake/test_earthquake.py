@@ -20,6 +20,7 @@ from tests.helpers import group_scope
 from tests.helpers.app_test_support import app_with_plugin_commands, run_targeted_schedule
 from tests.helpers.assertions import logged_events, public_error_reply, text_segments_text
 from tests.helpers.http import bounded_json_response, image_bytes, mocked_aiohttp
+from tests.helpers.plugin_manager_test_support import shipped_commands
 
 EARTHQUAKE_TEXT = (
     '#地震快讯#<a href="/123">中国地震台网正式测定</a>'
@@ -149,6 +150,9 @@ def context(tmp_path: Path):
         request_id     = "earthquake-test",
         default_groups = lambda: [],
         send_action=AsyncMock(return_value=True),
+        get_command_catalog=lambda: tuple(
+            spec.catalog for spec in shipped_commands("earthquake", earthquake.handle)
+        ),
     )
 
 
@@ -344,10 +348,12 @@ async def test_handle_routes_help_latest_and_default(context, monkeypatch):
 
     latest  = await query(context)
     default = await query(context, "")
+    alias   = await query(context, "最新")
 
     assert "3.5级地震" in str(latest)
     assert "3.5级地震" in str(default)
-    assert len(weibo.index_calls) == 2
+    assert "3.5级地震" in str(alias)
+    assert len(weibo.index_calls) == 3
     assert not (context.data_dir / "earthquake.json").exists()
     await earthquake.shutdown(context)
 
@@ -355,9 +361,9 @@ async def test_handle_routes_help_latest_and_default(context, monkeypatch):
 @pytest.mark.parametrize(
     "args,expected",
     [
-        ("unknown", "未知子命令"),
+        ("unknown", "用法"),
         ("latest extra", "用法"),
-        ('"unterminated', "引号"),
+        ("help extra", "用法"),
         ("latest\n", "控制字符"),
     ],
 )

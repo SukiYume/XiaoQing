@@ -17,7 +17,6 @@ import aiohttp
 import requests
 from bs4 import BeautifulSoup
 
-from core.sdk.args import tokenize
 from core.sdk.delivery import Fanout, ScheduledDelivery, create_pending, default_group_targets
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
@@ -32,6 +31,7 @@ from core.sdk.plugin_base import (
     write_json,
 )
 from core.sdk.public_errors import log_public_error
+from core.sdk.router import resolve_context_subcommand
 from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
 from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
@@ -83,8 +83,6 @@ _MAX_WEIBO_CARDS     = 200
 _MAX_SINCE_ID_DIGITS = 32
 _MIN_PUSH_MAGNITUDE  = 4.0
 _EARTHQUAKE_MARKERS  = ("#地震快讯#", "中国地震台网正式测定")
-_HELP_ALIASES        = frozenset({"help", "h", "帮助"})
-_LATEST_ALIASES      = frozenset({"latest", "最新"})
 _MAGNITUDE_PATTERN   = re.compile(r"发生([0-9]{1,2}(?:\.[0-9]{1,2})?)级地震")
 _DECIMAL_ID_PATTERN  = re.compile(rf"[0-9]{{1,{_MAX_SINCE_ID_DIGITS}}}\Z")
 
@@ -201,27 +199,19 @@ class EarthquakeCommandError(ValueError):
     """表示可以直接向用户说明的命令格式错误。"""
 
 
-def _parse_action(args: str) -> Literal["help", "latest"]:
-    """解析这个只有两个动作的命令，避免通用解析器产生隐式默认分支。"""
+def _parse_action(context: PluginContextProtocol, args: str) -> Literal["help", "latest"]:
+    """按 Core 从 plugin.json 解析出的子命令分派；不带参数时是 ``latest``，其余写法都报用法。"""
 
     if len(args) > MAX_ARGUMENT_CHARS:
         raise EarthquakeCommandError(f"命令参数不能超过 {MAX_ARGUMENT_CHARS} 个字符")
     if has_control_characters(args, include_c1=True):
         raise EarthquakeCommandError("命令参数不能包含控制字符")
-    try:
-        tokens = tokenize(args, strict=True)
-    except ValueError as exc:
-        raise EarthquakeCommandError("命令中的引号没有闭合") from exc
-    if not tokens:
-        return "latest"
-    if len(tokens) != 1:
-        raise EarthquakeCommandError("用法：/earthquake [latest|help]")
-    action = tokens[0].casefold()
-    if action in _HELP_ALIASES:
+    subcommand, rest = resolve_context_subcommand(context, "earthquake.earthquake", args)
+    if subcommand == "help":
         return "help"
-    if action in _LATEST_ALIASES:
+    if subcommand == "latest" or not rest:
         return "latest"
-    raise EarthquakeCommandError("未知子命令；请使用 latest 或 help")
+    raise EarthquakeCommandError("用法：/earthquake [latest|help]")
 
 
 # ---------------------------------------------------------------------------
@@ -622,7 +612,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     """处理手动查询；任何手动请求都不会改动定时游标。"""
 
     try:
-        action = _parse_action(request.args)
+        action = _parse_action(context, request.args)
     except EarthquakeCommandError as exc:
         return segments(str(exc))
     if action == "help":

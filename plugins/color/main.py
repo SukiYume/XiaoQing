@@ -7,7 +7,7 @@ import re
 import secrets
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Literal
 
 from core.sdk.args import FLAG_VALUE, ParsedArgs, parse, parse_int, quote_token
 from core.sdk.delivery import CommandOutcome, DeliverySegments, command_result
@@ -15,7 +15,11 @@ from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, image, run_sync, segments, text
 from core.sdk.public_errors import command_error
-from core.sdk.router import resolve_context_command_invocation
+from core.sdk.router import (
+    CommandCatalogNode,
+    get_context_command_root,
+    resolve_context_command_invocation,
+)
 from core.shared.log import LogEvent
 from core.shared.text import has_control_characters
 
@@ -61,18 +65,21 @@ _PRIMARY_OPTIONS: dict[ColorAction, tuple[str, ...]] = {
 }
 _PICTURE_OPTIONS = ("p", "picture")
 _PAGE_OPTIONS    = ("page",)
-_HELP_WORDS      = frozenset({"help", "h", "帮助"})
-_CATALOG_WORDS   = frozenset({"list", "ls", "colors", "列表", "色表"})
-_SEARCH_WORDS    = frozenset({"search", "find", "搜索", "查找", "搜"})
-_RANDOM_WORDS    = frozenset({"random", "rand", "随机"})
-_STELLAR_WORDS   = frozenset({"star", "stellar", "恒星"})
-_SPECTYPE_WORDS  = frozenset({"stars", "types", "spectypes", "光谱型"})
-_WRITE_WORDS     = frozenset({"add", "write", "添加", "新增"})
-_DELETE_WORDS    = frozenset({"delete", "del", "remove", "删除"})
-_NAME_WORDS      = frozenset({"name", "名称"})
-_RGB_WORDS       = frozenset({"rgb"})
-_HEX_WORDS       = frozenset({"hex"})
-_CMYK_WORDS      = frozenset({"cmyk"})
+# plugin.json 里各子命令对应的操作；子命令的写法和别名只在 plugin.json 里声明。
+_SUBCOMMAND_ACTIONS: dict[str, ColorAction] = {
+    "help"  : "help",
+    "list"  : "catalog",
+    "search": "keyword",
+    "random": "random",
+    "star"  : "stellar",
+    "stars" : "spectype",
+    "add"   : "write",
+    "delete": "delete",
+    "name"  : "name",
+    "rgb"   : "rgb",
+    "hex"   : "hex",
+    "cmyk"  : "cmyk",
+}
 _PICTURE_ACTIONS = frozenset({"auto", "name", "rgb", "hex", "cmyk", "random"})
 _REST_ACTIONS    = frozenset({"rgb", "cmyk", "keyword", "write"})
 _ASCII_INTEGER   = re.compile(r"-?[0-9]+")
@@ -213,8 +220,14 @@ def _request_from_option(
 
 
 def _request_from_words(
-    parsed: ParsedArgs, *, picture: bool, page_option: tuple[str, str] | None
+    parsed: ParsedArgs,
+    root: CommandCatalogNode | None,
+    *,
+    picture: bool,
+    page_option: tuple[str, str] | None,
 ) -> ColorRequest:
+    """首词是 ``root`` 下的子命令或别名时按它分派，否则整句当颜色查询。"""
+
     tokens = parsed.tokens
     if not tokens:
         if picture:
@@ -223,67 +236,64 @@ def _request_from_words(
             raise ColorInputError("--page 必须配合颜色目录、搜索结果或光谱型列表")
         return ColorRequest("help")
 
-    command_word = tokens[0].casefold()
-    values       = tokens[1:]
-    if command_word in _HELP_WORDS:
+    node   = root.resolve_child(tokens[0]) if root is not None else None
+    action = _SUBCOMMAND_ACTIONS.get(node.name) if node is not None else None
+    values = tokens[1:]
+    if action == "help":
         if values or picture or page_option is not None:
             raise ColorInputError("帮助命令不接受额外参数")
         return ColorRequest("help")
-    if command_word in _CATALOG_WORDS:
+    if action == "catalog":
         if picture:
             raise ColorInputError("颜色目录不支持 -p/--picture")
         if len(values) > 1:
             raise ColorInputError("颜色目录只接受一个页码")
         positional_page = values[0] if values else None
         return ColorRequest("catalog", page=_resolve_page(positional_page, page_option))
-    if command_word in _SEARCH_WORDS:
+    if action == "keyword":
         if picture:
             raise ColorInputError("搜索结果列表不支持 -p/--picture")
         value = _clean_request_value(" ".join(values), maximum=MAX_QUERY_CHARS)
         return ColorRequest("keyword", value=value, page=_resolve_page(None, page_option))
-    if command_word in _RANDOM_WORDS:
+    if action == "random":
         if values or page_option is not None:
             raise ColorInputError("随机颜色不接受额外参数")
         return ColorRequest("random", picture=picture)
-    if command_word in _STELLAR_WORDS:
+    if action == "stellar":
         if picture or page_option is not None:
             raise ColorInputError("恒星颜色查询不接受图片或页码选项")
         value = _clean_request_value(" ".join(values), maximum=MAX_QUERY_CHARS)
         return ColorRequest("stellar", value=value)
-    if command_word in _SPECTYPE_WORDS:
+    if action == "spectype":
         if picture:
             raise ColorInputError("光谱型列表不支持 -p/--picture")
         value = _clean_request_value(" ".join(values), maximum=MAX_QUERY_CHARS, allow_empty=True)
         return ColorRequest("spectype", value=value, page=_resolve_page(None, page_option))
-    if command_word in _WRITE_WORDS:
+    if action == "write":
         if picture or page_option is not None:
             raise ColorInputError("添加颜色不接受图片或页码选项")
         value = _clean_request_value(" ".join(values), maximum=MAX_DEFINITION_CHARS)
         return ColorRequest("write", value=value)
-    if command_word in _DELETE_WORDS:
+    if action == "delete":
         if picture or page_option is not None:
             raise ColorInputError("删除颜色不接受图片或页码选项")
         value = _clean_request_value(" ".join(values), maximum=MAX_QUERY_CHARS)
         return ColorRequest("delete", value=value)
 
-    explicit_actions = (
-        (_NAME_WORDS, "name"),
-        (_RGB_WORDS, "rgb"),
-        (_HEX_WORDS, "hex"),
-        (_CMYK_WORDS, "cmyk"),
-    )
-    for words, action in explicit_actions:
-        if command_word in words:
-            if page_option is not None:
-                raise ColorInputError("精确颜色查询不支持 --page")
-            value = _clean_request_value(" ".join(values), maximum=MAX_QUERY_CHARS)
-            return ColorRequest(cast(ColorAction, action), value=value, picture=picture)
+    if action is not None:
+        # 剩下的 name、rgb、hex、cmyk 都是精确颜色查询
+        if page_option is not None:
+            raise ColorInputError("精确颜色查询不支持 --page")
+        value = _clean_request_value(" ".join(values), maximum=MAX_QUERY_CHARS)
+        return ColorRequest(action, value=value, picture=picture)
 
     value = _clean_request_value(" ".join(tokens), maximum=MAX_QUERY_CHARS)
     return ColorRequest("auto", value=value, picture=picture, page=_resolve_page(None, page_option))
 
 
-def _parse_request(args: str) -> ColorRequest:
+def _parse_request(args: str, root: CommandCatalogNode | None) -> ColorRequest:
+    """解析一次命令；``root`` 是 Core 发布的 ``/color`` 命令目录，取不到时首词一律当颜色查询。"""
+
     parsed         = _parse_args(args)
     picture_option = _selected_option(parsed, _PICTURE_OPTIONS)
     if picture_option is not None and picture_option[1] != FLAG_VALUE:
@@ -292,7 +302,7 @@ def _parse_request(args: str) -> ColorRequest:
     page_option   = _selected_option(parsed, _PAGE_OPTIONS)
     action_option = _selected_action(parsed)
     if action_option is None:
-        return _request_from_words(parsed, picture=picture, page_option=page_option)
+        return _request_from_words(parsed, root, picture=picture, page_option=page_option)
     return _request_from_option(parsed, action_option, picture=picture, page_option=page_option)
 
 
@@ -627,7 +637,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     """解析一次命令，并只加载当前操作真正需要的数据。"""
 
     try:
-        query = _parse_request(request.args)
+        query = _parse_request(request.args, get_context_command_root(context, "color.color"))
         log.info(
             LogEvent("command.parsed", action=query.action, picture=query.picture, page=query.page)
         )

@@ -52,7 +52,7 @@
                 },
                 {
                     "name": "list",
-                    "aliases": ["ls", "列表", "色表", "-l", "--list"],
+                    "aliases": ["ls", "colors", "列表", "色表", "-l", "--list"],
                     "help": "分页浏览颜色名称、拼音和HEX；页码从1开始，默认1，按返回导航继续。",
                     "usage": "/color list [页码]",
                     "examples": ["/color list", "/color list 2", "/color -l 3"],
@@ -60,7 +60,7 @@
                 },
                 {
                     "name": "search",
-                    "aliases": ["find", "搜索", "-q", "--search", "-a", "--accord"],
+                    "aliases": ["find", "搜索", "查找", "搜", "-q", "--search", "-a", "--accord"],
                     "help": "按名称或拼音搜索，默认返回第1页及总条数、总页数和后续导航。按请求范围取页，完整列表按导航翻到末页即结束。search 返回文字列表；单个颜色的色卡使用 /color <完整名称> -p。",
                     "usage": "/color search <关键词> [--page 页码]",
                     "examples": ["/color search 红", "/color search hong --page 2", "/color -a 青"],
@@ -84,7 +84,7 @@
                 },
                 {
                     "name": "stars",
-                    "aliases": ["types", "光谱型", "-t", "--spectype"],
+                    "aliases": ["types", "spectypes", "光谱型", "-t", "--spectype"],
                     "help": "分页列出光谱型，可按字面内容筛选",
                     "usage": "/color stars [筛选词] [--page 页码]",
                     "examples": ["/color stars", "/color stars G", "/color -t G"],

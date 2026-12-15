@@ -111,6 +111,12 @@ class TestColorHandle:
         assert first.command_outcome.next_command == "/color search 红 --page 2"
         assert "查看详情" in text_segments_text(first)
         assert "查看详情" not in first.command_outcome.result_text
+        # 子命令的别名都来自 plugin.json
+        for alias in ("find", "查找", "搜"):
+            same = await color_main.handle(
+                PluginRequest(command="color", args=f"{alias} 红"), context
+            )
+            assert same.command_outcome.next_command == first.command_outcome.next_command
         last = await color_main.handle(
             PluginRequest(command="color", args="search 红 --page 7"), context
         )
