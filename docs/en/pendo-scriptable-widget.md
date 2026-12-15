@@ -42,7 +42,7 @@ If you do not have a token, or yours has stopped working, send this in a private
 /pendo web widget-token
 ```
 
-XiaoQing sends your token in a private message. It is valid for 365 days, and you cannot change this. The token is stored under the account you sent the command from, and each request is resolved to that account's current primary account. Each token has its own ID, `jti`. In `pendo.db`, the server stores the `jti`, user, time created, absolute expiry time, and time revoked. It does not store the token itself. Creating a new token does not revoke your old ones.
+XiaoQing sends your token in a private message. It is valid for 365 days, and you cannot change this. The token is stored under the account you sent the command from, and each request is resolved to that account's current primary account. The server records only the token's ID and lifetime, not the token itself. See the [architecture guide (Chinese)](../../plugins/pendo/ARCHITECTURE.md#widget-token) for how it is recorded. Creating a new token does not revoke your old ones.
 
 > [!NOTE]
 > Follow the next section to add the token to `TOKEN` at the top of the script. The script uses Keychain, where your iPhone stores credentials, only to save calendar sync dates. It does not save the token there.
@@ -192,7 +192,7 @@ If there is a problem during deletion, the message tells you how many events wer
 For most people, the read-only subscription above is enough. Use this method only if you need events in your own writable calendar. When it is on, the script can add, update, or delete calendar events that have Pendo markers.
 
 > [!WARNING]
-> The script reads existing events in the target calendar. It also deletes events with complete Pendo markers if they are not in the current sync range. Follow the steps below to create a separate calendar. Do not choose a calendar with your personal events.
+> The script reads existing events in the target calendar. It also deletes events with complete Pendo markers if the server no longer returns them for the current sync range. Follow the steps below to create a separate calendar. Do not choose a calendar with your personal events.
 
 1. In the Calendar app, create a writable calendar with a unique name, such as `Pendo`, for this Pendo account.
 2. Give Scriptable full access to your calendars in your iPhone settings.
@@ -205,7 +205,7 @@ For most people, the read-only subscription above is enough. Use this method onl
 
 4. Run the script directly in Scriptable. Check the notification and events in the target calendar.
 
-To turn off sync, set `SYNC_CALENDAR_ENABLED` back to `false`, or leave `SYNC_CALENDAR_NAME` as an empty string. This does not delete events already in your calendar.
+To turn off sync, set `SYNC_CALENDAR_ENABLED` back to `false`, or set `SYNC_CALENDAR_NAME` to an empty string. This does not delete events already in your calendar.
 
 What the script does depends on how you open it:
 
@@ -282,6 +282,6 @@ After a sync, Scriptable shows how many events were added in both the notificati
 - Treat your Widget Token like a password for your personal read-only data. Do not share it.
 - Your Widget Token is in the Scriptable script. Keep copies and exports of the script as safe as a password.
 - If you give your phone to someone else, lose it, or your token is exposed, send `/pendo web widget-revoke`. Then add a new token to any device you still use. Revoking affects only tokens issued from the current account, so if you have linked accounts, run it from the account that issued the token.
-- To check the user, `jti`, expiry time, or whether a token was revoked, ask an administrator to look at the `widget_token_registry` table in `pendo.db`. The revoke command also tells you how many tokens it revoked.
+- The revoke command tells you how many tokens it revoked. If an administrator needs to check how a token is recorded, see the [architecture guide (Chinese)](../../plugins/pendo/ARCHITECTURE.md#widget-token).
 
 For full details about Web login, permissions, and data, see the [Pendo plugin README (Chinese)](../../plugins/pendo/README.md) and [architecture guide (Chinese)](../../plugins/pendo/ARCHITECTURE.md).

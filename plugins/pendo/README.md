@@ -38,20 +38,20 @@ Pendo 在私聊里帮你记录日程、待办、笔记、日记和账目，也�
 | `/pendo` | 显示所有模块 |
 | `/pendo help <模块>` | 显示指定模块的命令和例子 |
 | `/pendo help <模块> <操作>` | 显示一条命令的完整用法和示例，例如 `/pendo help ledger add` |
-| `/help pendo` | 显示 Core 根据插件命令生成的完整列表 |
+| `/help pendo` | 显示 Core 根据插件命令生成的命令目录，可以逐层查到每条命令的用法和样例，写法见 [Bot Core 的分层帮助](../bot_core/README.md#分层帮助) |
 
 可以查看的模块有 `event`、`todo`、`note`、`diary`、`ledger`、`search`、`settings`、`web`、`export` 和 `import`。`confirm`、`snooze` 和 `undo` 也有帮助。`help` 也可以写成 `h`、`帮助` 或 `?`。
 
 ### 时间范围
 
-日程、待办、笔记、日记、账本、搜索和导出的 `范围` 参数使用同一套写法，按你所在时区计算：
+日程、待办、笔记、日记、账本、搜索和导出的 `范围` 参数都按下表书写，按你所在时区计算：
 
 | 写法 | 含义 |
 | --- | --- |
 | `today`、`tomorrow`、`week`、`month`、`year` | 今天、明天、本周（周一到周日）、本月、本年。也可以写 `今天`、`明天`、`本周`、`本月`、`今年` |
 | `last7d`、`last30d` | 从现在向前推 7 天、30 天，数字可以换成别的整数 |
 | `YYYY`、`YYYY-MM`、`YYYY-MM-DD` | 某一年、某个月、某一天 |
-| `MM-DD` | 今年的这一天 |
+| `MM-DD` | 今年的这一天。只用于日程、笔记、日记和搜索，待办会把它当作分类名，账本和导出不接受这种写法 |
 | `起..止` | 起止日期或月份，例如 `2026-05-01..2026-05-07` |
 
 ---
@@ -87,7 +87,7 @@ Pendo 在私聊里帮你记录日程、待办、笔记、日记和账目，也�
 /pendo event reminders confirm <id> [today|future|all|提醒时间]
 ```
 
-`event` 也可以写成 `e`、`calendar`、`日程` 或 `事件`。`reminders delete` 中的 `delete` 可以换成 `remove` 或 `rm`。`event list` 不写范围时列出今天的日程。把 ID 写在 `list` 后面，会显示这条日程的详情。只发送 `/pendo event` 会显示日程模块的帮助。
+`event` 也可以写成 `e`、`calendar`、`日程` 或 `事件`，`reminders` 也可以写成 `reminder`。`reminders delete` 中的 `delete` 可以换成 `remove` 或 `rm`。`event list` 不写范围时列出今天的日程。把 ID 写在 `list` 后面，会显示这条日程的详情。只发送 `/pendo event` 会显示日程模块的帮助。
 
 ### 单次、重复和多节点日程
 
@@ -128,7 +128,7 @@ Pendo 在私聊里帮你记录日程、待办、笔记、日记和账目，也�
 
 `event add` 发现时间冲突时，会列出最多 3 条冲突的日程，等你确认后再创建。回复 `yes`、`y`、`是` 或 `确认` 创建日程，回复 `no`、`n` 或 `否` 放弃。5 分钟没有回复，这次确认会超时。如果你已经知道有冲突，可以在命令末尾加上 `--force` 直接创建。
 
-模型解析出结果时，Pendo 还会给出 `/pendo event record <JSON>`，其中已经带有 `force`。执行它会按这份结果创建日程，不再请模型解析。只有你明确同意安排重叠后，才能执行这条命令，Agent 代你操作时也一样。JSON 的字段有 `kind`（`single`、`multi_node` 或 `recurring`）、`title`、`start_time`、`end_time`、`nodes`、`rrule`、`remind_offsets`、`location`、`notes`、`category` 和 `force`，时间写成你所在时区的 `YYYY-MM-DDTHH:MM`。
+模型解析出结果时，Pendo 还会给出 `/pendo event record <JSON>`，其中已经带有 `force`。执行它会按这份结果创建日程，不再请模型解析。只有你明确同意安排重叠后，才能执行这条命令，Agent 代你操作时也一样。JSON 的字段有 `kind`（`single`、`multi_node` 或 `recurring`）、`title`、`content`（正文，省略时同标题）、`start_time`、`end_time`、`nodes`、`rrule`、`remind_offsets`、`location`、`notes`、`category` 和 `force`，时间写成你所在时区的 `YYYY-MM-DDTHH:MM`。
 
 如果结果来自本地规则，Pendo 无法用 JSON 完整保存原结果，就不会提供这条命令，请回复 `yes` 确认。`event record` 只用来确认冲突，创建日程时请使用 `event add`。
 
@@ -144,7 +144,7 @@ Pendo 在私聊里帮你记录日程、待办、笔记、日记和账目，也�
 ```text
 /pendo todo add
 /pendo todo add <内容> [plan:YYYY-MM-DD] [deadline:YYYY-MM-DDTHH:MM] [remind:时间列表] [cat:分类] [p:1-5] [#标签]
-/pendo todo list [today|open|done|cancelled|overdue|upcoming|inbox|分类] [open|done|cancelled] [p:1-5] [all|page:n]
+/pendo todo list [范围|overdue|upcoming|inbox] [open|done|cancelled] [分类|cat:分类] [#标签] [p:1-5] [all|page:n]
 /pendo todo view <id>
 /pendo todo done <id>
 /pendo todo cancel <id>
@@ -153,7 +153,7 @@ Pendo 在私聊里帮你记录日程、待办、笔记、日记和账目，也�
 /pendo todo delete <id|cat:分类>
 ```
 
-`todo` 也可以写成 `task`、`t`、`待办` 或 `任务`。状态分为未完成 `open`、已完成 `done` 和已取消 `cancelled`。优先级从 1 到 5，1 最紧急，默认是 3。`undone` 会把待办恢复为未完成。`todo list` 不写参数时显示各分类的概览，`all` 显示全部匹配项，`page:n` 查看第 n 页，每页 10 条。
+`todo` 也可以写成 `task`、`t`、`待办` 或 `任务`。状态分为未完成 `open`、已完成 `done` 和已取消 `cancelled`。优先级从 1 到 5，1 最紧急，默认是 3。`undone` 会把待办恢复为未完成。`todo list` 的参数顺序随意：范围按计划日期或截止时间筛选，`overdue`、`upcoming` 和 `inbox` 分别列出已滞后、未来和没有计划日期的待办，其他不带字段名的词按分类名处理。不写参数时显示各分类的概览，`all` 显示全部匹配项，`page:n` 查看第 n 页，每页 10 条。
 
 只发送 `todo add` 时，Pendo 会先问你要做什么，再问计划日期。回答日期时：
 
@@ -175,7 +175,7 @@ Pendo 在私聊里帮你记录日程、待办、笔记、日记和账目，也�
 ```text
 /pendo note add <内容> [cat:分类] [#标签] [ref:条目ID]
 /pendo note add title:<标题> content <正文> [cat:分类] [#标签]
-/pendo note list [分类|cat:分类] [#标签] [since:范围] [all|page:n]
+/pendo note list [范围|since:范围] [分类|cat:分类] [#标签] [all|page:n]
 /pendo note view <id>
 /pendo note edit <id> <新内容与字段>
 /pendo note append <id> <追加内容>
@@ -185,7 +185,7 @@ Pendo 在私聊里帮你记录日程、待办、笔记、日记和账目，也�
 /pendo note delete <id|cat:分类>
 ```
 
-`note` 也可以写成 `n`、`idea`、`笔记`、`想法` 或 `灵感`。没写标题时，从正文取标题。想增加正文时使用 `append`，原有内容会保留。想关联其他条目时，可以在添加时写 `ref:条目ID`，也可以以后使用 `link`。`note list` 不写参数时显示各分类的概览。
+`note` 也可以写成 `n`、`idea`、`笔记`、`想法` 或 `灵感`。没写标题时，从正文取标题。想增加正文时使用 `append`，原有内容会保留。想关联其他条目时，可以在添加时写 `ref:条目ID`，也可以以后使用 `link`。`note list` 按创建时间筛选范围，第一个不带字段名的词能读成范围时按范围处理，否则按分类名处理。不写参数时显示各分类的概览。
 
 关联内容保存在 `references` 与 `related_items` 中。查看笔记时，会列出它关联的条目，以及关联到它的笔记。聊天、Web、搜索和 Bundle（Pendo 数据的导入导出文件）都使用同样的关联信息。笔记不能关联自己，也不能关联不存在的条目。
 
@@ -311,7 +311,7 @@ Pendo 会保留删除和编辑的撤销记录 5 分钟，但每次编辑能否�
 
 开关可以写 `on`、`off`、`开`、`关`、`true`、`false`、`1` 或 `0`。日程和笔记没写分类时使用默认分类。
 
-时区是 Pendo 唯一使用的时区，日程和集合没有各自的时区。改了时区以后，已有的记录按新时区显示，时刻本身不变；之后输入的时间、“今天”、日期范围、重复日程、提醒、简报、统计、Widget 和导出也都按新时区计算。
+时区是 Pendo 唯一使用的时区，日程和集合没有各自的时区。时区写 `Asia/Shanghai` 这类 IANA 名称，能处理夏令时。你输入的时间按这个时区理解，再换成 UTC 保存，显示时换回这个时区。所以改了时区以后，已有的记录按新时区显示，时刻本身不变；之后输入的时间、“今天”、日期范围、重复日程、提醒、简报、统计、Widget 和导出也都按新时区计算。
 
 ### 隐私设置
 
@@ -357,18 +357,11 @@ Web 控制台适合查看统计、批量编辑和导入导出数据。网页由 
 
 ### Widget Token
 
-`/pendo web widget-token` 会为 Scriptable 小组件生成有效期为 365 天的 Bearer JWT。它只能读取 `/api/widget/*` 的 GET 接口，不能修改数据。接口、小组件布局和 iPhone 上的设置步骤见 [Scriptable 小组件指南](../../docs/pendo-scriptable-widget.md)。
-
-> [!WARNING]
-> 拿到 Widget Token 的人可以读取小组件接口中的个人数据，例如日程、账目和笔记。不要把它发到群里或写进公开脚本。泄露后立即发送 `/pendo web widget-revoke`，它会撤销你用当前账号签发、仍然有效的所有 Widget Token。然后重新生成 Token。
-
-Token 记在签发它的账号名下，读取数据时再换算成这个账号当前的主账号。绑定了多个账号时，在哪个账号签发的 Token，就在哪个账号撤销。
-
-浏览器登录和 Widget Token 都按秒计算有效期，但各自使用不同的凭据和权限。签名密钥怎样设置，见“插件设置”。
+`/pendo web widget-token` 为 iPhone 上的 Scriptable 小组件生成只读的 Widget Token，`/pendo web widget-revoke` 撤销当前账号签发的全部 Widget Token。有效期、权限、泄露后怎样处理和 iPhone 上的设置步骤，见 [Scriptable 小组件指南](../../docs/pendo-scriptable-widget.md)。签名密钥在[插件设置](#插件设置)中说明。
 
 ### 日历订阅
 
-Scriptable 默认只显示小组件摘要。想在 iPhone 日历中查看所有年份的日程，请在 Web 的“设置”页的“私有日历订阅”中生成自己的链接，再添加到 iPhone 日历。这个链接能够读取日程，请不要公开。订阅链接和 Widget Token 都记在你登录或签发时使用的账号名下，解绑后读不到主账号的日程。
+Scriptable 默认只显示小组件摘要。想在 iPhone 日历中查看所有年份的日程，请在 Web 的“设置”页的“私有日历订阅”中生成自己的链接，再添加到 iPhone 日历。这个链接能够读取日程，请不要公开。订阅链接记在生成它时登录的账号名下，解绑后读不到主账号的日程。
 
 如果确实要把日程直接写入可编辑的日历，可以在脚本顶部开启“写入日历”方式。设置方法和清理已写入日程的方法见 [Scriptable 小组件指南](../../docs/pendo-scriptable-widget.md)。
 
@@ -415,7 +408,7 @@ Scriptable 默认只显示小组件摘要。想在 iPhone 日历中查看所有�
 /pendo export 本月随笔 month note,diary
 ```
 
-`export` 和 `import` 也可以写成 `导出` 和 `导入`。不写范围时导出全部时间，范围除了[时间范围](#时间范围)里的写法，还可以写 `all`。类型有 `event`、`todo`（或 `task`）、`note`、`ledger` 和 `diary`，用逗号组合，不写时导出全部类型。文件名会自动加 `.md`，含空格时加英文引号。
+`export` 和 `import` 也可以写成 `导出` 和 `导入`。不写范围时导出全部时间，范围可以用[时间范围](#时间范围)里除 `MM-DD` 以外的写法，也可以写 `all`。类型有 `event`、`todo`（或 `task`）、`note`、`ledger` 和 `diary`，用逗号组合，不写时导出全部类型。文件名会自动加 `.md`，含空格时加英文引号。
 
 同一个用户再次使用同一个文件名，会更新本地档案。每次文件上传读取本次导出时的内容。收到成功或失败回执后，Pendo 会释放上传副本。进程中断或收不到回执时，每日清理作业会回收已保留 24 小时的副本。
 
@@ -433,7 +426,7 @@ Bundle 是一个 ZIP，里面有 `manifest.json` 和 `data/` 下按类型分开�
 
 确认导入后，页面显示本次新增、跳过和失败的记录。当前账户已有同类型 ID 或已导入同一来源时，已有记录优先，这些记录会被跳过。分批恢复时，先导入被引用的条目，再导入引用它的笔记；也可以一次勾选两类。Pendo 将关联映射到当前账户里的对应记录。包内来源 ID 重复时，预检会标出冲突文件和行号，请修正后重新上传。
 
-服务端检查文件名、大小、条数和每条记录的字段，并在一个数据库事务中保存条目、提醒、索引与导入记录，失败时整次回滚。导入的数据都归当前登录的账户，不使用文件里的用户信息。“操作记录”标签保留最近 50 次导入和导出。
+服务端检查文件名、大小、条数和每条记录的字段，并在一个数据库事务中保存条目、提醒、索引与导入记录，失败时整次回滚。导入的数据都归当前登录的账户，不使用文件里的用户信息。“操作记录”标签显示最近 50 次导入和导出。
 
 ### 上限
 
@@ -463,18 +456,14 @@ Unicode 正文，以及带有中文或表情的文件名都能正常导入和导
 这里说明同时编辑、时间变化、提醒和字段长度怎样处理：
 
 - **同时编辑**：在 Web 中打开完整编辑窗口时，会记录当时的版本号。如果另一个窗口先保存，旧窗口会提示冲突并保留你输入的内容。重新读取最新数据后，可以继续编辑。
-- **时区**：所有时间都按你设置的时区读和显示。Markdown 按你的时区筛选日期和显示时间，具体时间会带上 UTC 偏移。Widget 日历的时间也带有偏移，手机切换时区后，日程的实际时间仍然正确。
+- **时区**：时区怎样参与计算见[个人设置](#个人设置)。Markdown 档案里的具体时间带 UTC 偏移，Widget 日历的时间也带偏移，手机切换时区后，日程的实际时间仍然正确。
 - **提醒**：修改待办的截止时间后，会重新计算相对截止时间设置的提醒。明确清空提醒时，也会清除提醒规则。撤销删除后，条目和等待发送的提醒会一起恢复，已经发送或确认的记录会保留。
 - **多种货币**：账目使用三个字母的货币代码，默认是 CNY。账本页可以输入其他三位代码，统计页可以在有账目的币种之间切换。收支、结余、分类和账户都按货币分别统计，不会直接相加。当前不支持汇率换算。总览页默认显示 CNY 走势，同时列出其他货币的汇总。Widget 的账目明细带有币种标识，摘要只算 CNY 的支出。
 - **字段长度**：标题最多 200 字，分类最多 50 字，标签最多 20 字，地点最多 200 字，正文、备注和日记回答最多 50,000 字，笔记最多关联 100 个条目。
 
 ## 数据模型
 
-Pendo 使用 SQLite，所有数据查询都按 `owner_id` 区分用户，不能读取其他用户的数据。
-
-例如，你的时区是 `Asia/Shanghai`，输入“明天 9 点”时，Pendo 会先把它当作上海时间，再转换为 UTC 保存。显示时，再转换回你设置的时区。这里使用 `Asia/Shanghai` 这类 IANA 时区名称，能够处理夏令时等变化。
-
-数据表、数据库连接和模块划分，见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+Pendo 使用 SQLite，所有数据查询都按 `owner_id` 区分用户，不能读取其他用户的数据。数据表、数据库连接和模块划分，见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ### 数据文件
 
@@ -500,7 +489,7 @@ Pendo 按下表检查提醒、生成简报与财务总结、顺延待办和清�
 | `pendo_reminders` | 每分钟 | `targeted` 私聊 | 检查日程和待办提醒 |
 | `pendo_daily_briefing` | 每分钟 | `targeted` 私聊 | 检查是否到了每位用户设置的简报时间 |
 | `pendo_diary_reminder` | 每分钟 | `targeted` 私聊 | 检查是否到了每位用户设置的日记提醒时间 |
-| `pendo_migrate_todos` | 每小时的 05 分 | `targeted` 私聊 | 用户所在时区进入新的一天后，顺延前一天状态为 `open` 的计划待办并通知所有者。同一天不会重复顺延 |
+| `pendo_migrate_todos` | 每小时的 05 分 | `targeted` 私聊 | 用户所在时区进入新的一天后，把计划日期在上次顺延到的日期至昨天之间、状态为 `open` 的待办顺延到今天，并通知所有者。停机跨过几天时，这几天的计划待办一起顺延；从没顺延过时只处理昨天。同一天不会重复顺延 |
 | `pendo_prune_operation_logs` | 每天 00:15 | `silent` | 删除 90 天前的操作日志和已确认的提醒历史，清除超过 5 分钟的撤销快照，回收没有收到回执的导出副本 |
 | `pendo_weekly_finance_summary` | 每分钟 | `targeted` 私聊 | 在用户所在时区的周日 21:00，发送一周财务总结 |
 | `pendo_month_end_finance_summary` | 每分钟 | `targeted` 私聊 | 在用户所在时区每月最后一天的 21:00，发送当月财务总结 |
@@ -560,7 +549,7 @@ Pendo 需要 `python-dateutil`、`fastapi`、`pydantic`、`PyJWT` 和 `icalendar
 | --- | --- |
 | 只显示模块目录 | 使用 `/pendo help <模块>`，查看要使用的完整命令 |
 | 没有收到提醒 | 检查提醒开关、用户时区和静默时间，确认通道能给主账号发送私聊。用 `/pendo event reminders <id>` 查看提醒的状态，⌛ 表示创建时已经过期，没有发送 |
-| 日程时间不对 | 用 `/pendo settings` 核对时区。所有时间都按你的时区设置解释和显示 |
+| 日程时间不对 | 用 `/pendo settings` 核对时区，时区怎样影响时间见[个人设置](#个人设置) |
 | `/pendo web` 提示网页服务没有开启 | 在 `config.json` 里把 `web.enabled` 设为 `true`，然后重启 |
 | `/pendo web status` 显示没能启动 | 端口被占用时，只有网页打不开，原因写在日志的 `web.start_failed` 里。检查端口和监听地址 |
 | 登录 Code 无法使用 | 重新生成 Code，并确认打开的是生成它的同一个 Pendo Web。Code 只能用一次 |

@@ -42,7 +42,7 @@ Widget Token 是只读的 Bearer 凭据，只能读取上表中的小组件接�
 /pendo web widget-token
 ```
 
-小青会在私聊里发来 Token，有效期固定为 365 天，不能修改。Token 记在你发命令的账号名下，读取数据时再换算成这个账号当前的主账号。每次生成的 Token 都有自己的编号 `jti`。服务端在 `pendo.db` 中保存 `jti`、所属用户、签发时间、绝对到期时间和吊销时间，不保存 Token 原文。生成新 Token 不会自动吊销旧的。
+小青会在私聊里发来 Token，有效期固定为 365 天，不能修改。Token 记在你发命令的账号名下，读取数据时再换算成这个账号当前的主账号。服务端只登记 Token 的编号和有效期，不保存 Token 原文，登记方式见[架构说明](../plugins/pendo/ARCHITECTURE.md#widget-token)。生成新 Token 不会自动吊销旧的。
 
 > [!NOTE]
 > 请按下一节把 Token 填进脚本顶部的 `TOKEN`。脚本只用 Keychain（iPhone 的钥匙串）保存日历同步日期，不保存 Token。
@@ -282,6 +282,6 @@ iPad 的两种超大尺寸使用 `large` 的四区布局。在锁屏上，圆形
 - 把 Widget Token 当作个人只读数据的密码，不要分享。
 - Scriptable 脚本里有 Widget Token，脚本副本和导出文件也要像密码一样保管。
 - 手机转给别人、丢失，或 Token 泄露后，发送 `/pendo web widget-revoke`。仍需使用的设备，要换上新 Token。吊销只作用于用当前账号签发的 Token，绑定了多个账号时，要在签发 Token 的账号上执行。
-- 需要核对用户、`jti`、到期时间和吊销结果时，让管理员查看 `pendo.db` 的 `widget_token_registry` 表。吊销命令会返回本次吊销了几个 Token。
+- 吊销命令会返回本次吊销了几个 Token。管理员要核对某个 Token 的登记记录时，见[架构说明](../plugins/pendo/ARCHITECTURE.md#widget-token)。
 
 Web 登录、权限和数据的完整说明，见 [Pendo 插件 README](../plugins/pendo/README.md) 和[架构说明](../plugins/pendo/ARCHITECTURE.md)。

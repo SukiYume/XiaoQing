@@ -110,7 +110,7 @@ flowchart TD
 
 ## 生命周期所有权
 
-`main.init()` 打开 `context.data_dir/pendo.db`，数据目录是 Core 分配的 `data/pendo/`。`Database` 设置连接，并创建缺少的表、索引和触发器。程序中只发布这一个共用的数据库实例，已有实例时加载失败，并关闭刚打开的数据库。
+`main.init()` 打开 `context.data_dir/pendo.db`，数据目录是 Core 分配的 `data/pendo/`。`Database` 设置连接，并按“Schema”一节初始化表结构。程序中只发布这一个共用的数据库实例，已有实例时加载失败，并关闭刚打开的数据库。
 
 业务服务在第一次使用时创建，保存在 `context.state["pendo_services"]` 中，供命令和回调使用。`PendoServices` 列出这些服务：数据库、AI 解析器、提醒服务、导出服务和各个处理器。
 
@@ -242,7 +242,7 @@ Schema 是数据库的表结构。主要表如下：
 | `calendar_subscriptions` | 每个账户的私有日历订阅密钥摘要 |
 | `widget_token_registry` | Widget Token 的 ID、有效期和撤销状态 |
 
-`services/db_schema.py` 定义完整的表结构。启动时在一个事务中创建缺少的表、索引和触发器，失败时一起撤销。初始化只创建缺少的对象，不会给已有的表补列。运行时只读写当前结构。
+`services/db_schema.py` 定义完整的表结构。启动时在一个事务中创建缺少的表和索引，并按当前定义重建触发器，失败时一起撤销。初始化不会给已有的表补列，运行时只读写当前结构。
 
 四个触发器保持集合头与节点一致：节点插入、删除或移动时，重新计算集合的 `start_time` 和 `end_time`；节点的其他字段变化时，集合的版本加一，让旧的编辑窗口收到冲突。
 
@@ -264,9 +264,12 @@ Schema 是数据库的表结构。主要表如下：
 
 ### 更新与恢复契约
 
-例如，你在两个浏览器窗口中打开同一条待办。第一个窗口保存后，第二个窗口的 `version` 已经过时。此时服务端会返回 409，前端保留第二个窗口中的输入，不会直接覆盖第一次修改。
+例如，你在两个浏览器窗口中打开同一条笔记。第一个窗口保存后，第二个窗口的 `version` 已经过时。此时服务端会返回 409，前端保留第二个窗口中的输入，不会直接覆盖第一次修改。
 
-Web 的完整编辑请求必须带上 `version`。服务端先检查读取数据时的版本，写入前再在事务中检查一次。没有提供版本时返回 422。
+请求带了 `version` 时，服务端先检查读取数据时的版本，写入前再在事务中检查一次，不一致时返回 409。下面这些完整编辑请求必须带上 `version`，没有提供时返回 422：
+
+- `PUT /api/items/{id}` 修改笔记时同时提交 `title` 和 `content`，修改日记时同时提交 `diary_date` 和 `content`，修改日程时同时提交 `title` 和 `start_time`，修改账目时同时提交 `title` 和 `amount`。待办不在要求之列，网页的待办编辑器仍会带上 `version`。
+- `PUT /api/events/collections/{id}` 一次修改至少 3 个字段。
 
 `remind_times` 是指定了具体时间的提醒：
 
@@ -412,7 +415,7 @@ FastAPI 后端和网页文件按下面的目录分工：
 | `web/auth.py` | 签发和核对 Widget JWT |
 | `web/utils.py` | 日期范围和查询参数的校验、换算，接口时间的写法 |
 
-API 的 JSON 响应使用统一的 `ok` 和 `message`，成功时数据放在 `data`，出错时还会返回 `error_code`。业务异常返回 400，短标识匹配到多个条目返回 409，请求字段校验失败返回 422 和 `validation_error`。文件下载和日历订阅返回对应的文件内容。安全响应头由 Core 统一加上。
+API 的 JSON 响应使用统一的 `ok` 和 `message`，成功时数据放在 `data`，出错时还会返回 `error_code`。演示空间接口 `/api/demo` 成功时只返回 `ok` 和 `data`。业务异常返回 400，短标识匹配到多个条目返回 409，请求字段校验失败返回 422 和 `validation_error`。文件下载和日历订阅返回对应的文件内容。安全响应头由 Core 统一加上。
 
 ### 接口
 
@@ -491,7 +494,7 @@ Scriptable 脚本 `web/scriptable/pendo_widget.js` 默认只读取摘要，不�
 
 `/api/widget/summary` 返回最多 5 条日程和主屏幕显示的内容。`/api/widget/calendar` 返回指定日期内的完整日程，开始和结束日期都包含在内，最长 3660 天。同一条跨天日程在日历接口里只返回一次，按条目 ID 去重。
 
-写入日历时，脚本用 Keychain（iPhone 的钥匙串）保存上次成功运行的日期，每次至少检查过去 30 天和未来 30 天，游标更早时从游标开始，补上遗漏的内容。脚本用 Pendo 条目 ID 添加或更新日程，清理检查范围内带有同步标记的日程，全部成功后才更新游标。Token 保存在脚本顶部，不进入 Keychain。
+写入日历时，脚本用 Keychain（iPhone 的钥匙串）保存上次成功运行的日期，每次至少检查过去 30 天和未来 30 天，游标更早时从游标开始，补上遗漏的内容。脚本用 Pendo 条目 ID 添加或更新日程。检查范围内同时带同步标记和 `Pendo-ID`、但这次接口结果里已经没有的事件会被删除，同一 ID 的多余副本也会删除，只带旧标记或没有标记的事件保持不变。全部成功后才更新游标。Token 保存在脚本顶部，不进入 Keychain。
 
 ## Bundle 导入与导出
 
@@ -523,7 +526,7 @@ Bundle 是以 `.pendo.zip` 结尾的文件，用来在 Pendo 之间备份和迁�
 - `js/app.js` 负责登录引导和路由注册，`js/router.js` 是 hash 路由，`js/api.js` 封装同源请求、会话和下载。
 - `js/pages/` 每个页面一个模块：`dashboard`、`events`、`tasks`、`ledger`、`notes`、`diary`、`search`、`stats`、`settings` 和 `transfer`。
 - `js/components/` 放侧栏、顶栏、弹窗、表单、分页、提示、确认删除和图表（`charts.js`：时间走势、柱状、排行条、热力格、全年日历和分段条，带悬停提示）等共用部件，`js/utils/` 放日期范围、格式化、图标、图表配色、时区和界面辅助函数。
-- 颜色、字体、按钮和页面组件（页面骨架、页头、面板、卡片、读数卡、标签、分段按钮、空状态和开关）来自 Core 提供的 `shared/theme.css`，各插件的网页共用。`css/app.css` 保存管理台的外壳（侧栏、顶栏、弹窗、表单、登录）和图表样式，每个页面的布局写在单独的 `css/<页面>.css` 中。页头由 `js/utils/ui.js` 的 `pageHeader()` 生成。
+- 颜色、字体、按钮和页面组件（页面骨架、页头、面板、卡片、读数卡、标签、分段按钮、空状态和开关）来自 Core 提供的 `shared/theme.css`，各插件的网页共用。`css/app.css` 保存管理台的外壳（侧栏、顶栏、弹窗、表单、登录）、各页共用的页面结构（`.page-stack`、`.summary-grid`、`.split-layout`、`.panel-head`、`.panel-body`）和图表样式，每个页面自己的布局写在单独的 `css/<页面>.css` 中。页头由 `js/utils/ui.js` 的 `pageHeader()` 生成。
 - 图表从 `js/utils/palette.js` 获取颜色，与页面使用同一组色相。
 - 界面图标都是 12×12 像素图案。修改 `plugins/pendo/scripts/build_pixel_icons.py` 里的位图后，运行它，重写 `css/icons.css`。
 
