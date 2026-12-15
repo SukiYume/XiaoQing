@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { trendChart } from '../components/charts.js';
 import { showToast } from '../components/toast.js';
 import { errorMessage, formatAmount, formatMoneyCompact } from '../utils/format.js';
+import { formatClock, formatDateTime, formatMonthDay } from '../utils/timezone.js';
 import { createLatestGate, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
 const PRIORITY_LABELS = Object.freeze({
@@ -18,14 +19,6 @@ const NO_CNY_TOTALS = Object.freeze({ income: 0, expense: 0, balance: 0 });
 let _container              = null;
 let _unsubscribeDataChanges = null;
 const _loadGate             = createLatestGate();
-
-function formatTime(value) {
-    return value.slice(11, 16);
-}
-
-function formatDateOnly(value) {
-    return value.slice(0, 10);
-}
 
 function buildHero(summary, cny) {
     return `
@@ -119,7 +112,7 @@ function renderEventSection(title, items, emptyTitle, emptyText) {
                             <div>
                                 <div class="dashboard-event-title">${escapeHtml(heading)}</div>
                                 <div class="dashboard-event-meta">
-                                    <span class="tag dashboard-meta-pill"><span class="pixel-icon" data-icon="clock" aria-hidden="true"></span>${formatTime(event.start_time)}${event.end_time ? ` - ${formatTime(event.end_time)}` : ''}</span>
+                                    <span class="tag dashboard-meta-pill"><span class="pixel-icon" data-icon="clock" aria-hidden="true"></span>${formatClock(event.start_time)}${event.end_time ? ` - ${formatClock(event.end_time)}` : ''}</span>
                                     ${event.location ? `<span class="tag dashboard-meta-pill location"><span class="pixel-icon" data-icon="pin" aria-hidden="true"></span>${escapeHtml(event.location)}</span>` : ''}
                                 </div>
                             </div>
@@ -165,9 +158,9 @@ function renderMonthlyAgenda(events) {
 
 function renderActiveTaskItem(task) {
     const schedule = task.deadline_at
-        ? `截止 ${formatDateOnly(task.deadline_at)} ${formatTime(task.deadline_at)}`
+        ? `截止 ${formatDateTime(task.deadline_at)}`
         : task.plan_date
-          ? `计划 ${formatDateOnly(task.plan_date)}`
+          ? `计划 ${task.plan_date}`
           : '未安排日期';
     return `
         <label class="card dashboard-task-item">
@@ -192,7 +185,7 @@ function renderCompletedTaskItem(task) {
                 <div class="dashboard-task-title is-done">${escapeHtml(task.title)}</div>
                 <div class="dashboard-task-meta">
                     <span class="tag dashboard-meta-pill">已完成</span>
-                    <span class="tag dashboard-meta-pill">${formatDateOnly(task.completed_at)} ${formatTime(task.completed_at)}</span>
+                    <span class="tag dashboard-meta-pill">${formatDateTime(task.completed_at)}</span>
                 </div>
             </div>
         </article>`;
@@ -236,7 +229,7 @@ function renderTasksPanel({ active, completed }) {
 function renderSpendingChart(trend) {
     const peak = Math.max(...trend.map((point) => point.amount));
     return trendChart({
-        labels: trend.map((point) => `${Number(point.date.slice(5, 7))}/${Number(point.date.slice(8, 10))}`),
+        labels: trend.map((point) => formatMonthDay(point.date)),
         series: [{ name: '支出', color: 'var(--color-ledger)', values: trend.map((point) => point.amount) }],
         format: formatMoneyCompact,
         label : `本月支出走势，共 ${trend.length} 个日期，最高单日 ${formatAmount(peak)}`,
@@ -259,7 +252,7 @@ function renderRecentLedger(recentLedger) {
                     <article class="card dashboard-ledger-item">
                         <div>
                             <strong>${escapeHtml(item.title || '(无摘要)')}</strong>
-                            <span>${escapeHtml(item.ledger_category)} · ${formatDateOnly(item.ledger_date)}</span>
+                            <span>${escapeHtml(item.ledger_category)} · ${item.ledger_date}</span>
                         </div>
                         <div class="dashboard-ledger-amount ${transactionType}">${amount}</div>
                     </article>`;

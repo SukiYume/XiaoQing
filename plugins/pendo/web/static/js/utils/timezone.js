@@ -37,9 +37,14 @@ export function todayInUserTimeZone() {
     return nowInUserTimeZone().slice(0, 10);
 }
 
+/** 时间戳的钟点 HH:MM。 */
+export function formatClock(value) {
+    return value.slice(11, 16);
+}
+
 /** 时间戳写成 YYYY-MM-DD HH:MM。 */
 export function formatDateTime(value) {
-    return `${value.slice(0, 10)} ${value.slice(11, 16)}`;
+    return `${value.slice(0, 10)} ${formatClock(value)}`;
 }
 
 /** 日期或时间戳写成 M/D。 */

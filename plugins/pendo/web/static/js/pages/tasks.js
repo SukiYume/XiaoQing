@@ -12,7 +12,7 @@ import {
 import { initCustomSelects, renderFilterSelect } from '../components/custom_select.js';
 import { derivePresetRange } from '../utils/date_ranges.js';
 import { errorMessage, isoDate, isValidDateInput, parseDate, trimmedTextValue } from '../utils/format.js';
-import { formatMonthDay, fromFormTime, todayInUserTimeZone, toFormTime } from '../utils/timezone.js';
+import { formatClock, formatMonthDay, fromFormTime, todayInUserTimeZone, toFormTime } from '../utils/timezone.js';
 import { createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
 const DEFAULT_FILTERS = Object.freeze({
@@ -116,7 +116,7 @@ function planDateMatches(task, todayKey) {
 }
 
 function formatShortDate(value) {
-    return `${formatMonthDay(value)} ${value.slice(11, 16)}`;
+    return `${formatMonthDay(value)} ${formatClock(value)}`;
 }
 
 // originalDeadline 是编辑前接口给出的截止时间，没改时按原值提交
@@ -220,7 +220,7 @@ function deriveDisplayModel(tasks) {
         day.setDate(day.getDate() - (6 - index));
         const key   = isoDate(day);
         const count = done.filter((task) => taskEndedAt(task).slice(0, 10) === key).length;
-        return { label: `${day.getMonth() + 1}/${day.getDate()}`, count };
+        return { label: formatMonthDay(key), count };
     });
 
     const planCounts = new Map();

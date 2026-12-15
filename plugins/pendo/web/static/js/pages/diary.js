@@ -11,7 +11,7 @@ import {
 } from '../components/form.js';
 import { renderCustomSelect, initCustomSelects } from '../components/custom_select.js';
 import { errorMessage, isoDate, isValidDateInput, pad2, parseDate, previewText } from '../utils/format.js';
-import { fromFormTime, nowInUserTimeZone, todayInUserTimeZone, toFormTime } from '../utils/timezone.js';
+import { formatClock, fromFormTime, nowInUserTimeZone, todayInUserTimeZone, toFormTime } from '../utils/timezone.js';
 import { MOOD_LABELS, moodIcon, pixelIcon, weatherIcon } from '../utils/icons.js';
 import { categoryColors } from '../utils/palette.js';
 import { createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
@@ -123,12 +123,8 @@ function itemEntryTimestamp(item) {
     return item.entry_time || item.created_at;
 }
 
-function formatEntryClock(item) {
-    return itemEntryTimestamp(item).slice(11, 16);
-}
-
 function defaultEntryTime(dateStr) {
-    return `${dateStr}T${nowInUserTimeZone().slice(11, 16)}`;
+    return `${dateStr}T${formatClock(nowInUserTimeZone())}`;
 }
 
 function compactDiaryCellLabel(entry) {
@@ -429,7 +425,7 @@ function renderRecentPanel() {
                             .map(
                                 (item) => `
                             <button type="button" class="card diary-recent-item" data-id="${escapeHtml(item.id)}">
-                                <span class="diary-recent-top"><strong>${item.mood ? moodIcon(item.mood) : pixelIcon('diary')}${escapeHtml(item.title || item.diary_date)}</strong><span>${escapeHtml(formatEntryClock(item))}</span></span>
+                                <span class="diary-recent-top"><strong>${item.mood ? moodIcon(item.mood) : pixelIcon('diary')}${escapeHtml(item.title || item.diary_date)}</strong><span>${escapeHtml(formatClock(itemEntryTimestamp(item)))}</span></span>
                                 <span class="diary-recent-preview">${escapeHtml(item.content_preview)}</span>
                             </button>`,
                             )
@@ -467,7 +463,7 @@ function renderEntryCard(item) {
                 <div>
                     <div class="diary-entry-title-row">${item.mood ? moodIcon(item.mood, 'diary-entry-mood') : pixelIcon('diary', 'diary-entry-mood')}<h4>${escapeHtml(item.title || '这一天的记录')}</h4></div>
                     <div class="diary-entry-meta">
-                        <span>${escapeHtml(formatEntryClock(item))}</span>
+                        <span>${escapeHtml(formatClock(itemEntryTimestamp(item)))}</span>
                         <span>${weatherIcon(item.weather)}${escapeHtml(item.weather || '未记录天气')}</span>
                         ${item.location ? `<span>${pixelIcon('pin')}${escapeHtml(item.location)}</span>` : ''}
                         <span>${diaryWordCount(item)} 字</span>
@@ -524,7 +520,7 @@ function renderMonthStream() {
                             .map(
                                 (item) => `
                             <button type="button" class="card diary-stream-item" data-id="${escapeHtml(item.id)}">
-                                <span class="diary-stream-date">${escapeHtml(`${item.diary_date} ${formatEntryClock(item)}`)}</span>
+                                <span class="diary-stream-date">${escapeHtml(`${item.diary_date} ${formatClock(itemEntryTimestamp(item))}`)}</span>
                                 <span class="diary-stream-main">
                                     <strong>${item.mood ? moodIcon(item.mood) : pixelIcon('diary')}${escapeHtml(item.title || previewText(item.content, 18))}</strong>
                                     <span>${escapeHtml(previewText(item.content, 70))}</span>
@@ -640,7 +636,7 @@ export function openDiaryViewModal(item) {
     const bodyHTML = `
         <div class="diary-view-meta">
             <span class="tag diary-view-chip">${pixelIcon('events')}${escapeHtml(item.diary_date)}</span>
-            <span class="tag diary-view-chip">${pixelIcon('clock')}${escapeHtml(formatEntryClock(item))}</span>
+            <span class="tag diary-view-chip">${pixelIcon('clock')}${escapeHtml(formatClock(itemEntryTimestamp(item)))}</span>
             ${item.mood ? `<span class="tag diary-view-chip">${moodIcon(item.mood)}${escapeHtml(MOOD_LABELS[item.mood])}</span>` : ''}
             ${item.mood_score ? `<span class="tag diary-view-chip">心情 ${item.mood_score}/10</span>` : ''}
             ${item.weather ? `<span class="tag diary-view-chip">${weatherIcon(item.weather)}${escapeHtml(item.weather)}</span>` : ''}
