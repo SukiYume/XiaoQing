@@ -785,9 +785,8 @@ async function openDiaryFormModal(diary = null, presetDate = null) {
 
             data.diary_date = diaryDate;
             // 记录时间的日期跟随日记日期，只取输入的钟点
-            const rawEntryTime = String(data.entry_time || '').trim() || defaultEntryTime(diaryDate);
-            const clock        = rawEntryTime.match(/T(\d{2}:\d{2}(?::\d{2})?)$/)?.[1];
-            data.entry_time    = clock ? fromFormTime(`${diaryDate}T${clock}`, diary?.entry_time) : '';
+            const wallTime  = fromFormTime(String(data.entry_time || '').trim() || defaultEntryTime(diaryDate));
+            data.entry_time = wallTime ? fromFormTime(`${diaryDate}T${wallTime.slice(11)}`, diary?.entry_time) : '';
             if (!data.entry_time) {
                 showToast('请输入有效的记录时间', 'warning');
                 return;

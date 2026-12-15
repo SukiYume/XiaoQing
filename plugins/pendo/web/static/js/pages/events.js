@@ -479,13 +479,8 @@ async function loadOverview({ preserveScroll = false } = {}) {
         if (!isCurrent()) return;
         _state.overview = res.data;
 
-        if (_state.viewMode === 'calendar') {
-            if (!_state.overview.calendar_days[_state.selectedDate]) {
-                _state.selectedDate = _state.overview.timeline_days[0]?.date || range.start;
-            }
-        } else if (_state.listRange === 'custom' && !_state.customStart && !_state.customEnd) {
-            _state.customStart = range.start;
-            _state.customEnd = range.end;
+        if (_state.viewMode === 'calendar' && !_state.overview.calendar_days[_state.selectedDate]) {
+            _state.selectedDate = _state.overview.timeline_days[0]?.date || range.start;
         }
     } catch (err) {
         if (!isCurrent()) return;
@@ -1146,7 +1141,7 @@ function attachPageListeners() {
             if (_state.listRange !== nextRange) {
                 _state.listRange = nextRange;
                 if (nextRange === 'custom' && !_state.customStart && !_state.customEnd) {
-                    const range = currentRange();
+                    const range = derivePresetRange('month');
                     _state.customStart = range.start;
                     _state.customEnd = range.end;
                 }

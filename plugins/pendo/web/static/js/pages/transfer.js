@@ -43,7 +43,7 @@ function toExportPreview({ selection, counts: rawCounts, warnings }) {
         selection: { types, start: selection.start, end: selection.end },
         counts,
         total: counts.reduce((sum, item) => sum + item.count, 0),
-        warnings: warnings.slice(0, MAX_DETAIL_ROWS),
+        warnings,
     };
 }
 
