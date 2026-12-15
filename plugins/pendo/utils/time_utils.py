@@ -498,15 +498,6 @@ def parse_delay_time(delay_str: str, now: datetime) -> str | None:
     return None
 
 
-def parse_hhmm_to_minutes(time_str: str) -> int | None:
-    """解析 HH:MM 到分钟数"""
-    try:
-        hour, minute = map(int, str(time_str).strip().split(":"))
-    except ValueError:
-        return None
-    return hour * 60 + minute if 0 <= hour < 24 and 0 <= minute < 60 else None
-
-
 def parse_remind_times(raw: Any) -> list[str]:
     """把列表或 JSON 列表规范成非空字符串列表。"""
     parsed = raw

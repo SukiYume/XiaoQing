@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta, tzinfo
+from datetime import UTC, datetime, time, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from core.shared.log import LogEvent
@@ -12,12 +12,7 @@ from core.shared.log import LogEvent
 from ..config import PendoConfig
 from ..models.item import EventItem, TaskItem, TaskStatus
 from ..utils.formatters import ItemFormatter
-from ..utils.time_utils import (
-    TimezoneHelper,
-    now_in_timezone,
-    parse_and_localize,
-    parse_hhmm_to_minutes,
-)
+from ..utils.time_utils import TimezoneHelper, now_in_timezone, parse_and_localize
 
 if TYPE_CHECKING:
     from .db import Database
@@ -426,12 +421,10 @@ class ReminderService:
 
     @staticmethod
     def _is_in_quiet_hours(local_time: datetime, settings: dict[str, Any]) -> bool:
-        """按用户本地时钟判断时刻是否落在静默时段。"""
-        start = parse_hhmm_to_minutes(settings["quiet_hours_start"])
-        end   = parse_hhmm_to_minutes(settings["quiet_hours_end"])
-        if start is None or end is None:
-            return False
-        current = local_time.hour * 60 + local_time.minute
+        """按用户本地时钟判断时刻是否落在静默时段；设置里的时间都是写入时校验过的 ``HH:MM``。"""
+        start   = time.fromisoformat(settings["quiet_hours_start"])
+        end     = time.fromisoformat(settings["quiet_hours_end"])
+        current = local_time.time()
         if start > end:
             return current >= start or current < end
         return start <= current < end
@@ -439,8 +432,8 @@ class ReminderService:
     @staticmethod
     def _next_quiet_hours_end(current_time: datetime, settings: dict[str, Any]) -> datetime:
         """静默时段内的 ``current_time`` 之后，时段结束、可以投递的时刻。"""
-        hour, minute = divmod(parse_hhmm_to_minutes(settings["quiet_hours_end"]) or 0, 60)
-        candidate = current_time.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        end = time.fromisoformat(settings["quiet_hours_end"])
+        candidate = current_time.replace(hour=end.hour, minute=end.minute, second=0, microsecond=0)
         return candidate if candidate > current_time else candidate + timedelta(days=1)
 
     @staticmethod

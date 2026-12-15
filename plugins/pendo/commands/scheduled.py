@@ -31,7 +31,6 @@ from ..utils.time_utils import (
     TimezoneHelper,
     get_user_now_from_settings,
     iso_week_key,
-    parse_hhmm_to_minutes,
 )
 
 log = logging.getLogger(__name__)
@@ -321,7 +320,7 @@ async def _deliver_daily_briefing(
 ) -> None:
     """使用原始简报日期恢复投递，并保留当前租约时钟；账本开着时交给小青说，否则发模板简报。
 
-    ``report_time`` 是设定的 ``HH:MM``，写错时没有简报时刻可交，直接发模板简报。
+    ``report_time`` 是设定的 ``HH:MM``。
     """
 
     async def compose() -> str | None:
@@ -329,8 +328,6 @@ async def _deliver_daily_briefing(
         if period_key != user_now.date().isoformat():
             briefing = f"📬 补发 {period_key} 每日简报\n{briefing}"
         report_at = _local_moment(date.fromisoformat(period_key), report_time, user_now.tzinfo)
-        if report_at is None:
-            return briefing
         return await _hand_over_briefing(run, user_id, period_key, report_at, briefing)
 
     await _deliver_periodic(
@@ -587,13 +584,10 @@ async def _deliver_periodic(
             )
 
 
-def _local_moment(day: date, hhmm: str, zone: tzinfo | None) -> datetime | None:
-    """``day`` 这天用户时区 ``zone`` 里设定的 ``HH:MM`` 时刻；写错的设定为 ``None``。"""
+def _local_moment(day: date, hhmm: str, zone: tzinfo | None) -> datetime:
+    """``day`` 这天用户时区 ``zone`` 里设定的 ``HH:MM`` 时刻；设置里的时间都是写入时校验过的。"""
 
-    minutes = parse_hhmm_to_minutes(hhmm)
-    if minutes is None:
-        return None
-    return datetime.combine(day, time(minutes // 60, minutes % 60), zone)
+    return datetime.combine(day, time.fromisoformat(hhmm), zone)
 
 
 def _is_due(run: _ScheduleRun, user_now: datetime, hhmm: str) -> bool:
@@ -602,8 +596,7 @@ def _is_due(run: _ScheduleRun, user_now: datetime, hhmm: str) -> bool:
     只看今天，补发不跨零点；当天是否已发由调用方的日期标记和投递记录保证只发一次。
     """
 
-    moment = _local_moment(user_now.date(), hhmm, user_now.tzinfo)
-    return moment is not None and run.due_since <= moment <= user_now
+    return run.due_since <= _local_moment(user_now.date(), hhmm, user_now.tzinfo) <= user_now
 
 
 async def _generate_finance_summary_content(
