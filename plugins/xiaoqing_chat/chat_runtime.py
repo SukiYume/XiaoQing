@@ -236,3 +236,22 @@ class HandlerContext:
             bot_name = configured_bot_name(context),
             context  = context,
         )
+
+
+async def companion_call(
+    context: Any, method: str, payload: dict[str, Any], *, timeout: float
+) -> dict[str, Any] | None:
+    """调用 xiaoqing_companion 的一项服务；插件不在、超时、出错或回了 ``error`` 时是 None（记一条日志）。"""
+
+    capability = optional_capability(context, "companion")
+    if capability is None:
+        return None
+    try:
+        result = await asyncio.wait_for(getattr(capability, method)(payload), timeout=timeout)
+    except Exception as exc:
+        log.info(LogEvent("companion.unavailable", method=method, error=exc))
+        return None
+    if not isinstance(result, dict) or "error" in result:
+        log.info(LogEvent("companion.refused", method=method))
+        return None
+    return result

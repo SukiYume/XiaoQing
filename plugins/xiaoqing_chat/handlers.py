@@ -478,26 +478,18 @@ async def _private_closing_settled(text: str, event: dict[str, Any], hctx: Handl
     )
 
 
-def spawn_daily_life(context, runtime, state, secrets: dict[str, Any], *, bot_name: str) -> None:
-    """今天的生活小事还没安排时在后台安排一次；早上的定时任务通常已经做过。"""
+async def plan_today(context: Any, runtime: ChatRuntime) -> None:
+    """安排她今天的生活小事；早上的定时任务和当天第一轮聊天都走这里，已经安排过的不再安排。"""
 
-    if not runtime.cfg.life.enable_daily_life:
-        return
-    if state.daily_life.get(day_key(local_datetime())) is not None:
-        return
     card = runtime.cfg.personality.card
-
-    async def generate() -> None:
-        await ensure_today(
-            store       = state.daily_life,
-            persona     = card.facts(bot_name),
-            routine     = card.routine,
-            secrets     = secrets,
-            llm         = runtime.cfg.llm_config("reasoning"),
-            online_life = await probe_online_life(context, runtime),
-        )
-
-    spawn_bg_task(context, generate(), name="daily_life:today")
+    await ensure_today(
+        store       = bound_state(context).daily_life,
+        persona     = card.facts(configured_bot_name(context)),
+        routine     = card.routine,
+        secrets     = ai_route_context(context),
+        llm         = runtime.cfg.llm_config("reasoning"),
+        online_life = await probe_online_life(context, runtime),
+    )
 
 
 # 她发言之后这么久以内紧跟着的那句话，才算在接她的话。
@@ -584,7 +576,12 @@ async def _prepare_smalltalk_turn(
         log.info(LogEvent("smalltalk.closing_silence", chat_id=chat_id, text=text))
         return None
     routine_factor = _apply_routine(event, hctx)
-    spawn_daily_life(hctx.context, runtime, state, hctx.secrets, bot_name=hctx.bot_name)
+    # 今天的生活小事还没安排时在后台安排一次；早上的定时任务通常已经做过
+    if (
+        runtime.cfg.life.enable_daily_life
+        and state.daily_life.get(day_key(local_datetime())) is None
+    ):
+        spawn_bg_task(hctx.context, plan_today(hctx.context, runtime), name="daily_life:today")
     elsewhere, followup = (
         (False, False) if attention.forced else await _group_audience(text, event, hctx)
     )

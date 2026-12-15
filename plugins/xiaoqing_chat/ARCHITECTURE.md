@@ -232,7 +232,7 @@ flowchart TD
 阿梨在群里发：“小青，帮我记一下”。代码按下面的顺序处理：
 
 1. `observe_message` 把这句话写进聊天记录（`ensure_user_message_recorded`），期间图片经 `build_effective_user_text` 变成 `[图片：…]` 摘要。屏蔽词、`/xc` 命令和关闭聊天时不记。
-2. `handle_smalltalk` 进入 `_maybe_reply_smalltalk`。`HandlerContext.from_event` 取配置快照、状态和 AI route 句柄；`_prepare_smalltalk_turn` 依次做屏蔽词检查、长空档清理、`_resolve_attention`（`decide_attention`，还有上一条让出来的 `continued`）、私聊收尾沉默、作息系数、`spawn_daily_life`、`_group_audience` 和 `decide_reply`。没有叫她、概率没抽中时在这里返回，日志是 `smalltalk.no_reply`。
+2. `handle_smalltalk` 进入 `_maybe_reply_smalltalk`。`HandlerContext.from_event` 取配置快照、状态和 AI route 句柄；`_prepare_smalltalk_turn` 依次做屏蔽词检查、长空档清理、`_resolve_attention`（`decide_attention`，还有上一条让出来的 `continued`）、私聊收尾沉默、作息系数、今天的小事还没安排时在后台 `plan_today`、`_group_audience` 和 `decide_reply`。没有叫她、概率没抽中时在这里返回，日志是 `smalltalk.no_reply`。
 3. 通过后得到 `SmalltalkTurn`。`_yields_to_follow_up` 发现同一个人后面还有排着的聊天消息，就记下这一条、把话和“在跟她说”的状态留给下一轮，这一轮不回。
 4. `answer_with_agent_or_chat` 在装了 agent 且 `forced` 时，同时启动 agent 的判断（`_decide`）和聊天生成（`_reply_with_chat`）。agent 要办事就丢弃聊天生成，由 `_act` 接手；失败时回到聊天。
 5. `_reply_with_chat` 先经 `GenerationLimiter.admit` 排进生成名额，再进 `generate_smalltalk_turn`：在会话锁内登记用户消息、记下会话代际，锁外调用 `generate_reply_draft`。

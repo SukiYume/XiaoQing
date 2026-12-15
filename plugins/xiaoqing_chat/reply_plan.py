@@ -18,10 +18,7 @@ if TYPE_CHECKING:
     from .reply_payload import SmalltalkTurn
     from .runtime_state import ChatRuntime
 from .chat_event import event_sender_name, is_private_event
-from .chat_runtime import (
-    optional_capability,
-    scheduled_lines,
-)
+from .chat_runtime import companion_call, scheduled_lines
 from .context_builder import expression_context, jargon_block, recent_bot_text, tool_status_context
 from .life import watch_requests
 from .life.daily_life import day_key, past_block, recent_days, refers_to_past, today_block
@@ -262,17 +259,10 @@ async def companion_lines(context: Any, chat_id: str) -> list[str]:
     账本关着、插件不在、能力没签发、超时或出错时为空，回复照常进行。
     """
 
-    companion = optional_capability(context, "companion")
-    if companion is None:
-        return []
-    try:
-        result = await asyncio.wait_for(
-            companion.context({"scope": chat_id}), _COMPANION_TIMEOUT_SECONDS
-        )
-    except Exception as exc:
-        log.info(LogEvent("reply.companion.unavailable", chat_id=chat_id, error=exc))
-        return []
-    if not isinstance(result, dict) or not result.get("enabled"):
+    result = await companion_call(
+        context, "context", {"scope": chat_id}, timeout=_COMPANION_TIMEOUT_SECONDS
+    )
+    if result is None or not result.get("enabled"):
         return []
     summary = str(result.get("summary") or "")
     return [line for line in summary.splitlines() if line.strip()][:_COMPANION_SUMMARY_LINES]

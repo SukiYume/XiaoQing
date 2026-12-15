@@ -35,9 +35,9 @@ from core.shared.log import LogEvent
 from ..chat_runtime import (
     ai_route_context,
     chat_lock,
+    companion_call,
     configured_bot_name,
     load_runtime,
-    optional_capability,
 )
 from ..llm.gateway import chat_completions, parse_first_json_object
 from ..llm.prompt_builder import build_dialogue_prompt
@@ -198,33 +198,14 @@ def _day_label(ts: float, now: float) -> str:
     return f"{day} {at:%H:%M}"
 
 
-async def _companion_call(
-    context: Any, method: str, payload: dict[str, Any]
-) -> dict[str, Any] | None:
-    """调用 xiaoqing_companion 的一项服务；插件不在、超时、出错或回了 ``error`` 时是 None（记一条日志）。"""
-
-    capability = optional_capability(context, "companion")
-    if capability is None:
-        return None
-    try:
-        result = await asyncio.wait_for(
-            getattr(capability, method)(payload), timeout=_COMPANION_TIMEOUT
-        )
-    except Exception as exc:
-        log.info(LogEvent("proactive.companion_unavailable", method=method, error=exc))
-        return None
-    if not isinstance(result, dict) or "error" in result:
-        log.info(LogEvent("proactive.companion_refused", method=method))
-        return None
-    return result
-
-
 async def ledger_offers(
     context: Any, chat_id: str, record: ProactiveRecord
 ) -> list[dict[str, Any]]:
     """取当前会话的账本素材；已送达、等待补报的编号不能再次用于起草。"""
 
-    result = await _companion_call(context, "material", {"scope": chat_id})
+    result = await companion_call(
+        context, "material", {"scope": chat_id}, timeout=_COMPANION_TIMEOUT
+    )
     offers = result.get("offers") if result else None
     said   = set(record.pending_spoken)
     return [
@@ -239,7 +220,10 @@ async def ledger_context(context: Any, chat_id: str) -> tuple[bool, str]:
     （``busy_now``：正在日程里或日程快开始了）, 交给起草的一段，例如今日日程负荷与近 30 天主动话题反馈)。
     账本关着、插件不在、超时或出错时是 (False, "")：按不忙处理。"""
 
-    result  = await _companion_call(context, "context", {"scope": chat_id}) or {}
+    result = (
+        await companion_call(context, "context", {"scope": chat_id}, timeout=_COMPANION_TIMEOUT)
+        or {}
+    )
     summary = str(result.get("summary") or "").strip()
     block   = f"你从其他插件了解到的对方此刻状态：\n{summary}" if summary else ""
     return result.get("busy_now") is True, block
@@ -265,7 +249,8 @@ async def _report_outcome(
         "declined": list(declined),
         "token"   : token,
     }
-    return await _companion_call(context, "report_outcome", payload) is not None
+    outcome = await companion_call(context, "report_outcome", payload, timeout=_COMPANION_TIMEOUT)
+    return outcome is not None
 
 
 async def report_reactions(context: Any, state: Any, chat_id: str) -> None:
@@ -451,8 +436,11 @@ async def confirm_delivery(
     if out.quiet or group_contact:
         await state.memory_store.get_async(out.chat_id)  # 读进缓存，核对时不用再等磁盘
     claim = (
-        await _companion_call(
-            context, "claim", {"scope": out.chat_id, "ids": ids, "token": out.key}
+        await companion_call(
+            context,
+            "claim",
+            {"scope": out.chat_id, "ids": ids, "token": out.key},
+            timeout=_COMPANION_TIMEOUT,
         )
         if out.ledger
         else None
@@ -935,7 +923,7 @@ async def run_proactive(
     state = bound_state(context)
 
     # 账本开着的范围（xiaoqing_companion 不在时没有）：私聊只找这些人，这些会话才记节律、才有素材
-    listed = await _companion_call(context, "enabled_scopes", {})
+    listed = await companion_call(context, "enabled_scopes", {}, timeout=_COMPANION_TIMEOUT)
     on     = frozenset(listed.get("scopes") or ()) if listed else frozenset()
     groups = _target_groups(context, cfg.group_ids)
     people = sorted(scope for scope in on if is_private_scope(scope))

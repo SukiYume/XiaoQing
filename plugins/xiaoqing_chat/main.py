@@ -29,7 +29,6 @@ from .channel_admin import handle_channel
 from .chat_event import COMMAND_FORCED_EVENT_KEY
 from .chat_history import read_history  # noqa: F401 - agent 经 chat.history 服务调用
 from .chat_runtime import (
-    ai_route_context,
     chat_lock,
     configured_bot_name,
     load_runtime,
@@ -49,10 +48,10 @@ from .handlers import (
     handle_smalltalk,
     observe_message,  # noqa: F401 - Core 按名称调用观察入口
     observe_outgoing_action,  # noqa: F401
+    plan_today,
 )
 from .life import proactive
-from .life.daily_life import ensure_today
-from .life.online import probe_online_life, sync_life_memes
+from .life.online import sync_life_memes
 from .life.proactive_private import consider_private
 from .life.watch_requests import report_watched, run_followups, waiting_for
 from .media.loading import run_media_blocking
@@ -198,17 +197,8 @@ async def scheduled_daily_life(context: PluginContextProtocol) -> list[Scheduled
     """每天早上安排角色今天的生活小事。"""
 
     runtime = load_runtime(context)
-    if not runtime.cfg.life.enable_daily_life:
-        return []
-    card = runtime.cfg.personality.card
-    await ensure_today(
-        store       = bound_state(context).daily_life,
-        persona     = card.facts(configured_bot_name(context)),
-        routine     = card.routine,
-        secrets     = ai_route_context(context),
-        llm         = runtime.cfg.llm_config("reasoning"),
-        online_life = await probe_online_life(context, runtime),
-    )
+    if runtime.cfg.life.enable_daily_life:
+        await plan_today(context, runtime)
     return []
 
 
