@@ -4,7 +4,8 @@ Pendo 只按用户设置里的时区（``user_settings.timezone``）解释和显
 
 - 删掉日程（``items``）和日程集合（``event_collections``）各自的 ``timezone`` 列，时间戳本来就是 UTC，不改值；
 - 早期写入的导入导出记录时间（``transfer_logs.created_at``、``imported_bundles.imported_at``）不带偏移，
-  按该用户的时区读，换成 UTC。
+  按该用户的时区读，换成 UTC。这些值当时按服务器本地时间写入，服务器时区和用户时区不同时，换算后的
+  这几条记录会差出两个时区之差，只影响导入导出记录的显示。
 
 每个部署运行一次：停掉机器人，把数据库复制一份留作回退，然后在部署的源码目录运行::
 

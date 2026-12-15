@@ -4,8 +4,10 @@
 
 ### 升级须知
 
-- **Pendo 数据库要先离线迁移一次。** 停掉小青，备份 `data/pendo/pendo.db`，在源码目录运行 `python scripts/migrate_pendo_single_timezone.py data/pendo/pendo.db`，再启动新版本。脚本删掉日程和日程集合各自的 `timezone` 列，把早期写入的、不带偏移的导入导出记录时间换成 UTC，用法写在脚本开头；各部署迁移完后脚本从仓库删掉。之前导出的 Bundle 里日程和集合带 `timezone`，这一版导入时按未知字段报错。
+- **Pendo 数据库要先离线迁移一次。** 停掉小青，备份 `data/pendo/pendo.db`，在源码目录运行 `python scripts/migrate_pendo_single_timezone.py data/pendo/pendo.db`，再启动新版本。脚本删掉日程和日程集合各自的 `timezone` 列，把早期写入的、不带偏移的导入导出记录时间换成 UTC，用法写在脚本开头；各部署迁移完后脚本从仓库删掉。
+- **升级前导出的 Pendo Bundle 里，日程和日程集合导不进新版。** 它们带着 `timezone` 字段，导入时按未知字段报错；勾选“跳过校验错误的记录”时只导入其他类型。要留作备份的，升级后用新版重新导出一份。
 - **公开站点的端口只从配置读。** `plugin.json` 的 `web` 用 `"public": true` 声明公开站点，不再写 `port`。端口写在 `plugins.<插件>.web_port`，示例配置按登录站点的 `web.port` 往后排，观测站是 `12002`。没写端口时这个站点不启动，并记一条 `web.port_missing` 错误日志。
+- **手机上的 Scriptable 小组件脚本要换成这一版**，接口字段的变化见下面的“网页代码清理”。
 
 ### 变化
 
@@ -31,7 +33,7 @@
   - Pendo 去掉 `summary_only` 参数；增删改的返回不再带 `display_id`、`child_display_ids`，搜索不再带 `page`、`page_size`，日程详情不再带 `event_role`、`event_collection_kind`，同组日程由 `related_instances` 改为 `series`，每项多了 `id` 和标出当前这一次的 `current`。
   - Pendo 统计不再带 `range.granularity`、`ledger.totals.transfer` 和待办优先级行里的 `priority`；导入预检不再带 `files`、`bundle_id`、`counts.total_samples`；总览的本月支出只在 `month_summary` 里，最近账目和已完成待办只取页面显示的 5 条和 4 条，日记概览的最近条目是 4 条。
   - Pendo 的 `/items` 和搜索结果不再带 `timezone`、`end_time`、`reminder_rules`、`event_role`、`event_collection_kind`（日程页读自己的 `/events/*` 接口）。导出预览不再带 `total` 和 `selection.preset`，操作记录去掉 `offset` 参数。导入选项头 `X-Transfer-Options` 写错时统一返回 422 “Invalid import options”，`types` 为 `null` 表示全部类型。
-  - 小组件的摘要和日历条目只带小组件读的字段，`links` 只剩 `dashboard` 和 `events`；摘要去掉只给测试用的 `now` 参数。手机上的 Scriptable 脚本要换成这一版。
+  - 小组件的摘要和日历条目只带小组件读的字段，`links` 只剩 `dashboard` 和 `events`；摘要去掉只给测试用的 `now` 参数。
   - 观测站的 `api/archive` 不再带 `today`，每条经历多一个按凌晨 5 点换日算好的 `day`，`week[].episodes` 改名为 `week[].experiences`；旅行明信片的 `src` 是相对站点的地址。
 - Pendo 的笔记页和日记页共用同一套摘要卡、双栏布局和面板头部、主体样式。笔记页的面板说明行距与日记页一致，窄屏下也和日记页一样收紧摘要卡和面板内边距；日记页窄屏下当天日记的内边距同样收紧。
 - Pendo 只用用户设置里的时区，默认 `Asia/Shanghai`，可以在 `/pendo settings` 或网页的设置页修改。日程和日程集合不再各存一个时区，输入的时间、显示、“今天”和日期范围、重复日程、提醒、简报、统计、Widget 和导出都按这一个时区计算。改了时区后，已有记录的时刻不变，按新时区显示；原来单独设了其他时区的日程也按用户时区显示。导入的账目没写日期时按无效记录处理。
