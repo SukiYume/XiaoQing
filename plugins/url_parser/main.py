@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
@@ -136,7 +136,6 @@ async def _cache_preview_image(
             timeout_seconds               = REQUEST_TIMEOUT,
             max_bytes                     = MAX_IMAGE_BYTES,
             allowed_content_type_prefixes = ("image/",),
-            allowed_schemes               = ("http", "https"),
         )
         if fetched is None or not fetched.body:
             return None
@@ -174,7 +173,7 @@ async def _build_preview(url: str, context: PluginContextProtocol) -> Segments:
         else None
     )
     if not title and not description and image_path is None:
-        log.debug(LogEvent("preview.empty", host=urlsplit(url).hostname))
+        log.debug(LogEvent("preview.empty"))
         return []
 
     lines = [f"🔗 {title or '网页预览'}"]
@@ -185,7 +184,7 @@ async def _build_preview(url: str, context: PluginContextProtocol) -> Segments:
     if image_path is not None:
         response.append(image_segment(image_path))
 
-    log.info(LogEvent("preview.done", host=urlsplit(url).hostname, title_length=len(title)))
+    log.info(LogEvent("preview.done", title_length=len(title)))
     return response
 
 

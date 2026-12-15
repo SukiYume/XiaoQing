@@ -123,7 +123,6 @@ async def test_relative_preview_image_is_cached_and_reused(context, network):
     options = network.image.await_args.kwargs
     assert options["max_bytes"] == url_parser.MAX_IMAGE_BYTES
     assert options["allowed_content_type_prefixes"] == ("image/",)
-    assert options["allowed_schemes"] == ("http", "https")
 
 
 async def test_pages_without_metadata_return_no_preview(context, network):
@@ -150,11 +149,8 @@ async def test_unsafe_or_failed_optional_image_keeps_text_preview(context, netwo
     assert len(result) == 1 and result[0]["type"] == "text"
 
 
-@pytest.mark.parametrize(
-    "url",
-    [pytest.param("https://example.test/" + "x" * url_parser.MAX_INPUT_URL_LENGTH, id="overlong")],
-)
-async def test_invalid_input_url_is_rejected_before_network(context, network, url: object):
+async def test_overlong_input_url_is_rejected_before_network(context, network):
+    url = "https://example.test/" + "x" * url_parser.MAX_INPUT_URL_LENGTH
     assert await url_parser.handle(PluginRequest(text=url), context) == []
     network.page.assert_not_awaited()
 
