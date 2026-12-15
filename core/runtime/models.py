@@ -241,13 +241,15 @@ class PluginServiceManifest(BaseModel):
 
 
 class PluginWebManifest(BaseModel):
-    """插件的网页。写 ``path`` 和 ``title`` 的挂在登录站点里，写 ``port`` 的用自己的端口公开。"""
+    """插件的网页。写 ``path`` 和 ``title`` 的挂在登录站点里；写 ``public`` 的不用登录，端口由 Core 分配。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    app  : str  # 入口模块里的函数：``create(context)`` 返回 ASGI 应用
-    path : str | None = None  # 登录站点里的位置，例如 ``/`` 或 ``/xiaoqing``
-    port : int | None = Field(default=None, ge=1, le=65535)  # 可用 plugins.<插件>.web_port 覆盖
+    app   : str  # 入口模块里的函数：``create(context)`` 返回 ASGI 应用
+    path  : str | None = None  # 登录站点里的位置，例如 ``/`` 或 ``/xiaoqing``
+    public: bool       = (
+        False  # 公开站点，默认依次用 web.port 之后的端口，plugins.<插件>.web_port 可以指定
+    )
     title: str = ""  # 其他登录站点的导航里显示的名字
     hint : str = ""  # 导航里名字下面的一句说明
 
@@ -269,8 +271,8 @@ class PluginWebManifest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_kind(self) -> "PluginWebManifest":
-        if (self.path is None) == (self.port is None) or bool(self.path) != bool(self.title):
-            raise ValueError("web needs either a path with a title or a port")
+        if (self.path is None) != self.public or bool(self.path) != bool(self.title):
+            raise ValueError("web needs either a path with a title or public: true")
         return self
 
 

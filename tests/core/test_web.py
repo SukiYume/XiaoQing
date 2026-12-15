@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import functools
-import json
 import socket
 
 import pytest
@@ -140,11 +139,12 @@ async def test_login_codes_go_only_to_people_core_has_identified(tmp_path):
 async def test_sites_listen_while_the_bot_runs_and_a_busy_port_stops_nothing_else(
     temp_app_root, unused_tcp_port_factory
 ):
-    login, public = unused_tcp_port_factory(), unused_tcp_port_factory()
-    app = configured_app(
+    # 公开站点用登录端口之后的那个端口
+    login  = unused_tcp_port_factory()
+    public = login + 1
+    app    = configured_app(
         temp_app_root,
-        web     = {"enabled": True, "host": "127.0.0.1", "port": login, "secure_cookie": False},
-        plugins = {"station": {"web_port": public}},
+        web={"enabled": True, "host": "127.0.0.1", "port": login, "secure_cookie": False},
     )
     await load_test_plugin(app, "pages", SITE, web={"app": "create", "path": "/", "title": "页"})
     await load_test_plugin(
@@ -153,7 +153,7 @@ async def test_sites_listen_while_the_bot_runs_and_a_busy_port_stops_nothing_els
         "def create(context):\n    raise RuntimeError\n",
         web={"app": "create", "path": "/broken", "title": "坏"},
     )
-    await load_test_plugin(app, "station", SITE, web={"app": "create", "port": 12002})
+    await load_test_plugin(app, "station", SITE, web={"app": "create", "public": True})
 
     async with ClientSession() as client:
         with socket.create_server(("127.0.0.1", login)):
@@ -174,15 +174,13 @@ async def test_sites_listen_while_the_bot_runs_and_a_busy_port_stops_nothing_els
                 await client.get(f"http://127.0.0.1:{port}/name")
 
 
-async def test_a_public_site_uses_the_manifest_port_without_any_plugin_settings(
-    temp_app_root, unused_tcp_port
-):
-    path   = temp_app_root / "config/config.json"
-    config = json.loads(path.read_text("utf-8"))
-    config.pop("plugins", None)
-    path.write_text(json.dumps({**config, "web": {"enabled": True}}), "utf-8")
-    app = XiaoQingApp(temp_app_root)
-    await load_test_plugin(app, "station", SITE, web={"app": "create", "port": unused_tcp_port})
+async def test_a_configured_web_port_wins_over_the_default(temp_app_root, unused_tcp_port):
+    app = configured_app(
+        temp_app_root,
+        web     = {"enabled": True, "host": "127.0.0.1", "secure_cookie": False},
+        plugins = {"station": {"web_port": unused_tcp_port}},
+    )
+    await load_test_plugin(app, "station", SITE, web={"app": "create", "public": True})
     await app.web.start()
     async with (
         ClientSession() as client,
@@ -205,10 +203,10 @@ def test_exposed_login_needs_a_secure_cookie():
         {"app": "create", "path": "/x"},
         {"app": "create", "path": "/session", "title": "x"},
         {"app": "create", "path": "/a/b", "title": "x"},
-        {"app": "create", "path": "/x", "title": "x", "port": 1},
-        {"app": "_create", "port": 1},
+        {"app": "create", "path": "/x", "title": "x", "public": True},
+        {"app": "_create", "public": True},
     ],
 )
-def test_manifest_accepts_only_a_login_site_or_a_public_port(web):
+def test_manifest_accepts_only_a_login_site_or_a_public_site(web):
     with pytest.raises(ValidationError):
         PluginManifest(name="pages", web=web)

@@ -3,26 +3,15 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
 
 from core.sdk.interfaces import PluginPrincipal
-from plugins.pendo.config import PendoConfig
 from plugins.pendo.services.db import Database
 from plugins.pendo.web.server import create_app
 from plugins.pendo.web.services import demo_space as demo_space_module
 from tests.helpers.pendo_test_support import insert_item, reject_inserts
-
-
-@pytest.fixture(autouse=True)
-def reset_pendo_config_state() -> Iterator[None]:
-    """隔离每个用例修改的进程内演示限流状态。"""
-
-    demo_space_module._DEMO_REQUESTS.clear()
-    yield
-    demo_space_module._DEMO_REQUESTS.clear()
 
 
 @pytest.fixture()
@@ -108,20 +97,8 @@ def test_demo_auth_endpoint_creates_seeded_demo_space(web, db):
     assert settings["settings_json"]["daily_briefing_enabled"] is False
 
 
-def test_demo_creation_enforces_per_client_rate_limit(db):
-    """同一客户端在滚动一小时窗口内不得超过配置的创建次数。"""
-
-    for _ in range(PendoConfig.WEB_DEMO_REQUESTS_PER_HOUR):
-        demo_space_module.create_demo_session(db, client_key="test-client")
-
-    with pytest.raises(demo_space_module.DemoCapacityError, match="rate limit"):
-        demo_space_module.create_demo_session(db, client_key="test-client")
-
-
-def test_demo_seed_failure_removes_partial_owner_and_does_not_consume_rate_limit(
-    db,
-):
-    """模板写入失败时应回滚演示所有者，且失败请求不计入限流。"""
+def test_demo_seed_failure_removes_partial_owner(db):
+    """模板写入失败时应回滚演示所有者。"""
 
     conn          = db.get_connection()
     owners_before = conn.execute("SELECT COUNT(*) FROM user_settings").fetchone()[0]
@@ -129,7 +106,7 @@ def test_demo_seed_failure_removes_partial_owner_and_does_not_consume_rate_limit
     reject_inserts(db, "items", "seed failed")
 
     with pytest.raises(sqlite3.DatabaseError, match="seed failed"):
-        demo_space_module.create_demo_session(db, client_key="failed-client")
+        demo_space_module.create_demo_session(db)
 
     assert conn.execute("SELECT COUNT(*) FROM user_settings").fetchone()[0] == owners_before
     assert conn.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0

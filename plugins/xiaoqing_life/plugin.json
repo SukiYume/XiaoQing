@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "description": "小青自己的网上生活：按作息和兴趣上网，学流行语、表达方式和梗图，供聊天取用",
   "author": "XiaoQing",
-  "web": {"app": "create_web", "port": 12002},
+  "web": {"app": "create_web", "public": true},
   "forget": "forget",
   "uses_services": [
     "memory.record",

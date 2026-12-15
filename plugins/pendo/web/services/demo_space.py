@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import threading
 import uuid
-from collections import deque
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
@@ -30,12 +29,11 @@ _DATETIME_FIELDS     : Final = (
     "last_viewed",
     "deleted_at",
 )
-_DEMO_CREATE_LOCK                          = threading.Lock()
-_DEMO_REQUESTS: dict[str, deque[datetime]] = {}
+_DEMO_CREATE_LOCK = threading.Lock()
 
 
 class DemoCapacityError(RuntimeError):
-    """匿名演示请求超过速率或活动会话容量时抛出。"""
+    """同时存在的演示空间已满时抛出。"""
 
 
 def _is_demo_owner(owner_id: str) -> bool:
@@ -183,28 +181,12 @@ def _seed_demo_items(db: Database, owner_id: str, now: datetime) -> None:
     db.batch_insert_items(items, owner_id)
 
 
-def _recent_demo_requests(client_key: str, now: datetime) -> deque[datetime]:
-    """清理所有过期限流桶，并返回该客户端一小时窗口内的请求时刻。"""
-
-    cutoff = now - timedelta(hours=1)
-    for key, request_times in tuple(_DEMO_REQUESTS.items()):
-        while request_times and request_times[0] <= cutoff:
-            request_times.popleft()
-        if not request_times:
-            del _DEMO_REQUESTS[key]
-
-    return _DEMO_REQUESTS.get(client_key, deque())
-
-
-def create_demo_session(db: Database, *, client_key: str) -> str:
-    """在容量和单客户端速率限制内创建隔离、带样例数据的演示空间，返回它的所有者编号。"""
+def create_demo_session(db: Database) -> str:
+    """在容量以内创建隔离、带样例数据的演示空间，返回它的所有者编号。"""
 
     now = datetime.now()
     with _DEMO_CREATE_LOCK:
         purge_expired_demo_users(db)
-        request_times = _recent_demo_requests(client_key, now)
-        if len(request_times) >= PendoConfig.WEB_DEMO_REQUESTS_PER_HOUR:
-            raise DemoCapacityError("Demo creation rate limit exceeded; please try again later")
         conn   = db.get_connection()
         active = conn.execute(
             "SELECT COUNT(*) FROM user_settings WHERE user_id LIKE ?", (f"{_DEMO_PREFIX}%",)
@@ -232,7 +214,5 @@ def create_demo_session(db: Database, *, client_key: str) -> str:
         except Exception:
             purge_demo_owner(db, owner_id)
             raise
-        request_times.append(now)
-        _DEMO_REQUESTS[client_key] = request_times
 
     return owner_id

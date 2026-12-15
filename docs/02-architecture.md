@@ -409,7 +409,7 @@ Core 每 15 分钟检查一次要不要上网，并按北京时间在每个整�
 
 - 每轮回复前，聊天插件会挑一两点和话题相关的经历，放进给模型的提示词。超时、报错、功能关闭或插件不在时，就当作没有。
 - 请求不含用户 ID 与群号。数据只和小青自己有关，所以不按用户身份限制，系统主体也可以使用。只有调用方在 `uses_services` 中声明需要这项服务，Core 才提供 `capabilities.life_context`。
-- 小青观测站是 `xiaoqing_life` 在 `plugin.json` 里声明的公开网页，不需要登录。Core 的网页服务在 `plugins.xiaoqing_life.web_port`（默认 12002）端口上提供它，监听地址取 `web.host`，随应用启动和停止。即使关闭生活模拟，网站仍会展示已有记录。
+- 小青观测站是 `xiaoqing_life` 在 `plugin.json` 里声明的公开网页，不需要登录。Core 的网页服务在登录站点之后的端口上提供它（默认 12002，可用 `plugins.xiaoqing_life.web_port` 指定），监听地址取 `web.host`，随应用启动和停止。即使关闭生活模拟，网站仍会展示已有记录。
 - 旅行明信片由定时任务通过 `codex.travel_postcards` 交给 Codex 绘制。定时入口只登记后台任务，等待 Codex 时，不会一直占用两个插件的执行名额。
 
 ### 统一记忆

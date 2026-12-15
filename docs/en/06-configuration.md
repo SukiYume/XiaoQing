@@ -342,7 +342,7 @@ If `enable_plugin_schedules` is `false` at startup, user tasks are not put into 
 
 ### Web service
 
-Core serves the web pages of Pendo, the "小青" (XiaoQing) page, and the XiaoQing observatory. A plugin declares its site in the `web` section of `plugin.json`. A site with a `path` needs a login, and all such sites share one port and one login. A site with a `port` is public and has its own port, which `plugins.<plugin_name>.web_port` can override.
+Core serves the web pages of Pendo, the "小青" (XiaoQing) page, and the XiaoQing observatory. A plugin declares its site in the `web` section of `plugin.json`. A site with a `path` needs a login, and all such sites share one port and one login. A site with `public` is public and has a port of its own: by default the ports after `web.port` in turn, or the one set in `plugins.<plugin_name>.web_port`.
 
 ```json
 {
@@ -357,7 +357,7 @@ Core serves the web pages of Pendo, the "小青" (XiaoQing) page, and the XiaoQi
 | `web.port` | `12001`, `1..65535` | Port for pages that need a login. Pendo is at `/` and the XiaoQing page is at `/xiaoqing/` |
 | `web.secure_cookie` | `false` | Whether to add Secure to the login cookie. This tells browsers to send it only over a secure connection. Set it to `true` when you deploy with HTTPS |
 
-If a port is in use, only the pages on it are unavailable and chat keeps working. The reason is logged as `web.start_failed`. A site that cannot be built logs `web.site_failed`, and two sites that declare the same path log `web.path_taken`. XiaoQing keeps running in each case. The observatory's port is `plugins.xiaoqing_life.web_port`, default `12002`, range `1..65535`.
+If a port is in use, only the pages on it are unavailable and chat keeps working. The reason is logged as `web.start_failed`. A site that cannot be built logs `web.site_failed`, and two sites that declare the same path log `web.path_taken`. XiaoQing keeps running in each case. The observatory uses the port after `web.port` (`12002`) unless `plugins.xiaoqing_life.web_port` sets one, range `1..65535`.
 
 > [!WARNING]
 > If `web.host` is not a loopback address, `web.secure_cookie` must be `true`. Otherwise the configuration is rejected and XiaoQing does not start. For access over a local network or the public internet, use a TLS reverse proxy. `secure_cookie` does not encrypt the connection.

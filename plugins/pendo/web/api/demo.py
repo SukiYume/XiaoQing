@@ -34,9 +34,8 @@ def create_demo(
 
     if not request.app.state.demo_enabled:
         raise HTTPException(status_code=404, detail="Demo mode is disabled")
-    client = request.client.host if request.client else "unknown"
     try:
-        owner_id = create_demo_session(db=db, client_key=client)
+        owner_id = create_demo_session(db)
     except DemoCapacityError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     response.set_cookie(

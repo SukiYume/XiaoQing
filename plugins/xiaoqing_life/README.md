@@ -202,7 +202,7 @@
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | `false` | 总开关。关闭时，定时任务不做事，`turn_context` 返回 `None` |
-| `web_port` | `12002` | [观测站](#小青观测站)的端口，必须是 `1`–`65535` 的整数；填错或被占用时观测站不启动，并记一条错误日志 |
+| `web_port` | `web.port` 的下一个 | [观测站](#小青观测站)的端口，必须是 `1`–`65535` 的整数；填错或被占用时观测站不启动，并记一条错误日志 |
 | `live2d_widget_url` | 空 | 观测站每个页面末尾加载的 Live2D 挂件脚本地址。留空时不加载。这个脚本和观测站同源运行，只填你信任的地址 |
 | `travel_enabled` | `true` | 是否制作每天的旅行明信片。`enabled` 也要打开才会画 |
 | `sources` | 除 `baidu_hot` 外全开 | 各内容来源的开关：`bili_popular`、`bili_ranking`、`bili_search`、`bili_comments`、`zhihu_hot`、`weibo_hot`、`baike_lookup`、`wiki_read`（读取维基）、`bili_subtitles`（尝试读取字幕，没有时转写语音）、`baidu_hot` |
@@ -442,7 +442,7 @@ B 站排行和搜索有时返回 `-352` 或 HTTP 412。插件记录来源失败�
 
 主程序加载本插件后，Core 会提供一个公开的网站。你可以打开默认的[本机观测站](http://127.0.0.1:12002/)，也可以直接进入有角色互动的[生活直播间](http://127.0.0.1:12002/live)。
 
-网站只展示已经保存的内容，没有登录页面。端口由 `config/config.json` 的 `plugins.xiaoqing_life.web_port` 设置，默认 `12002`；能从哪里访问由[网页服务](../../docs/06-configuration.md#网页服务)的 `web.host` 决定，默认只允许本机；`web.enabled` 设为 `false` 时所有网页都不提供。修改后重启主程序生效。即使 `enabled` 已关闭，你仍可以看旧内容；这个开关控制的是新内容是否产生。
+网站只展示已经保存的内容，没有登录页面。端口默认是 `web.port` 的下一个（`12002`），也可以用 `config/config.json` 的 `plugins.xiaoqing_life.web_port` 指定；能从哪里访问由[网页服务](../../docs/06-configuration.md#网页服务)的 `web.host` 决定，默认只允许本机；`web.enabled` 设为 `false` 时所有网页都不提供。修改后重启主程序生效。即使 `enabled` 已关闭，你仍可以看旧内容；这个开关控制的是新内容是否产生。
 
 **页面和接口**
 

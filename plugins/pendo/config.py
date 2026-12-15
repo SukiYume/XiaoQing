@@ -69,7 +69,6 @@ class PendoConfig:
     WEB_WIDGET_TOKEN_EXPIRE_SECONDS = 365 * 24 * 60 * 60
     WEB_DEMO_EXPIRE_HOURS           = 6
     WEB_DEMO_MAX_ACTIVE_SESSIONS    = 20
-    WEB_DEMO_REQUESTS_PER_HOUR      = 3
 
 
 # 日记模板配置
