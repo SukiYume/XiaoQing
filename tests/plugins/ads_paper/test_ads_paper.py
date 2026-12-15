@@ -1113,7 +1113,7 @@ async def test_daily_offers_without_a_ledger_or_token_change_nothing(tmp_path, s
     )
     companion = {
         "not_declared" : None,
-        "plugin_absent": absent_companion("ads_paper"),
+        "plugin_absent": absent_companion(),
         "ledgers_off"  : harness.service("ads_paper"),
         "no_token"     : harness.service("ads_paper"),
     }[setup]

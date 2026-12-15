@@ -373,7 +373,7 @@ class TestCompanionMaterial:
         harness = CompanionHarness(tmp_path / "companion")
         companion, installed = {
             "not_declared" : (None, ["pendo"]),
-            "plugin_absent": (absent_companion("pendo"), ["pendo"]),
+            "plugin_absent": (absent_companion(), ["pendo"]),
             "ledger_off"   : (harness.service("pendo"), ["pendo", "xiaoqing_companion"]),
         }[setup]
         insert_item(

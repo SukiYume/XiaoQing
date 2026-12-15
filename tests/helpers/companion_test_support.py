@@ -79,7 +79,7 @@ class CompanionHarness:
         return list(self.ledger(scope)["inbox"])
 
 
-def absent_companion(caller: str) -> SimpleNamespace:
+def absent_companion() -> SimpleNamespace:
     """声明了 ``companion.offer``，xiaoqing_companion 装了但没有加载：和 Core 一样，每次调用都抛出异常。"""
 
     async def unavailable(_payload: dict[str, Any]) -> Any:
