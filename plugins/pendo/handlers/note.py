@@ -60,12 +60,6 @@ _MALFORMED_METADATA_SUFFIX_RE: Final = re.compile(
 )
 
 
-class NoteExplicitFields(TypedDict):
-    category  : bool
-    tags      : bool
-    references: bool
-
-
 class NoteMetadata(TypedDict):
     text         : str
     category     : str | None
@@ -74,14 +68,13 @@ class NoteMetadata(TypedDict):
 
 
 class ParsedNoteText(TypedDict):
-    title            : str
-    content          : str
-    category         : str
-    tags             : list[str]
-    reference_ids    : list[str]
-    _title_explicit  : bool
-    _content_provided: bool
-    _explicit_fields : NoteExplicitFields
+    """笔记命令里写明的字段；没写的是空值，标题不写时由正文得到。"""
+
+    title        : str
+    content      : str
+    category     : str
+    tags         : list[str]
+    reference_ids: list[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,32 +194,18 @@ class NoteHandler(DbOpsMixin):
         - title:标题\n正文多行... cat:xxx #tag1 #tag2
         - 内容 title:标题 cat:xxx #tag1 #tag2
         """
-        meta         = self._extract_note_metadata(text)
-        content_text = meta["text"]
-        title, content_text = self._split_explicit_title(content_text)
-        explicit_title = bool(title)
+        meta = self._extract_note_metadata(text)
+        title, content_text = self._split_explicit_title(meta["text"])
         if not title:
             title, content_text = self._extract_inline_title_token(content_text)
-            explicit_title = bool(title)
 
         # 没有显式的 title 时标题由正文得到，正文完整保留（长提示词、长摘录也能一次存下）。
-        content_provided = bool(content_text.strip())
-        if not title:
-            title = derive_title(content_text)
-
         return {
-            "title"            : title,
-            "content"          : content_text,
-            "category"         : meta["category"] or "",
-            "tags"             : meta["tags"],
-            "reference_ids"    : meta["reference_ids"],
-            "_title_explicit"  : explicit_title,
-            "_content_provided": content_provided,
-            "_explicit_fields" : {
-                "category"  : bool(meta["category"]),
-                "tags"      : bool(meta["tags"]),
-                "references": bool(meta["reference_ids"]),
-            },
+            "title"        : title or "",
+            "content"      : content_text,
+            "category"     : meta["category"] or "",
+            "tags"         : meta["tags"],
+            "reference_ids": meta["reference_ids"],
         }
 
     @staticmethod
@@ -663,24 +642,22 @@ class NoteHandler(DbOpsMixin):
     def _build_edit_updates(note: NoteItem, parsed: ParsedNoteText) -> dict[str, Any]:
         """只组装用户明确提供的字段。"""
         updates: dict[str, Any] = {}
-        explicit_fields         = parsed["_explicit_fields"]
-
-        current_content = note.content or ""
-        if parsed["_title_explicit"]:
+        current_content         = note.content or ""
+        if parsed["title"]:
             updates["title"] = parsed["title"]
-        elif parsed["_content_provided"] and (note.title or "") in {
+        elif parsed["content"] and (note.title or "") in {
             derive_title(current_content),
             current_content,
         }:
             # 标题本来就是由正文得到的，跟着新正文走；单独起过标题的笔记只换正文。
-            updates["title"] = parsed["title"]
-        if parsed["_content_provided"]:
+            updates["title"] = derive_title(parsed["content"])
+        if parsed["content"]:
             updates["content"] = parsed["content"]
-        if explicit_fields["category"]:
+        if parsed["category"]:
             updates["category"] = parsed["category"]
-        if explicit_fields["tags"]:
+        if parsed["tags"]:
             updates["tags"] = parsed["tags"]
-        if explicit_fields["references"]:
+        if parsed["reference_ids"]:
             updates["related_items"] = [*note.related_items, *parsed["reference_ids"]]
         return updates
 
