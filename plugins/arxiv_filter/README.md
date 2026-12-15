@@ -18,7 +18,7 @@
 python -m pip install ".[arxiv-ml]"
 ```
 
-这些依赖（`requests`、`bs4`、`torch` 等）在 Manifest（插件的 `plugin.json`）中都是可选的。没有安装时，插件仍会加载，但 `/arxiv` 会提示无法加载依赖，并给出安装命令。
+这些依赖在 Manifest（插件的 `plugin.json`）中都是可选的，没有安装时插件仍会加载。缺少 `requests`、`bs4`、`pandas` 或 `numpy` 时，`/arxiv` 回复无法加载模型或依赖，并给出安装命令。缺少模型推理才用到的 `torch`、`transformers`、`sentence_transformers`、`joblib` 或 `sklearn` 时，回复 `操作失败：缺少依赖 <模块>，请联系管理员`。
 
 ---
 
@@ -34,7 +34,7 @@ python -m pip install ".[arxiv-ml]"
 | `/arxiv help` | 查看插件帮助 |
 | `/arxiv feedback <序号\|arXiv 编号> <相关\|不相关>` | 标记一篇已经筛选出的论文 |
 
-`/arxiv` 也可以写成 `/论文`，`help` 可以写成 `帮助`，`feedback` 可以写成 `反馈`。判断也可以写 `relevant` 或 `irrelevant`。完整参数和错误示例可以用 `/help arxiv_filter` 查看。
+`/arxiv` 也可以写成 `/论文`，`help` 可以写成 `帮助`，`feedback` 可以写成 `反馈`。判断也可以写 `relevant` 或 `irrelevant`。`/help arxiv_filter` 列出子命令，`/help arxiv feedback` 显示反馈命令的用法和正确、错误示例，`/arxiv` 本身的示例用 `/help json arxiv_filter` 查看。
 
 ---
 
@@ -138,7 +138,7 @@ python -m pip install ".[arxiv-ml]"
 
 如果没有目标群，例如只使用私聊，插件不会推送列表。上一节的账本规则至少选出一个人或群时，定时检查仍会筛选论文并提交素材，再根据账本答复记录当天状态。此时不会请 Codex 写摘要，也不会发送停更通知。没有任何账本要接收素材时，直接跳过检查。
 
-为了避免同一天重复推送，每次检查开始前都会先取得当天的发送权，重新提交素材时也一样。读取日期失败、模型运行失败或任务取消时，发送权会释放，后续检查可以继续处理同一天的列表。
+为了避免同一天重复推送，每次检查开始前都会先取得当天的发送权，重新提交素材时也一样。读取日期失败或任务取消时，发送权会释放。列表已是今天、但模型加载或运行失败时，这次检查把错误提示发到目标群，再释放发送权。释放后，后续检查继续处理同一天的列表。
 
 ---
 
@@ -278,14 +278,16 @@ data/arxiv_filter/
 | 步骤 | 做什么 | 输出 |
 |---|---|---|
 | `step1_extract_positive_ids.py` | 扫描 `APOD_ROOT` 环境变量指向的笔记目录（运行前先设置它）里所有 `AstroPH-*.md` 笔记，把 `arxiv.org/abs` 或 `arxiv.org/pdf` 链接里的 arXiv 编号当作正样本，把 `## YYYY-MM-DD` 标题的最早和最晚日期当作日期范围。任何一份笔记读不出来都会停止，不发布缩减后的正样本 | `positive_ids.csv`、`date_range.json` |
-| `step2_fetch_all_astro_ph.py` | 通过 arXiv API 按月抓取日期范围内的 astro-ph 论文，每次请求间隔 3 秒，单次最多重试 5 次 | `monthly/<YYMM>.json`，抓取中断时有 `monthly/<YYMM>.partial.json` 断点 |
+| `step2_fetch_all_astro_ph.py` | 通过 arXiv API 按月抓取日期范围内的 astro-ph 论文，每次请求间隔 3 秒。一个请求最多尝试 5 次（含第一次），失败后依次等待 10、20、30、40 秒，5 次都失败时这个月停在断点，下次运行从断点续传 | `monthly/<YYMM>.json`，抓取中断时有 `monthly/<YYMM>.partial.json` 断点 |
 | `step3_build_dataset.py` | 合并月度缓存，把正样本编号对应的论文标为 `label=1`，其余为 `0`。不在月度缓存里的正样本用 arXiv API 补取，摘要缓存在 `abstract_cache.json`。摘要不超过 10 个字符的记录会被丢掉，任何一个正样本缺失都会停止 | `arxiv_papers_with_abstract.csv`，列为 `arXiv ID`、`Title`、`Abstract`、`label` |
+
+`step2` 请求 arXiv API 时使用自带的 User-Agent，设置可选的环境变量 `ARXIV_USER_AGENT` 可以换成你自己的。
 
 每个月的缓存包含 `papers`、`query_range` 和 `completed`。`query_range` 是完整的查询时间范围，断点也保存同样的范围；`completed` 记录这个月是否已经全部抓取。已经过去的月份在 `query_range` 与当前日期范围一致且 `completed` 为真时直接使用缓存，当月每次运行都会重新抓取。修改 `date_range.json` 后，范围不一致的月份会重新抓取。`step3` 只合并范围一致、已经抓取完成的缓存，缺少完整结果时会要求你重新运行 `step2`。
 
 ### 训练
 
-在仓库根目录运行脚本，例如 `python plugins/arxiv_filter/train_model/bert_model/arxiv_class.py`。`arxiv_class.py`、`knn_arxiv.py` 和 `multi_interest_arxiv.py` 在验证集上按 F-beta（`beta` 默认 2.0，偏向召回）选出阈值，`arxiv_title_class.py` 按 argmax 判定，阈值固定为 0.5。阈值写进产物里的 `training_config.json`，字段是 `optimal_threshold`：
+在仓库根目录运行脚本，例如 `python plugins/arxiv_filter/train_model/bert_model/arxiv_class.py`。`arxiv_class.py`、`knn_arxiv.py` 和 `multi_interest_arxiv.py` 在验证集上按 F-beta（`beta` 默认 2.0，偏向召回）选出阈值，其中 `knn_arxiv.py` 和 `multi_interest_arxiv.py` 选出的阈值低于下限时抬到下限，下限分别是 0.30 和 0.40。`arxiv_title_class.py` 按 argmax 判定，阈值固定为 0.5。阈值写进产物里的 `training_config.json`，字段是 `optimal_threshold`：
 
 | 脚本 | 模型 | 默认输出目录 |
 |---|---|---|

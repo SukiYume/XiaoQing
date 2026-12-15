@@ -15,7 +15,7 @@ NASA 每天发布一张天文图片或一段视频，并附上天文学家写的
 ## 使用条件
 
 - 命令支持群聊与私聊。
-- 必需依赖为 Beautiful Soup（`bs4`），随 `python -m pip install -e ".[plugins]"` 安装。缺少时插件不会加载，日志记录缺失的模块名。
+- 必需依赖为 Beautiful Soup（`bs4`），随 `python -m pip install -e ".[plugins]"` 安装。缺少时插件不会加载，启动日志有一条 `plugin.load.failed`。
 - 运行小青的机器需要能访问 NASA 的 APOD 页面和图片主机，主机清单见“配置与调度”。
 
 ---
@@ -29,7 +29,7 @@ NASA 每天发布一张天文图片或一段视频，并附上天文学家写的
 
 `/每日一天文图` 等同于 `/apod`，`/apod 帮助` 等同于 `/apod help`。`/apod` 后面不带日期或关键词，其他参数会得到“未知命令”的提示。默认读取的页面是 NASA 当前的 APOD 页面 `https://science.nasa.gov/apod/`。
 
-完整参数与错误样例可通过 `/help apod` 查看。
+`/help apod` 只列出 `help` 子命令，`/apod` 本身的用法和错误样例用 `/help json apod` 查看。
 
 ---
 
@@ -51,11 +51,11 @@ NASA 每天发布一张天文图片或一段视频，并附上天文学家写的
 
 | 字段 | 作用 |
 |---|---|
-| `url` | 要读取的页面，默认是 NASA Science 的 APOD 首页 |
+| `url` | 要读取的页面，必须是 HTTPS 地址，默认是 NASA Science 的 APOD 首页 |
 | `allowed_hosts` | 除内置主机外，还允许访问的可信主机 |
 | `offer_scopes` | 收每日天文图的主动素材账本，默认 `[]`，不递 |
 
-插件默认只访问三个内置主机：页面主机 `science.nasa.gov`、图片主机 `assets.science.nasa.gov` 和旧页面主机 `apod.nasa.gov`。管理员指定的其他页面都按配置地址读取。
+插件默认只访问三个内置主机：页面主机 `science.nasa.gov`、图片主机 `assets.science.nasa.gov` 和旧页面主机 `apod.nasa.gov`。`url` 指向其他主机时，要把这个主机加进 `allowed_hosts`，否则回复 `❌ APOD 网络安全检查失败，请检查 DNS、代理或 allowed_hosts 配置`。页面里的图片也只从内置主机和 `allowed_hosts` 下载，其他主机上的图片会被跳过。
 
 ### 推送到群
 

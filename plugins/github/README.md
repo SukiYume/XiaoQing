@@ -15,7 +15,7 @@
 ## 使用条件
 
 - 命令支持群聊与私聊。
-- 必需依赖为 `beautifulsoup4`（模块名 `bs4`），随 `python -m pip install -e ".[plugins]"` 安装。缺少时插件不会加载，日志记录缺失的模块名。
+- 必需依赖为 `beautifulsoup4`（模块名 `bs4`），随 `python -m pip install -e ".[plugins]"` 安装。缺少时插件不会加载，启动日志有一条 `plugin.load.failed`。
 - 运行小青的机器需要能访问 `https://github.com`，也可以通过代理访问，见“可选代理”。
 - 定时推送需要至少一个目标群，配置方式见“定时任务与历史”。
 
@@ -31,7 +31,7 @@
 | `/github monthly` | 查看每月趋势 |
 | `/github help` | 显示本地帮助 |
 
-`h` 和 `帮助` 是 `help` 的别名。每次只能写一个时间范围，全部参数最多 64 个字符。
+`/gh` 和 `/trending` 与 `/github` 相同，`h` 和 `帮助` 是 `help` 的别名。每次只能写一个时间范围，全部参数最多 64 个字符。
 
 ---
 

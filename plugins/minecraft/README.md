@@ -104,7 +104,7 @@ rcon.password=replace-with-a-strong-password
 | `host` | 主机名或 IP，不能含空格或控制字符，最长 253 个字符 |
 | `port` | 1～65535 的整数，默认 25575 |
 | RCON 密码 | 只能写在 `config/secrets.json` 的同名项中，UTF-8 上限 4096 字节 |
-| `log_file` | 空字符串表示不转发日志；相对路径以 `plugins/minecraft/` 为基准 |
+| `log_file` | 字符串，最长 4096 个字符，不能含 NUL，首尾不能有空白。空字符串表示不转发日志；相对路径以 `plugins/minecraft/` 为基准 |
 
 `log_file` 必须是 Bot 主机能读取的文件。连接时如果打不开这个文件，Bot 会提示“配置路径不可用，已仅连接 RCON”，服务器命令仍能正常使用。
 

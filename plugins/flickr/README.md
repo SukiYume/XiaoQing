@@ -73,7 +73,7 @@ Key 会留在聊天记录中，发送前请查看 [Bot Core 的 Secret 管理](.
 | `info` | `详情`、`信息` |
 | `help` | `帮助`、`?` |
 
-完整参数与错误样例可通过 `/help flickr` 查看。
+`/help flickr` 列出子命令，`/help flickr search` 这样写到具体子命令时，显示它的完整参数和正确、错误样例。
 
 ### 今日精选
 

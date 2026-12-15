@@ -11,7 +11,7 @@
 ## 使用条件
 
 - `search`、`author`、`abstract`、`stats`、`journal`、`cite`、`cite-network`、`related`、`summarize`、`daily` 和 `ref_add` 都需要 SciX API Token。你可以在 [SciX 账户设置](https://scixplorer.org/user/settings/token)生成，原 NASA ADS Token 也可以使用。`note`、`writing`、`topics`、`deadline`、`me`、`refs` 只读写本地资料，不需要 Token。
-- `aiohttp` 用来发送 HTTP 请求，随基础安装一起安装。缺少它时插件不会加载，日志会写明缺少哪个模块。
+- `aiohttp` 用来发送 HTTP 请求，随基础安装一起安装。缺少它时插件不会加载，启动日志有一条 `plugin.load.failed`。
 - 想看中文摘要，要配置统一 AI 的 `summary` route。route 决定一项 AI 任务使用哪些模型。没有配置时，`/paper summarize` 会显示摘要原文。
 - 找不到 SciX 摘要时，插件会查询 arXiv 和 Europe PMC 的公开接口，它们不需要凭据。
 
@@ -57,7 +57,7 @@
 | `/paper refs` | 私聊 | 查看个人文献库，每条显示标题（最多 60 字），没有标题时显示条目类型和引用键 |
 | `/paper help` | 群聊、私聊 | 查看插件帮助 |
 
-完整子命令和错误示例可以用 `/help ads_paper` 查看。`/paper abs` 是 `/paper abstract` 的别名，`/paper 帮助` 等同于 `/paper help`。`note del`、`writing del` 和 `deadline del` 里的 `del` 也可以写 `delete` 或 `删除`。`add` 可以写 `添加`，`topics remove` 可以写 `rm` 或 `删除`，`topics clear` 可以写 `清空`，`/paper me clear` 可以写 `清除`。
+`/help ads_paper` 列出子命令，`/help paper search` 这样写到具体子命令时，显示它的用法和正确、错误示例。`/paper abs` 是 `/paper abstract` 的别名，`/paper 帮助` 等同于 `/paper help`。`note del`、`writing del` 和 `deadline del` 里的 `del` 也可以写 `delete` 或 `删除`。`add` 可以写 `添加`，`topics remove` 可以写 `rm` 或 `删除`，`topics clear` 可以写 `清空`，`/paper me clear` 可以写 `清除`。
 
 笔记按照你输入的论文 ID 保存。以后查看或删除时，要使用同样的写法，不会在 Bibcode、arXiv 编号和 DOI 之间自动转换。
 
@@ -265,7 +265,7 @@ JSON 文件使用原子写入：先完整写好临时文件，再一次替换原
    - SciX 返回 400、401 或 429 时，`scix.request_rejected` 会记录状态码。其他 HTTP 状态码写在回复的“操作失败”里，用 request ID 可以找到对应的 `public_error`。
    - 补充摘要失败时，`abstract.source_failed` 会记录来源名称。
    - 使用的 route 和 profile 记录在 Core 的 `ai.request.settings`（DEBUG 级）和 `ai.route.fallback` 中。
-   - 数据文件损坏时，日志会出现 `storage.corrupt`，原文件保持不变。
+   - 笔记、写作灵感、研究主题、截稿日期或作者身份的 JSON 文件读不懂时，日志会出现 `storage.corrupt`。`ref_add` 时文献库或这次导出的 BibTeX 解析失败，日志会出现 `bibtex.parse_failed`。两种情况原文件都保持不变。
 
 ---
 

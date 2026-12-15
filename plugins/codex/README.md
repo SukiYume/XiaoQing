@@ -19,7 +19,7 @@ Bot 管理员可以在私聊或群聊里，把编程任务交给 Bot 主机上�
 
 请为任务准备专用工作目录，把 `allowed_cwd_roots` 限制到需要的范围，并只把 Bot 管理员权限交给可信的人。`allowed_cwd_roots` 只检查任务从哪个目录启动，启动后能访问什么，仍由沙箱和 Bot 账户决定。
 
-`/codex` 只有 Bot 管理员能用，也就是 `config/secrets.json` 的 `admin_user_ids` 里的账号，私聊和群聊都支持。账号绑定成一组后，组里任意一个账号在 `admin_user_ids` 里，整组都是管理员。群里的任务进度和结果全群可见，不要在群里提交敏感信息。插件没有在聊天窗口中批准 Codex 操作的步骤，提交任务前请检查 `sandbox` 和 `approval_policy`。使用 `danger-full-access` 时，日志里会有一条警告。
+`/codex` 只有 Bot 管理员能用（定义见 [Bot Core 的使用条件](../bot_core/README.md#使用条件)），私聊和群聊都支持。群里的任务进度和结果全群可见，不要在群里提交敏感信息。插件没有在聊天窗口中批准 Codex 操作的步骤，提交任务前请检查 `sandbox` 和 `approval_policy`。使用 `danger-full-access` 时，日志里会有一条警告。
 
 ---
 
@@ -105,14 +105,15 @@ Bot 管理员可以在私聊或群聊里，把编程任务交给 Bot 主机上�
 | `skip_git_repo_check` | 默认 `true`，允许在 Git 仓库外执行任务 |
 | `codex_bin` | Codex CLI 的可执行文件名或路径，默认 `codex`，先在 PATH 里查找 |
 | `protected_sessions` | 受保护的会话标签，默认为空。列出的会话必须使用 `/codex delete … --force --protected` 才能删除，arXiv 摘要会话会自动加入 |
+| `travel_model` | 旅行明信片任务使用的模型，最多 128 个字符。留空时使用 CLI 的默认模型 |
 
-`codex` 配置也可以写在 `config/secrets.json` 的 `plugins.codex` 下。同一个字段两边都有时，使用 `config/secrets.json` 中的值。字段类型不对、超出范围或选项不受支持时，插件加载失败，日志写明是哪个字段。文本字段留空时使用默认值。`allowed_cwd_roots` 不写时只允许默认工作目录。修改后重启 Bot 生效，设置只在管理器创建时读取一次。
+`codex` 配置也可以写在 `config/secrets.json` 的 `plugins.codex` 下。同一个字段两边都有时，使用 `config/secrets.json` 中的值。字段类型不对、超出范围或选项不受支持时，插件加载失败，启动日志有一条 `plugin.load.failed`。日志不写是哪个字段，请对照本节和“资源预算”的表格核对。文本字段留空时使用默认值。`allowed_cwd_roots` 不写时只允许默认工作目录。修改后重启 Bot 生效，设置只在管理器创建时读取一次。
 
 ---
 
 ## 资源预算
 
-下面的设置用来避免任务无限占用时间、内存、磁盘或消息。整数字段写在允许范围之外时，插件加载失败，日志写明是哪个字段。字段名以 `_bytes` 结尾时单位是字节，`_seconds` 是秒，`_days` 是天：
+下面的设置用来避免任务无限占用时间、内存、磁盘或消息。整数字段写在允许范围之外时，插件同样加载失败。字段名以 `_bytes` 结尾时单位是字节，`_seconds` 是秒，`_days` 是天：
 
 | 类别 | 字段 | 默认值 | 范围 | 作用 |
 | --- | --- | --- | --- | --- |
@@ -234,9 +235,9 @@ Codex CLI 自己在 Bot 主机上保存的会话记录不在插件数据目录�
 
 `xiaoqing_life` 可以让 Codex 绘制小青观测站当天的旅行明信片。它通过 `codex.travel_postcards` 服务提交任务。只有 `xiaoqing_life` 能调用这个服务，Core 也只把这项权限交给系统发起的定时任务，不会直接交给用户。
 
-- 任务固定使用 `life-travel` 会话和同一个 thread。生活插件最多等待 1800 秒，Codex 任务仍受 `job_timeout_seconds` 限制。
+- 任务固定使用 `life-travel` 会话和同一个 thread。每个绘图任务从提交起最多 1800 秒，这是本插件固定的时限，到时排队中的任务移出队列，正在运行的任务及其子进程被终止。任务运行的时长还受 `job_timeout_seconds` 限制，它更小时先按它结束。
 - 请求包含提示词和参考图路径，插件用 `--image` 把参考图交给 CLI。`sandbox` 为 `workspace-write` 时，插件还会用 `--add-dir`，允许这次任务写入自己的图片产物目录。
-- `travel_model` 指定绘图任务使用的模型，留空时使用 CLI 的默认模型。
+- 绘图使用的模型由 `travel_model` 指定，见[基础配置](#基础配置)。
 - 任务也带有 `suppress_delivery` 标记，不直接发到聊天。文字、图片路径，以及原文件名与图片路径的对应表，都会交给生活插件。
 
 ---

@@ -116,7 +116,7 @@ python -m pip install -e ".[astro]"
 | `ly` | `light_year` | 光年 |
 | `h0` | `hubble` | 近似哈勃常数，70 km/s/Mpc |
 
-发送 `/astro formula` 可查看公式名，发送 `/astro convert` 可查看常用单位。参数边界和错误样例可通过 `/help astro_tools` 查看。
+发送 `/astro formula` 可查看公式名，发送 `/astro convert` 可查看常用单位。`/help astro_tools` 列出子命令，各子命令的参数边界和错误样例用 `/help json astro_tools` 查看。
 
 ---
 
@@ -166,6 +166,6 @@ python -m pip install -e ".[astro]"
 ## 开发验证
 
 ```bash
-python -m pytest tests/plugins/astro_tools/test_astro_tools.py -q
-python -m ruff check plugins/astro_tools tests/plugins/astro_tools/test_astro_tools.py
+python -m pytest tests/plugins/astro_tools -q
+python -m ruff check plugins/astro_tools tests/plugins/astro_tools
 ```
