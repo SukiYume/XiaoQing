@@ -8,6 +8,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -79,6 +80,13 @@ class TestPendoRuntimeBoundaries:
         archive = context.data_dir / "exports" / private_scope(1001) / "工作档案.md"
         assert content == archive.read_text(encoding="utf-8") and "导出的待办" in content
         assert not Path(action.file_path).exists()
+
+        # MM-DD 是今年的这一天；读不出的范围报错，不导出别的时间段。
+        today = datetime.now(ZoneInfo("Asia/Shanghai"))
+        await send(f"export 当天 {today:%m-%d} todo")
+        await send("export 坏范围 2026-13")
+        assert [action.file_name for action, _content in uploaded] == ["工作档案.md", "当天.md"]
+        assert "导出的待办" in uploaded[1][1]
 
     async def test_scheduled_task_propagates_cancellation(self, db, tmp_path, monkeypatch, caplog):
         from plugins.pendo import main as pendo_main

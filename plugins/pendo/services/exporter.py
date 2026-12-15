@@ -170,12 +170,9 @@ class ExporterService:
         )
 
     def _parse_export_args(self, args: str) -> dict[str, Any]:
-        """解析 ``[md] <文件名> [范围] [类型]``；参数不合法时抛出带用户提示的 ``ValueError``。"""
+        """解析 ``<文件名> [范围] [类型]``；参数不合法时抛出带用户提示的 ``ValueError``。"""
 
         tokens = [token.strip() for token in shell_tokens(args, "导出参数") if token.strip()]
-        if tokens and tokens[0].lower() == "md":
-            tokens = tokens[1:]
-
         if not tokens:
             raise ValueError(
                 "请提供导出文件名。\n\n"
@@ -210,7 +207,8 @@ class ExporterService:
             normalized in self._ALL_WORDS
             or normalized in CALENDAR_RANGE_KEYWORDS
             or ".." in normalized
-            or re.fullmatch(r"last\d+d|\d{4}|\d{4}-\d{2}|\d{4}-\d{2}-\d{2}", normalized) is not None
+            or re.fullmatch(r"last\d+d|\d{4}|\d{4}-\d{2}|\d{4}-\d{2}-\d{2}|\d{2}-\d{2}", normalized)
+            is not None
         )
 
     def _parse_range_spec(self, token: str | None) -> tuple[str | None, str | None, str]:
@@ -220,10 +218,8 @@ class ExporterService:
             return None, None, "全部时间"
 
         start_date, end_date = parse_search_date_range(
-            token, TimezoneHelper.now(_EXPORT_TIMEZONE.get()).replace(tzinfo=None)
+            token, TimezoneHelper.now(_EXPORT_TIMEZONE.get()).replace(tzinfo=None), strict=True
         )
-        if not start_date or not end_date:
-            raise ValueError(f"无法解析时间范围: {token}")
         label = f"{self._format_time_value(start_date)} .. {self._format_time_value(end_date)}"
         return start_date, end_date, label
 
