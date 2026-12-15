@@ -28,7 +28,6 @@ from core.shared.log import LogEvent, log_scope
 class LoadedPluginService:
     owner   : str
     callback: Callable[..., Any]
-    callers : list[str] | None
 
 
 @dataclass
@@ -318,7 +317,7 @@ class PluginManager:
                 raise PluginLoadError(
                     definition.name, f"Declared service callback is unavailable: {service.callback}"
                 )
-            bindings[service.name] = LoadedPluginService(definition.name, callback, service.callers)
+            bindings[service.name] = LoadedPluginService(definition.name, callback)
         return bindings
 
     def resolve_service(
@@ -331,7 +330,7 @@ class PluginManager:
         if binding is None:
             raise RuntimeError(f"plugin service is unavailable: {service_name}")
         loaded  = self._plugins[binding.owner]
-        callers = binding.callers
+        callers = self._declared[service_name][1].callers
         # 已注册的调用方每次按当前清单复核，旧上下文不能越过撤销和关闭。
         caller  = self._plugins.get(caller_plugin)
         allowed = caller_plugin in callers if callers is not None else caller is not None
