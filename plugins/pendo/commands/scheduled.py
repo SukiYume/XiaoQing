@@ -30,7 +30,6 @@ from ..utils.time_utils import (
     TimezoneHelper,
     get_user_now_from_settings,
     iso_week_key,
-    now_in_timezone,
     parse_hhmm_to_minutes,
 )
 
@@ -734,9 +733,9 @@ def _append_finance_highlights(lines: list[str], metrics: _FinanceMetrics) -> No
 
 
 async def _daily_agenda(
-    user_id: str, db: Database, user_now: datetime
-) -> tuple[list[_BriefingEvent], list[TaskItem], list[TaskItem], tzinfo]:
-    """简报与状态摘要共用用户本地日期、日程集合和待办的读取规则。"""
+    user_id: str, db: Database, user_now: datetime, zone: tzinfo
+) -> tuple[list[_BriefingEvent], list[TaskItem], list[TaskItem]]:
+    """简报与状态摘要共用用户本地日期、日程集合和待办的读取规则；``zone`` 是用户时区。"""
     today = user_now.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
     tomorrow = today + timedelta(days=1)
     events, tasks, overdue_tasks = cast(
@@ -749,27 +748,25 @@ async def _daily_agenda(
         user_id,
         [event.event_collection_id for event in events if event.event_collection_id],
     )
-    user_timezone = TimezoneHelper.get_user_timezone(user_id, db)
-    event_entries = _build_briefing_event_entries(
-        events, collections, user_timezone, today, tomorrow
-    )
-    return event_entries, tasks, overdue_tasks, user_timezone
+    event_entries = _build_briefing_event_entries(events, collections, zone, today, tomorrow)
+    return event_entries, tasks, overdue_tasks
 
 
 async def _generate_briefing_content(user_id: str, db: Database, period_date: str) -> str:
     """批量读取指定日期的条目，并生成用户本地时区的每日简报。"""
 
     target_date = date.fromisoformat(period_date)
-    user_now    = now_in_timezone(user_id, db).replace(
+    zone        = await run_sync(TimezoneHelper.get_user_timezone, user_id, db)
+    user_now    = TimezoneHelper.now(zone).replace(
         year=target_date.year, month=target_date.month, day=target_date.day
     )
-    event_entries, tasks, overdue_tasks, user_timezone = await _daily_agenda(user_id, db, user_now)
+    event_entries, tasks, overdue_tasks = await _daily_agenda(user_id, db, user_now, zone)
     briefing = _format_daily_briefing(event_entries, tasks, user_now)
 
     if overdue_tasks:
         overdue_lines = ["", f"⚠️ 逾期待办 ({len(overdue_tasks)}项):"]
         for task in overdue_tasks[:_BRIEFING_OVERDUE_LIMIT]:
-            deadline = _local_wall(task.deadline_at or "", user_timezone)
+            deadline = _local_wall(task.deadline_at or "", zone)
             overdue_lines.append(
                 f"  - {task.title or '无标题'} (截止: {deadline.strftime('%m-%d')})"
             )
@@ -781,9 +778,9 @@ async def _generate_briefing_content(user_id: str, db: Database, period_date: st
 def current_agenda(owner: str, db: Database) -> list[dict[str, Any]]:
     """读取未来两周仍有效的日程和当前待办。"""
 
-    now = now_in_timezone(owner, db)
-    events = db.get_events_for_range(owner, now.isoformat(), (now + timedelta(days=14)).isoformat())
     zone = TimezoneHelper.get_user_timezone(owner, db)
+    now  = TimezoneHelper.now(zone)
+    events = db.get_events_for_range(owner, now.isoformat(), (now + timedelta(days=14)).isoformat())
     rows = [
         {
             "text": f"{_local_wall(event.start_time or '', zone):%Y-%m-%d %H:%M} {event.title}",
@@ -804,8 +801,9 @@ async def summarize_day(user_id: str, db: Database) -> dict[str, Any]:
     （今天没有还没开始的为 None）；``busy_now`` 为真表示此刻有日程正在进行，或下一场在 ``_BUSY_LEAD`` 之内开始。
     """
 
-    user_now = now_in_timezone(user_id, db)
-    event_entries, tasks, overdue_tasks, _ = await _daily_agenda(user_id, db, user_now)
+    zone     = await run_sync(TimezoneHelper.get_user_timezone, user_id, db)
+    user_now = TimezoneHelper.now(zone)
+    event_entries, tasks, overdue_tasks = await _daily_agenda(user_id, db, user_now, zone)
     now_naive = user_now.replace(tzinfo=None)
     upcoming = [entry for entry in event_entries if entry.sort_time >= now_naive]
     ongoing  = any(entry.sort_time <= now_naive < entry.end_time for entry in event_entries)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, tzinfo
 from typing import Any, Final
 
 from core.sdk.args import parse, parse_int
@@ -57,13 +57,19 @@ async def handle_confirm(user_id: str, args: str, db: Database) -> CommandResult
     if target_remind_time is None:
         return error_result("未找到待确认的已发送提醒")
     await run_sync(db.confirm_reminder, item.id, "confirmed", user_id, target_remind_time)
-    return success_result(_confirmed_item_message(item, now_in_timezone(user_id, db)))
+    now = await run_sync(now_in_timezone, user_id, db)
+    return success_result(_confirmed_item_message(item, now))
 
 
 async def _apply_snooze(
-    db: Database, user_id: str, item: EventItem | TaskItem, new_remind_time: str, user_now: datetime
+    db: Database,
+    user_id: str,
+    item: EventItem | TaskItem,
+    new_remind_time: str,
+    user_now: datetime,
+    zone: tzinfo,
 ) -> CommandResult:
-    """写入新的提醒集合，并只确认被延后的具体提醒点。"""
+    """写入新的提醒集合，并只确认被延后的具体提醒点；``zone`` 是用户时区，用来显示新的提醒时刻。"""
 
     snoozed_remind_time = await run_sync(db.get_last_unconfirmed_remind_time, item.id)
     if snoozed_remind_time is not None and snoozed_remind_time in item.remind_times:
@@ -87,7 +93,6 @@ async def _apply_snooze(
     # 没有已发送日志时不能传 None，否则数据库会确认该条目的全部未确认提醒。
     if snoozed_remind_time:
         await run_sync(db.confirm_reminder, item.id, "delayed", user_id, snoozed_remind_time)
-    zone = TimezoneHelper.get_user_timezone(user_id, db)
     shown = ItemFormatter.format_datetime(new_remind_time, "%m月%d日 %H:%M", tz=zone)
     return success_result(f"已将提醒延后到: {shown}")
 
@@ -111,11 +116,12 @@ async def handle_snooze(user_id: str, args: str, db: Database) -> CommandResult:
     if not isinstance(item, (EventItem, TaskItem)) or not item.remind_times:
         return error_result("该条目没有可延后的提醒")
 
-    user_now = now_in_timezone(user_id, db)
+    zone     = await run_sync(TimezoneHelper.get_user_timezone, user_id, db)
+    user_now = TimezoneHelper.now(zone)
     new_remind_time = parse_delay_time(time_arg, now=user_now)
     if new_remind_time is None:
         return error_result("无法解析延后时间，请使用 10m、30分钟、1h、1d 或 19:00 等格式")
-    return await _apply_snooze(db, user_id, item, new_remind_time, user_now)
+    return await _apply_snooze(db, user_id, item, new_remind_time, user_now, zone)
 
 
 async def _undo_delete(user_id: str, minutes: int, db: Database) -> CommandResult:
