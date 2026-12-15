@@ -225,13 +225,8 @@ def test_five_summaries_apply_owner_and_local_dates(db):
         activity = {row[0]: row[1:] for row in overview["activity"]["days"]}
         assert overview["activity"]["kinds"] == ["event", "task", "ledger", "note", "diary"]
         assert activity[day] == [1, 1, 2, 1, 1]
-        for kind, field in (("notes", "total_count"), ("diary", "entry_count")):
-            path   = f"/stats/{kind}/overview"
-            bounds = {"start_date": day, "end_date": day}
-            compact = client.get(path, params={**bounds, "summary_only": True}).json()["data"]
-            full = client.get(path, params=bounds).json()["data"]
-            assert compact == {"summary": full["summary"]}
-            assert compact["summary"][field] == 1
+        assert overview["notes"]["summary"]["total_count"] == 1
+        assert overview["diary"]["summary"]["entry_count"] == 1
         assert client.get("/stats/overview", params={"range": "invalid"}).status_code == 422
 
 

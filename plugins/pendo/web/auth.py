@@ -91,7 +91,7 @@ def verify_widget_token(token: str, *, db: Database) -> str:
         raise AuthError("Token has expired") from exc
     except jwt.InvalidTokenError as exc:
         raise AuthError("Invalid token") from exc
-    owner_id = str(payload["owner_id"])
+    owner_id: str = payload["owner_id"]
     if not db.is_widget_token_active(payload["jti"], owner_id, now=int(time.time())):
         raise AuthError("Widget token has been revoked")
     return owner_id

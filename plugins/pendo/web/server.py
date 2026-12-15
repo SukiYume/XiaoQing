@@ -34,9 +34,9 @@ def create_app(db: Database, access: WebAccess, *, demo_enabled: bool = False) -
     async def request_validation_exception_handler(request, exc):
         errors = [
             {
-                "loc" : err.get("loc", []),
-                "msg" : err.get("msg", "Invalid value"),
-                "type": err.get("type", "value_error"),
+                "loc" : err["loc"],
+                "msg" : err["msg"],
+                "type": err["type"],
             }
             for err in exc.errors()
         ]

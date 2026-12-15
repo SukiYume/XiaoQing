@@ -9,8 +9,7 @@ from datetime import date, timedelta
 from typing import Any, Literal
 
 from ...services.db import CURRENCY_CODE_SQL, Database
-from ...utils.time_utils import months_in_range
-from ..utils import amount_filter_cents
+from ..utils import amount_filter_cents, bucket_slots
 
 JsonObject      = dict[str, Any]
 SqlParams       = list[str | int]
@@ -39,26 +38,6 @@ class LedgerFilters:
     end_date        : str | None             = None
     amount_min      : float | None           = None
     amount_max      : float | None           = None
-
-
-def _bucket_label(key: str, mode: BucketMode) -> str:
-    """把内部桶键转换为图表横轴标签。"""
-
-    if mode == "month":
-        return key
-    current = date.fromisoformat(key)
-    return f"{current.month}/{current.day}"
-
-
-def _iter_bucket_keys(start: date, end: date, mode: BucketMode) -> list[str]:
-    """按日或月补齐闭区间内的全部桶键。"""
-
-    if mode == "day":
-        return [
-            (start + timedelta(days=offset)).isoformat() for offset in range((end - start).days + 1)
-        ]
-
-    return [month.strftime("%Y-%m") for month in months_in_range(start, end)]
 
 
 def build_ledger_where(filters: LedgerFilters) -> tuple[list[str], SqlParams]:
@@ -161,7 +140,8 @@ def _build_focus_details(
     start                   = date.fromisoformat(focus_start)
     end                     = date.fromisoformat(focus_end)
     bucket_mode: BucketMode = "day" if (end - start).days <= 62 else "month"
-    bucket_keys             = _iter_bucket_keys(start, end, bucket_mode)
+    slots                   = bucket_slots(start, end, bucket_mode)
+    labels                  = dict(slots)
     trend_rows              = conn.execute(
         f"""SELECT ledger_date, ROUND(amount_cents / 100.0, 2)
             FROM items
@@ -183,7 +163,7 @@ def _build_focus_details(
         if candle is None:
             candle_map[key] = {
                 "key"  : key,
-                "label": _bucket_label(key, bucket_mode),
+                "label": labels[key],
                 "open" : numeric_amount,
                 "close": numeric_amount,
                 "high" : numeric_amount,
@@ -197,11 +177,11 @@ def _build_focus_details(
     trend: list[JsonObject] = [
         {
             "key"  : key,
-            "label": _bucket_label(key, bucket_mode),
+            "label": label,
             "total": round(bucket_totals.get(key, 0), 2),
             "count": bucket_counts.get(key, 0),
         }
-        for key in bucket_keys
+        for key, label in slots
     ]
     candles: list[JsonObject] = [
         {
@@ -212,7 +192,7 @@ def _build_focus_details(
             "high" : round(candle["high"], 2),
             "low"  : round(candle["low"], 2),
         }
-        for key in bucket_keys
+        for key, _label in slots
         if (candle := candle_map.get(key)) is not None
     ]
 

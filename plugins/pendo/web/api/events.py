@@ -8,7 +8,6 @@ from pydantic import BaseModel, Field
 from ...core.exceptions import ItemNotFoundException, ItemVersionConflictException
 from ...services import item_operations
 from ...services.db import Database
-from ...utils.identifiers import public_id
 from ..analytics.events_overview import (
     build_event_collection_detail,
     build_event_detail,
@@ -125,13 +124,8 @@ def create_event_collection(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     return {
-        "ok"  : True,
-        "data": {
-            "id"               : collection_id,
-            "display_id"       : public_id(collection_id),
-            "child_ids"        : [child.id for child in children],
-            "child_display_ids": [child.display_id for child in children],
-        },
+        "ok"     : True,
+        "data"   : {"id": collection_id, "child_ids": [child.id for child in children]},
         "message": "创建成功",
     }
 
@@ -177,9 +171,8 @@ def update_collection(
     return {
         "ok"  : True,
         "data": {
-            "id"        : str(collection["id"]),
-            "display_id": public_id(collection["id"]),
-            "version"   : (db.get_event_collection(str(collection["id"]), owner_id) or {}).get(
+            "id"     : str(collection["id"]),
+            "version": (db.get_event_collection(str(collection["id"]), owner_id) or {}).get(
                 "version"
             ),
         },
@@ -201,7 +194,7 @@ def delete_collection(
         raise HTTPException(status_code=404, detail="Event collection not found")
     return {
         "ok"     : True,
-        "data"   : {"id": resolved_id, "display_id": public_id(resolved_id)},
+        "data"   : {"id": resolved_id},
         "message": "已删除",
     }
 

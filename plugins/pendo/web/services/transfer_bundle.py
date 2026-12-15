@@ -31,17 +31,15 @@ MAX_IMPORT_RECORDS           : Final = MAX_BUNDLE_RECORDS * (len(SUPPORTED_ITEM_
 SUPPORTED_TYPES              : Final[frozenset[str]] = frozenset(SUPPORTED_ITEM_TYPES)
 EVENT_COLLECTION_TYPE        : Final = "event_collection"
 # v2 的数据文件固定：五类条目各一个，外加一个日程集合文件。
-TYPE_FILE_NAMES: Final[Mapping[str, str]] = MappingProxyType(
-    {
-        "event" : "data/events.ndjson",
-        "task"  : "data/tasks.ndjson",
-        "ledger": "data/ledger.ndjson",
-        "note"  : "data/notes.ndjson",
-        "diary" : "data/diary.ndjson",
-    }
-)
 BUNDLE_PATHS: Final[Mapping[str, str]] = MappingProxyType(
-    {**TYPE_FILE_NAMES, EVENT_COLLECTION_TYPE: "data/event_collections.ndjson"}
+    {
+        "event"              : "data/events.ndjson",
+        "task"               : "data/tasks.ndjson",
+        "ledger"             : "data/ledger.ndjson",
+        "note"               : "data/notes.ndjson",
+        "diary"              : "data/diary.ndjson",
+        EVENT_COLLECTION_TYPE: "data/event_collections.ndjson",
+    }
 )
 MANIFEST_PATH: Final = "manifest.json"
 # 导出范围按哪个字段取日期；日程按起止区间、待办按计划日（回退截止日、创建日）另行处理，不在此表。

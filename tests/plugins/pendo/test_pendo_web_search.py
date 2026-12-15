@@ -109,8 +109,6 @@ def test_search_route_pages_results_and_preserves_total(db):
     data = response["data"]
 
     assert data["total"] == 3
-    assert data["page"] == 2
-    assert data["page_size"] == 1
     assert len(data["items"]) == 1
 
     pages = [

@@ -98,36 +98,26 @@ def build_diary_overview(
     start_date: str | None = None,
     end_date: str | None   = None,
     today: str | None      = None,
-    summary_only: bool     = False,
 ) -> dict[str, Any]:
     """生成指定自然月或显式日期范围的日记概览。"""
 
     start, end = _resolve_period(year=year, month=month, start_date=start_date, end_date=end_date)
     today_day = resolve_today(db, owner_id, today)
 
-    window_items: list[DiaryItem] = []
-    if summary_only:
-        content_rows = db.get_connection().execute(
-            """SELECT diary_date, content FROM items WHERE owner_id=? AND type='diary'
-               AND deleted=0 AND diary_date BETWEEN ? AND ?""",
-            (owner_id, start.isoformat(), end.isoformat()),
-        )
-        entries = ((str(row[0]), str(row[1] or "")) for row in content_rows)
-    else:
-        queried_items = db.query_items_by_date_range(
-            owner_id, ItemType.DIARY.value, "diary_date", start.isoformat(), end.isoformat()
-        )
-        window_items = sorted(
-            (item for item in queried_items if isinstance(item, DiaryItem)),
-            key     = _entry_sort_key,
-            reverse = True,
-        )
-        entries = ((str(item.diary_date), item.content) for item in window_items)
+    queried_items = db.query_items_by_date_range(
+        owner_id, ItemType.DIARY.value, "diary_date", start.isoformat(), end.isoformat()
+    )
+    window_items = sorted(
+        (item for item in queried_items if isinstance(item, DiaryItem)),
+        key     = _entry_sort_key,
+        reverse = True,
+    )
     day_counts: Counter[str] = Counter()
     day_words : Counter[str] = Counter()
-    for key, content in entries:
+    for item in window_items:
+        key = str(item.diary_date)
         day_counts[key] += 1
-        day_words[key] += len(content.strip())
+        day_words[key] += len(item.content.strip())
     period_days = {date.fromisoformat(key) for key in day_counts}
     entry_count, total_words = sum(day_counts.values()), sum(day_words.values())
 
@@ -158,8 +148,6 @@ def build_diary_overview(
         "total_words"          : total_words,
         "busiest_day"          : busiest_day,
     }
-    if summary_only:
-        return {"summary": summary}
 
     mood_counts    : Counter[str] = Counter()
     template_counts: Counter[str] = Counter()
@@ -189,7 +177,6 @@ def build_diary_overview(
             "diary_date"     : item.diary_date,
             "entry_time"     : item.entry_time,
             "created_at"     : item.created_at,
-            "updated_at"     : item.updated_at,
             "mood"           : item.mood,
             "content_preview": item.content.strip()[:80],
         }

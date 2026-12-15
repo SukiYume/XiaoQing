@@ -33,7 +33,7 @@ def _parse_range(range_str: str | None, *, today: date) -> tuple[date, date]:
     ``all`` 不在这里解析：它的边界取自条目数据，见 :func:`_resolve_stats_range`。
     """
 
-    value = str(range_str or "month").strip() or "month"
+    value = (range_str or "month").strip() or "month"
     if (bounds := preset_range(value, today)) is not None:
         start_day, end_day = bounds
     elif ".." in value:
@@ -69,7 +69,7 @@ def _resolve_stats_range(
     try:
         if start_date is not None or end_date is not None:
             return parse_day_range(start_date, end_date)
-        if str(range_str or "").strip() == "all":
+        if (range_str or "").strip() == "all":
             bounds = [db.get_item_date_bounds(owner_id, kind) for kind in ITEM_KINDS]
             first  = min(
                 (str(row["start"]) for row in bounds if row["start"]), default=today.isoformat()
@@ -160,22 +160,20 @@ def notes_overview(
     end_date: DateQuery   = None,
     category: TextQuery   = None,
     tags: Annotated[str | None, Query(max_length=500)] = None,
-    summary_only: bool = False,
-    owner_id: str      = Depends(get_current_user),
-    db: Database       = Depends(get_db),
+    owner_id: str = Depends(get_current_user),
+    db: Database  = Depends(get_db),
 ) -> JsonObject:
     """返回笔记页所需的紧凑概览。"""
 
     try:
         data = build_notes_overview(
-            summary_only = summary_only,
-            db           = db,
-            owner_id     = owner_id,
-            today        = today,
-            start_date   = start_date,
-            end_date     = end_date,
-            category     = category,
-            tags         = tags,
+            db         = db,
+            owner_id   = owner_id,
+            today      = today,
+            start_date = start_date,
+            end_date   = end_date,
+            category   = category,
+            tags       = tags,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -189,22 +187,20 @@ def diary_overview(
     start_date: DateQuery = None,
     end_date: DateQuery   = None,
     today: DateQuery      = None,
-    summary_only: bool    = False,
     owner_id: str         = Depends(get_current_user),
     db: Database          = Depends(get_db),
 ) -> JsonObject:
-    """返回日记页和统计范围卡片所需的紧凑概览。"""
+    """返回日记页所需的紧凑概览。"""
 
     try:
         data = build_diary_overview(
-            summary_only = summary_only,
-            db           = db,
-            owner_id     = owner_id,
-            year         = year,
-            month        = month,
-            start_date   = start_date,
-            end_date     = end_date,
-            today        = today,
+            db         = db,
+            owner_id   = owner_id,
+            year       = year,
+            month      = month,
+            start_date = start_date,
+            end_date   = end_date,
+            today      = today,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

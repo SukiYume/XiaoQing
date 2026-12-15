@@ -12,9 +12,7 @@ from ...core.exceptions import ItemNotFoundException, ItemVersionConflictExcepti
 from ...models.item import Item, ItemType
 from ...services import item_operations
 from ...services.db import Database
-from ...utils.validators import (
-    TASK_STATUSES,
-)
+from ...utils.validators import TASK_STATUSES
 from ..deps import get_current_user, get_db
 from ..utils import (
     category_column,
@@ -23,7 +21,6 @@ from ..utils import (
     item_to_dict,
     ledger_filters,
     normalize_choice_query,
-    normalize_currency_query,
     normalize_item_type_query,
 )
 
@@ -182,14 +179,25 @@ class ItemUpdate(_ItemPayload):
     version: int | None = None
 
 
+def _normalize_currency_query(value: str | None) -> str | None:
+    """规范币种查询值为大写三字母代码；空白视为未提供，其他写法返回 422。"""
+
+    code = (value or "").strip().upper()
+    if not code:
+        return None
+    if len(code) != 3 or not code.isascii() or not code.isalpha():
+        raise HTTPException(status_code=422, detail="currency 必须为三个字母的币种代码")
+    return code
+
+
 def _merge_date_range_inputs(
     start_date: str | None, end_date: str | None, date_range: str | None
 ) -> tuple[str, str]:
     """合并两种日期区间输入形式，并拒绝残缺或冲突的参数。"""
 
-    start_text = str(start_date or "").strip()
-    end_text   = str(end_date or "").strip()
-    range_text = str(date_range or "").strip()
+    start_text = (start_date or "").strip()
+    end_text   = (end_date or "").strip()
+    range_text = (date_range or "").strip()
     if range_text:
         if start_text or end_text:
             raise HTTPException(
@@ -225,10 +233,8 @@ def _resolve_date_filters(
     if not start_text:
         return {}
     try:
-        reversed_range = datetime.fromisoformat(start_text.replace("Z", "+00:00")) > (
-            datetime.fromisoformat(end_text.replace("Z", "+00:00"))
-        )
-    except (TypeError, ValueError) as exc:
+        reversed_range = datetime.fromisoformat(start_text) > datetime.fromisoformat(end_text)
+    except ValueError as exc:
         raise HTTPException(status_code=422, detail="Invalid ISO date range") from exc
     if reversed_range:
         raise HTTPException(status_code=422, detail="start_date cannot exceed end_date")
@@ -273,7 +279,7 @@ def aggregate_items(
         filters["ledger_category"] = category
     filters.update(_resolve_date_filters(item_type, date_field, start_date, end_date))
 
-    currency    = normalize_currency_query(currency) or "CNY"
+    currency    = _normalize_currency_query(currency) or "CNY"
     by_currency = db.aggregate_ledger_by_currency(owner_id, filters)
     empty       = dict.fromkeys(("income", "expense", "transfer", "balance", "count"), 0)
     totals      = by_currency.get(currency, empty)
@@ -394,7 +400,7 @@ def list_items(
 ) -> dict[str, object]:
     """按同一过滤契约返回当前页条目和完整匹配总数。"""
 
-    currency = normalize_currency_query(currency)
+    currency = _normalize_currency_query(currency)
     status   = normalize_choice_query(status, TASK_STATUSES, "status")
     if priority is not None and not 1 <= priority <= 5:
         raise HTTPException(status_code=422, detail="priority must be between 1 and 5")
@@ -408,7 +414,7 @@ def list_items(
     )
     if sort not in ALLOWED_SORT_FIELDS:
         raise HTTPException(status_code=422, detail=f"Invalid sort field: {sort}")
-    normalized_order = str(order).strip().upper()
+    normalized_order = order.strip().upper()
     if normalized_order not in {"ASC", "DESC"}:
         raise HTTPException(status_code=422, detail=f"Invalid sort order: {order}")
 
@@ -477,7 +483,7 @@ def create_item(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {
         "ok"     : True,
-        "data"   : {"id": item.id, "display_id": item.display_id},
+        "data"   : {"id": item.id},
         "message": "创建成功",
     }
 
@@ -524,12 +530,8 @@ def update_item(
     except ItemVersionConflictException as exc:
         raise HTTPException(status_code=409, detail=_ITEM_CHANGED) from exc
     return {
-        "ok"  : True,
-        "data": {
-            "id"        : item.id,
-            "display_id": item.display_id,
-            "version"   : (updated or item).version,
-        },
+        "ok"     : True,
+        "data"   : {"id": item.id, "version": (updated or item).version},
         "message": "更新成功" if updated else "无变化",
     }
 
@@ -548,6 +550,6 @@ def delete_item(
 
     return {
         "ok"     : True,
-        "data"   : {"id": item.id, "display_id": item.display_id},
+        "data"   : {"id": item.id},
         "message": "已删除",
     }

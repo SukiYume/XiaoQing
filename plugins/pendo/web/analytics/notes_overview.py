@@ -11,7 +11,6 @@ from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper
 from ..utils import (
     BucketGranularity,
-    bucket_granularity,
     bucket_key,
     bucket_slots,
     clean_optional_text,
@@ -40,6 +39,17 @@ class _NotePeriod:
     granularity  : BucketGranularity
 
 
+def _bucket_granularity(start: date, end: date) -> BucketGranularity:
+    """按闭区间的天数选趋势图粒度：7 天及以内按日，8 到 62 天按周，更长按月，跨年按年。"""
+
+    if start.year != end.year:
+        return "year"
+    days = (end - start).days + 1
+    if days > 62:
+        return "month"
+    return "week" if days > 7 else "day"
+
+
 def _resolve_period(
     db: Database, owner_id: str, today: str | None, start_date: str | None, end_date: str | None
 ) -> _NotePeriod:
@@ -63,7 +73,7 @@ def _resolve_period(
         range_end     = range_end,
         cadence_start = range_start,
         cadence_end   = today_day if range_start <= today_day <= range_end else range_end,
-        granularity   = bucket_granularity(range_start, range_end),
+        granularity   = _bucket_granularity(range_start, range_end),
     )
 
 
@@ -116,7 +126,6 @@ def build_notes_overview(
     end_date: str | None   = None,
     category: str | None   = None,
     tags: str | None       = None,
-    summary_only: bool     = False,
 ) -> JsonObject:
     """生成指定范围内的笔记数量、分类、标签、趋势和近期预览。"""
 
@@ -149,8 +158,6 @@ def build_notes_overview(
         "average_length": round(total_length / total_count, 1) if total_count else 0,
         "tagged_rate"   : round(tagged_count / total_count, 4) if total_count else 0,
     }
-    if summary_only:
-        return {"summary": summary_data}
 
     category_rows = conn.execute(
         f"""

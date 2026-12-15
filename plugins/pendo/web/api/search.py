@@ -99,7 +99,7 @@ def search_items(
 ) -> dict[str, object]:
     """按统一筛选契约返回全文搜索当前页、完整总数和集合摘要。"""
 
-    query = str(q or "").strip()
+    query = q.strip()
     if not query and not preset:
         raise HTTPException(status_code=422, detail="Search query cannot be empty")
     filters = _build_search_filters(
@@ -131,12 +131,7 @@ def search_items(
         total = db.count_items(owner_id, filters=filters)
 
     return {
-        "ok"  : True,
-        "data": {
-            "items"    : _serialize_results(db, owner_id, results),
-            "total"    : total,
-            "page"     : page,
-            "page_size": page_size,
-        },
+        "ok"     : True,
+        "data"   : {"items": _serialize_results(db, owner_id, results), "total": total},
         "message": "",
     }

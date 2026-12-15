@@ -107,7 +107,7 @@ def build_event_schedule(
                 "end_time"      : end_time,
                 "start_epoch_ms": start_epoch_ms,
                 "end_epoch_ms"  : end_epoch_ms,
-                "location"      : event.location or "",
+                "location"      : event.location,
             }
         ]
 

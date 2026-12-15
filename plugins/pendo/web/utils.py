@@ -52,18 +52,7 @@ _COLLECTION_PAYLOAD_FIELDS: Final = (
 def clean_optional_text(value: str | None) -> str | None:
     """去除查询文本首尾空白；空白或缺省视为未提供。"""
 
-    return str(value or "").strip() or None
-
-
-def normalize_currency_query(value: str | None) -> str | None:
-    """规范币种查询值为大写三字母代码；空白视为未提供，其他写法返回 422。"""
-
-    code = (value or "").strip().upper()
-    if not code:
-        return None
-    if len(code) != 3 or not code.isascii() or not code.isalpha():
-        raise HTTPException(status_code=422, detail="currency 必须为三个字母的币种代码")
-    return code
+    return (value or "").strip() or None
 
 
 def normalize_item_type_query(value: str | None) -> str | None:
@@ -72,7 +61,7 @@ def normalize_item_type_query(value: str | None) -> str | None:
     if value is None:
         return None
     try:
-        return str(ItemType(str(value).strip()).value)
+        return ItemType(value.strip()).value
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=f"Invalid type: {value}") from exc
 
@@ -84,7 +73,7 @@ def normalize_choice_query(
 
     if value is None:
         return None
-    normalized = str(value).strip().lower()
+    normalized = value.strip().lower()
     if not normalized:
         return None
     if normalized not in allowed:
@@ -158,7 +147,7 @@ def collection_payload(collection: Mapping[str, Any] | None) -> dict[str, Any] |
     """只保留 API 允许公开的日程集合字段。"""
     if not collection:
         return None
-    return {field: collection.get(field) for field in _COLLECTION_PAYLOAD_FIELDS}
+    return {field: collection[field] for field in _COLLECTION_PAYLOAD_FIELDS}
 
 
 def item_to_dict(item: Item) -> dict[str, Any]:
@@ -171,20 +160,15 @@ def item_to_dict(item: Item) -> dict[str, Any]:
     return result
 
 
-def parse_iso_date(value: object, zone: tzinfo | None = None) -> date | None:
+def parse_iso_date(value: str | None, zone: tzinfo | None = None) -> date | None:
     """从 ISO 日期或日期时间中提取日期；非法值返回 ``None``。
 
     给了 ``zone`` 时，带偏移的时间先换到这个时区再取日期。
     """
     if not value:
         return None
-    text = str(value).strip()
-    if not text:
-        return None
-    if text.endswith("Z"):
-        text = f"{text[:-1]}+00:00"
     try:
-        parsed = datetime.fromisoformat(text)
+        parsed = datetime.fromisoformat(value.strip())
     except ValueError:
         return None
     if zone is not None and parsed.tzinfo is not None:
@@ -207,17 +191,6 @@ def parse_day_range(start: str | None, end: str | None) -> tuple[date, date]:
     if start_day > end_day:
         raise ValueError("开始日期不能晚于结束日期")
     return start_day, end_day
-
-
-def bucket_granularity(start: date, end: date) -> BucketGranularity:
-    """按闭区间的天数选趋势图粒度：7 天及以内按日，8 到 62 天按周，更长按月，跨年按年。"""
-
-    if start.year != end.year:
-        return "year"
-    days = (end - start).days + 1
-    if days > 62:
-        return "month"
-    return "week" if days > 7 else "day"
 
 
 def bucket_key(day: date, granularity: BucketGranularity) -> str:

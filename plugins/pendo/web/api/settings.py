@@ -41,7 +41,7 @@ def _normalize_settings_payload(updates: dict[str, Any]) -> dict[str, Any]:
 
     timezone = normalized.get("timezone")
     if timezone is not None:
-        timezone = str(timezone).strip()
+        timezone = timezone.strip()
         if not is_valid_timezone(timezone):
             raise ValueError("Invalid timezone")
         normalized["timezone"] = timezone
@@ -56,7 +56,7 @@ def _normalize_settings_payload(updates: dict[str, Any]) -> dict[str, Any]:
             normalized[field] = parsed.strftime("%H:%M")
 
     if normalized.get("default_category") is not None:
-        category                       = str(normalized["default_category"]).strip()
+        category                       = normalized["default_category"].strip()
         normalized["default_category"] = validate_category(category or "未分类")
 
     if normalized.get("settings_json") is not None:
@@ -122,13 +122,13 @@ config_router = APIRouter()
 
 @config_router.get("/config/diary/templates")
 def get_diary_templates() -> dict[str, object]:
-    """按配置顺序返回模板及复制后的提示列表。"""
+    """按配置顺序返回日记模板及其提示。"""
 
     templates = [
         {
             "id"     : template_id,
-            "name"   : template_data.get("name", template_id),
-            "prompts": list(template_data.get("prompts", [])),
+            "name"   : template_data["name"],
+            "prompts": template_data["prompts"],
         }
         for template_id, template_data in DIARY_TEMPLATES.items()
     ]

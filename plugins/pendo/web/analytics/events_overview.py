@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Final, cast
 from zoneinfo import ZoneInfo
 
@@ -15,7 +15,7 @@ from ...services.event_graph import load_event_family
 from ...utils.time_utils import TimezoneHelper
 from ...utils.validators import EVENT_COLLECTION_KINDS
 from ..utils import collection_payload, parse_day_range
-from .event_schedule import build_event_schedule, daterange, ensure_datetime, event_kind
+from .event_schedule import build_event_schedule, daterange, event_kind
 
 JsonObject          = dict[str, Any]
 EventWithCollection = tuple[EventItem, JsonObject | None]
@@ -93,8 +93,8 @@ def _event_matches_keyword(event: EventItem, keyword: str, collection: JsonObjec
         return True
     values = [event.title, event.content, event.location, event.notes, event.category]
     if collection is not None:
-        values.extend((str(collection.get("title") or ""), str(collection.get("notes") or "")))
-    return keyword in "\n".join(value or "" for value in values).casefold()
+        values.extend((collection["title"], collection["notes"] or ""))
+    return keyword in "\n".join(values).casefold()
 
 
 def _select_events(
@@ -119,16 +119,16 @@ def _select_events(
 def _build_reminder_rows(event: EventItem, reminder_logs: Iterable[JsonObject]) -> list[JsonObject]:
     """合并计划提醒和发送日志；未写日志的提醒保持待发送状态。"""
 
-    log_map = {str(log["remind_time"]): log for log in reminder_logs if log.get("remind_time")}
+    log_map                = {log["remind_time"]: log for log in reminder_logs}
     rows: list[JsonObject] = []
-    for remind_time in sorted(str(value) for value in event.remind_times if value):
+    for remind_time in sorted(event.remind_times):
         log = log_map.get(remind_time, {})
         rows.append(
             {
                 "time"        : remind_time,
                 "status"      : reminder_status(log.get("sent_at"), log.get("confirmed_at")),
                 "sent_at"     : log.get("sent_at"),
-                "repeat_count": int(log.get("repeat_count") or 0),
+                "repeat_count": log.get("repeat_count", 0),
                 # 从未发出就作废的提醒：状态仍归入 confirmed，页面据此显示“已过期”。
                 "missed": log.get("user_action") == "expired" and not log.get("sent_at"),
             }
@@ -146,17 +146,9 @@ def _summarize_reminders_in_range(
 
     counts: dict[ReminderStatus, int] = {"pending": 0, "sent": 0, "confirmed": 0}
     for row in reminder_rows:
-        remind_time = row.get("time")
-        if not remind_time:
-            continue
-        remind_at = ensure_datetime(str(remind_time), user_timezone)
-        status    = row.get("status")
-        if (
-            remind_at is not None
-            and range_start_day <= remind_at.date() <= range_end_day
-            and status in counts
-        ):
-            counts[cast(ReminderStatus, status)] += 1
+        remind_at = datetime.fromisoformat(row["time"]).astimezone(user_timezone)
+        if range_start_day <= remind_at.date() <= range_end_day:
+            counts[row["status"]] += 1
     return _ReminderSummary(
         total     = sum(counts.values()),
         pending   = counts["pending"],
@@ -208,8 +200,8 @@ def _prepare_overview_events(
         prepared.append(
             _OverviewEvent(
                 id               = event.id,
-                title            = event.title or "",
-                category         = event.category or "",
+                title            = event.title,
+                category         = event.category,
                 kind             = str(schedule["kind"]),
                 collection       = collection_payload(collection),
                 display_days     = display_days,
@@ -354,12 +346,12 @@ def build_event_detail(db: Database, owner_id: str, event_id: str) -> JsonObject
         "event": {
             "id"                   : event.id,
             "version"              : event.version,
-            "title"                : event.title or "",
-            "category"             : event.category or "",
+            "title"                : event.title,
+            "category"             : event.category,
             "start_time"           : event.start_time,
             "end_time"             : event.end_time,
-            "location"             : event.location or "",
-            "notes"                : event.notes or "",
+            "location"             : event.location,
+            "notes"                : event.notes,
             "event_role"           : event.event_role,
             "event_collection_kind": event.event_collection_kind,
             "kind"                 : event_kind(event),

@@ -27,6 +27,7 @@ WidgetSection                       = Literal["tasks", "ledger", "notes", "all"]
 PanelBuilder                        = Callable[[Database, str, datetime], JsonObject]
 
 _SECTION_ORDER  : Final[tuple[PanelSection, ...]] = ("tasks", "ledger", "notes")
+_TITLE_LIMIT    : Final                           = 18
 _MIN_WIDGET_YEAR: Final                           = 1970
 _MAX_WIDGET_YEAR: Final                           = 9000
 _LINKS          : Final                           = {
@@ -41,7 +42,7 @@ _LINKS          : Final                           = {
 def _parse_now(value: str | None, owner_id: str, db: Database) -> datetime:
     """把输入时间统一为当前用户时区下的无时区墙钟时间。"""
 
-    text = str(value or "").strip()
+    text = (value or "").strip()
     if not text:
         return now_in_timezone(owner_id, db).replace(tzinfo=None, microsecond=0)
     try:
@@ -54,10 +55,10 @@ def _parse_now(value: str | None, owner_id: str, db: Database) -> datetime:
     return parsed.replace(tzinfo=None, microsecond=0)
 
 
-def _section_for(value: str | None, now: datetime) -> WidgetSection:
+def _section_for(value: str, now: datetime) -> WidgetSection:
     """解析显式板块，或按当前小时稳定轮换自动板块。"""
 
-    normalized = str(value or "auto").strip().lower()
+    normalized = value.strip().lower()
     if normalized == "all":
         return "all"
     if normalized in _SECTION_ORDER:
@@ -69,28 +70,23 @@ def _section_for(value: str | None, now: datetime) -> WidgetSection:
     return _SECTION_ORDER[now.hour % len(_SECTION_ORDER)]
 
 
-def _title_text(value: str | None, fallback: str = "无标题", limit: int = 22) -> str:
+def _title_text(value: str, fallback: str = "无标题") -> str:
     """生成单行标题，并给空标题提供稳定回退。"""
 
-    text = str(value or "").strip() or fallback
-    return text if len(text) <= limit else f"{text[: limit - 1]}…"
+    text = value.strip() or fallback
+    return text if len(text) <= _TITLE_LIMIT else f"{text[: _TITLE_LIMIT - 1]}…"
 
 
-def _format_amount(value: float, *, signed: bool = False, currency: str = "CNY") -> str:
+def _format_amount(value: float, currency: str = "CNY") -> str:
     """按小组件的整数元样式格式化金额。"""
 
-    amount = float(value or 0)
-    prefix = ""
-    if signed:
-        prefix = "+" if amount >= 0 else "-"
-        amount = abs(amount)
-    return f"{prefix}{currency_label(currency)}{amount:.0f}"
+    return f"{currency_label(currency)}{value:.0f}"
 
 
 def _ledger_amount_text(item: LedgerItem) -> str:
     """带收支方向的账目金额。"""
 
-    amount = _format_amount(item.amount_cents / 100, currency=item.currency)
+    amount = _format_amount(item.amount_cents / 100, item.currency)
     return {"income": "+", "expense": "-", "transfer": "↔ "}[item.transaction_type] + amount
 
 
@@ -233,7 +229,7 @@ def _build_task_panel(db: Database, owner_id: str, now: datetime) -> JsonObject:
         "summary": {"primary": f"{overview['active_count']} 项待办"},
         "items"  : [
             {
-                "title": _title_text(task["title"], limit=18),
+                "title": _title_text(task["title"]),
                 "meta" : _format_task_meta(task, today_key),
             }
             for task in overview["items"]
@@ -282,7 +278,7 @@ def _build_ledger_panel(db: Database, owner_id: str, now: datetime) -> JsonObjec
         "summary": {"primary": f"支出 {_format_amount(expense)}"},
         "items"  : [
             {
-                "title"           : _title_text(item.title, fallback="未命名账目", limit=18),
+                "title"           : _title_text(item.title, fallback="未命名账目"),
                 "meta"            : f"{item.ledger_category} · {item.ledger_date}",
                 "transaction_type": item.transaction_type,
                 "amount_text"     : _ledger_amount_text(item),
@@ -294,7 +290,7 @@ def _build_ledger_panel(db: Database, owner_id: str, now: datetime) -> JsonObjec
 
 
 def _build_note_panel(db: Database, owner_id: str, now: datetime) -> JsonObject:
-    """构建笔记总量、近七天新增量与最近预览。"""
+    """构建笔记总量与最近更新的几条预览。"""
 
     overview = build_notes_widget_overview(db, owner_id, limit=5)
 
@@ -304,7 +300,7 @@ def _build_note_panel(db: Database, owner_id: str, now: datetime) -> JsonObject:
         "path"   : _LINKS["notes"],
         "summary": {"primary": f"{overview['total_count']} 条笔记"},
         "items"  : [
-            {"title": _title_text(note["title"], limit=18), "meta": note["category"]}
+            {"title": _title_text(note["title"]), "meta": note["category"]}
             for note in overview["recent_notes"]
         ],
         "empty_text": "最近没有笔记更新",
