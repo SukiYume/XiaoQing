@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """
 Transformers (BERT) 模型推理后端。
 

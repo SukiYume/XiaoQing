@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """
 k-NN 兴趣模型推理后端。
 
@@ -13,7 +12,7 @@ k-NN 兴趣模型推理后端。
 import json
 import logging
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -50,7 +49,7 @@ class KNNInferenceModel:
     文件布局（model_dir/）：
       pos_embeddings.npy    — 全部正样本 embedding，(n_pos, D) float32
       neg_embeddings.npy    — 负样本子集 embedding，(n_neg, D) float32（可选）
-      meta.json             — encoder_name / embed_dim / k / neg_k / neg_weight / columns
+      meta.json             — encoder_name / embed_dim / k / neg_k / neg_weight
       training_config.json  — 与推理层约定的元数据（推理阈值取自其中的 optimal_threshold）
     """
 
@@ -59,12 +58,11 @@ class KNNInferenceModel:
         self.batch_size = batch_size
 
         # ── 加载元数据 ──────────────────────────────────────────────────
-        meta                         = json.loads((directory / "meta.json").read_text("utf-8"))
-        self.embed_dim: int          = meta["embed_dim"]
-        self.k: int                  = meta["k"]
-        self.neg_k: int              = meta["neg_k"]
-        self.neg_weight: float       = meta["neg_weight"]
-        self.columns: dict[str, Any] = meta["columns"]
+        meta                   = json.loads((directory / "meta.json").read_text("utf-8"))
+        self.embed_dim: int    = meta["embed_dim"]
+        self.k: int            = meta["k"]
+        self.neg_k: int        = meta["neg_k"]
+        self.neg_weight: float = meta["neg_weight"]
 
         # ── 加载 embedding 库 ───────────────────────────────────────────
         self.pos_embeddings = _load_embedding_matrix(
@@ -105,7 +103,7 @@ class KNNInferenceModel:
         score_i = mean(top_k_pos_sims_i) - neg_weight * mean(top_k_neg_sims_i)
         """
         return knn_scores(
-            self.encode(paper_texts_for_mode(df, self.columns, input_mode)),
+            self.encode(paper_texts_for_mode(df, input_mode)),
             self.pos_embeddings,
             self.neg_embeddings,
             k          = self.k,

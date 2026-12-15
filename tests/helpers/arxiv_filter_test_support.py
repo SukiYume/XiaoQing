@@ -78,8 +78,6 @@ def write_knn_model(
                 "k"           : 1,
                 "neg_k"       : 0,
                 "neg_weight"  : 0.5,
-                "columns"     : {},
-                "version"     : 1,
             }
         ),
         encoding="utf-8",

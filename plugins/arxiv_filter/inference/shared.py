@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """
 推理模块公共配置与工具。
 
@@ -59,13 +58,13 @@ def clean_paper_text(value: object) -> str:
 
 
 def build_paper_texts(
-    dataframe: pd.DataFrame, title_column: str | None, abstract_column: str | None
+    dataframe: pd.DataFrame, title_column: str, abstract_column: str | None
 ) -> list[str]:
-    """按模型约定拼接标题和摘要；标题列是所有后端的必需输入。"""
-    if title_column is None or title_column not in dataframe.columns:
+    """按模型约定拼接标题和摘要，``abstract_column`` 为 None 时只用标题；标题列是所有后端的必需输入。"""
+    if title_column not in dataframe.columns:
         raise ValueError("Input data must contain a title column")
     titles = dataframe[title_column].fillna("").astype(str).tolist()
-    if abstract_column is None or abstract_column not in dataframe.columns:
+    if abstract_column is None:
         return [f"Title: {clean_paper_text(title)}" for title in titles]
 
     abstracts = dataframe[abstract_column].fillna("").astype(str).tolist()
@@ -76,21 +75,14 @@ def build_paper_texts(
     ]
 
 
-def paper_texts_for_mode(
-    dataframe: pd.DataFrame, columns: Mapping[str, Any], input_mode: str
-) -> list[str]:
-    """按模型训练时记下的列名取标题（和摘要），拼成编码器的输入文本。"""
+def paper_texts_for_mode(dataframe: pd.DataFrame, input_mode: str) -> list[str]:
+    """按输入模式取 ``Title``（和 ``Abstract``）列，拼成编码器的输入文本。"""
 
-    # 列名解析：优先用训练时记录的列名，fallback 到通用候选。
-    title_col    = resolve_dataframe_column(dataframe, columns.get("title"), ("Title", "title"))
-    abstract_col = None
-    if input_mode != "title_only":
-        abstract_col = resolve_dataframe_column(
-            dataframe, columns.get("abstract"), ("Abstract", "abstract")
-        )
-        if abstract_col is None:
-            raise ValueError("title_abstract input requires an abstract column")
-    return build_paper_texts(dataframe, title_col, abstract_col)
+    if input_mode == "title_only":
+        return build_paper_texts(dataframe, "Title", None)
+    if "Abstract" not in dataframe.columns:
+        raise ValueError("title_abstract input requires an abstract column")
+    return build_paper_texts(dataframe, "Title", "Abstract")
 
 
 def load_sentence_encoder(encoder_name: str, max_len: int | None) -> Any:
@@ -125,15 +117,6 @@ def encode_normalized(
         embeddings = encoder.encode(texts, **kw)
     result: np.ndarray = np.asarray(embeddings)
     return result
-
-
-def resolve_dataframe_column(
-    dataframe: pd.DataFrame, trained_column: str | None, fallbacks: tuple[str, ...]
-) -> str | None:
-    """优先使用训练元数据中的列名，否则依次尝试通用列名。"""
-    if trained_column and trained_column in dataframe.columns:
-        return trained_column
-    return next((column for column in fallbacks if column in dataframe.columns), None)
 
 
 def topk_mean_similarity(query: np.ndarray, references: np.ndarray, k: int) -> np.ndarray:

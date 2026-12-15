@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """
 推理统一入口。
 

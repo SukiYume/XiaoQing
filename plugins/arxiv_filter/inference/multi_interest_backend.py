@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """
 多兴趣 (sentence-transformers) 模型推理后端。
 
@@ -28,7 +27,7 @@ class ModelArtifacts:
     """``artifacts.joblib`` 的内容；训练脚本用同一个类写出，推理从这里读回。
 
     ``threshold``、``threshold_beta`` 和 ``cluster_*`` 只供训练报告使用，推理阈值来自
-    ``training_config.json`` 的 ``optimal_threshold``。
+    ``training_config.json`` 的 ``optimal_threshold``；``columns`` 是训练数据的列名，推理不读。
     """
 
     encoder_name    : str
@@ -64,7 +63,7 @@ class MultiInterestInferenceModel:
     def predict_proba(self, df: pd.DataFrame, input_mode: str = "title_abstract") -> np.ndarray:
         """返回每篇论文的正类概率 (1-d array)。"""
         artifacts              = self.artifacts
-        texts                  = paper_texts_for_mode(df, artifacts.columns, input_mode)
+        texts                  = paper_texts_for_mode(df, input_mode)
         embeddings: np.ndarray = encode_normalized(self.encoder, texts, self.batch_size)
         features, _, _ = build_interest_features(
             embeddings.astype(np.float32),
