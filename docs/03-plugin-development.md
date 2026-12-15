@@ -347,11 +347,11 @@ Core 给“添加待办”生成固定的命令 code `example.todo.add`，由插
 |---|---|---|---|
 | `app` | string | 必填 | 入口模块里的函数名，不能以下划线开头。所有插件加载完后，Core 调用一次 `app(context)`，它是普通函数，返回 ASGI 应用 |
 | `path` | string / `null` | `null` | 需要登录的页面在登录站点里的位置，`/` 或 `/` 加一段小写路径，比如 `/demo`。这一段以小写字母开头，只含小写字母、数字和连字符，不能是 `session` 或 `shared`，也不能和别的插件重复 |
-| `title` | string | 空 | 其他登录页面的导航里显示的名字。写了 `path` 就必须非空，用 `port` 时必须留空 |
+| `title` | string | 空 | 其他登录页面的导航里显示的名字。写了 `path` 就必须非空，写 `public` 时必须留空 |
 | `hint` | string | 空 | 导航里名字下面的一句说明 |
 | `public` | boolean | `false` | 公开页面，不用登录，在部署者配置的 `plugins.<插件名>.web_port` 端口上单独监听；没有配置端口时不启动，日志记 `web.port_missing` |
 
-`path` 和 `port` 必须写且只写一个。`app` 指向的函数不存在时，插件加载失败。`app` 抛出异常、位置已被别的插件占用或端口被占用时，只有这个页面起不来，插件和 Bot 照常运行，日志里有原因。`web.enabled` 为 `false` 时，所有插件网页都不启动，见[网页服务](06-configuration.md#网页服务)。
+`path` 和 `"public": true` 必须二选一。`app` 指向的函数不存在时，插件加载失败。`app` 抛出异常、位置已被别的插件占用或端口被占用时，只有这个页面起不来，插件和 Bot 照常运行，日志里有原因。`web.enabled` 为 `false` 时，所有插件网页都不启动，见[网页服务](06-configuration.md#网页服务)。
 
 ---
 

@@ -402,7 +402,7 @@ flowchart LR
     LIFE -->|"background GET"| HOSTS["Fixed hosts"]
     LIFE -->|"codex.travel_\npostcards"| CDX["codex"]
     CHAT["xiaoqing_chat"] -->|"life.turn_context\nlife.export_memes"| LIFE
-    BR["Browser"] -->|"web_port\n(default 12002)"| OBS["XiaoQing\nObservatory"]
+    BR["Browser"] -->|"web_port\n(12002 in the example)"| OBS["XiaoQing\nObservatory"]
 ```
 
 Every 15 minutes, Core checks whether XiaoQing should go online. It checks for travel postcards at the start of every hour in Beijing time. Before each reply, chat uses `life.turn_context` to read information in memory. At 07 and 37 minutes past each hour, it calls `life.export_memes` to read memes. The observatory shows saved records and the daily routine in XiaoQing's personality.

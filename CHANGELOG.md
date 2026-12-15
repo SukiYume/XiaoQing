@@ -28,11 +28,11 @@
 - Pendo 导入完成后，“失败”一栏列出出错的文件、行号和原因。操作记录里的导入写“新增 N，跳过 M”。
 - Scriptable 小组件同步日历时只按 `Pendo-ID` 认领事件。只带同步标记、没有 ID 的事件当作用户事件，不再改写或删除；“清理日历”仍会删掉它们。
 - 网页代码清理：Pendo、“小青”页和观测站去掉了没人读的接口字段和参数、重复的校验和兜底、只转发的包装和没用到的样式。接口上的变化：
-  - Pendo 去掉 `summary_only` 参数；增删改的返回不再带 `display_id`、`child_display_ids`，搜索不再带 `page`、`page_size`，日程详情不再带 `event_role`、`event_collection_kind`。
+  - Pendo 去掉 `summary_only` 参数；增删改的返回不再带 `display_id`、`child_display_ids`，搜索不再带 `page`、`page_size`，日程详情不再带 `event_role`、`event_collection_kind`，同组日程由 `related_instances` 改为 `series`，每项多了 `id` 和标出当前这一次的 `current`。
   - Pendo 统计不再带 `range.granularity`、`ledger.totals.transfer` 和待办优先级行里的 `priority`；导入预检不再带 `files`、`bundle_id`、`counts.total_samples`；总览的本月支出只在 `month_summary` 里，最近账目和已完成待办只取页面显示的 5 条和 4 条，日记概览的最近条目是 4 条。
   - Pendo 的 `/items` 和搜索结果不再带 `timezone`、`end_time`、`reminder_rules`、`event_role`、`event_collection_kind`（日程页读自己的 `/events/*` 接口）。导出预览不再带 `total` 和 `selection.preset`，操作记录去掉 `offset` 参数。导入选项头 `X-Transfer-Options` 写错时统一返回 422 “Invalid import options”，`types` 为 `null` 表示全部类型。
   - 小组件的摘要和日历条目只带小组件读的字段，`links` 只剩 `dashboard` 和 `events`；摘要去掉只给测试用的 `now` 参数。手机上的 Scriptable 脚本要换成这一版。
-  - 观测站的 `api/archive` 不再带 `today`，每条经历多一个按凌晨 5 点换日算好的 `day`；旅行明信片的 `src` 是相对站点的地址。
+  - 观测站的 `api/archive` 不再带 `today`，每条经历多一个按凌晨 5 点换日算好的 `day`，`week[].episodes` 改名为 `week[].experiences`；旅行明信片的 `src` 是相对站点的地址。
 - Pendo 的笔记页和日记页共用同一套摘要卡、双栏布局和面板头部、主体样式。笔记页的面板说明行距与日记页一致，窄屏下也和日记页一样收紧摘要卡和面板内边距；日记页窄屏下当天日记的内边距同样收紧。
 - Pendo 只用用户设置里的时区，默认 `Asia/Shanghai`，可以在 `/pendo settings` 或网页的设置页修改。日程和日程集合不再各存一个时区，输入的时间、显示、“今天”和日期范围、重复日程、提醒、简报、统计、Widget 和导出都按这一个时区计算。改了时区后，已有记录的时刻不变，按新时区显示；原来单独设了其他时区的日程也按用户时区显示。导入的账目没写日期时按无效记录处理。
 - Pendo 网页和接口之间的时间只有一种写法：接口返回的时间戳都是用户时区、带偏移的 ISO 字符串，例如 `2026-12-15T14:00:00+08:00`；网页发来的新时间是不带偏移的墙钟时间，按用户时区读。网页不再自己换算时区。接口上，日程和集合的请求体去掉 `timezone`，导出请求去掉 `selection.timezone`，总览的日程去掉 `start_epoch_ms` 和 `end_epoch_ms`。

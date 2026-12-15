@@ -288,7 +288,7 @@ The `reasoning` route is required. Without it she doesn't browse and only record
 
 **Observatory**
 
-Once the plugin is loaded, open `http://127.0.0.1:12002` on the computer running XiaoQing to visit the read-only XiaoQing Observatory. It is public and needs no login, and by default it accepts connections only from the same computer.
+Once `plugins.xiaoqing_life.web_port` is set in `config.json`, open that port on the computer running XiaoQing to visit the read-only XiaoQing Observatory. With the example config it is `http://127.0.0.1:12002`. It is public and needs no login, and by default it accepts connections only from the same computer.
 
 The observatory shows her life in the style of a pixel game. Its live room switches scenes based on her routine and online activity. Other pages show her journal, the experiences she's shared, travel postcards, research notes, a scene gallery, life statistics, and a guide. It shows only saved records, so you can still see them when `enabled` is off.
 

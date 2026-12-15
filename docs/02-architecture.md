@@ -402,7 +402,7 @@ flowchart LR
     LIFE -->|"后台 GET"| HOSTS["固定域名"]
     LIFE -->|"codex.travel_\npostcards"| CDX["codex"]
     CHAT["xiaoqing_chat"] -->|"life.turn_context\nlife.export_memes"| LIFE
-    BR["浏览器"] -->|"web_port\n(默认 12002)"| OBS["观测站"]
+    BR["浏览器"] -->|"web_port\n(示例 12002)"| OBS["观测站"]
 ```
 
 Core 每 15 分钟检查一次要不要上网，并按北京时间在每个整点检查旅行明信片。聊天插件每轮回复前，通过 `life.turn_context` 读取内存中的内容；每小时的第 07、37 分，再通过 `life.export_memes` 读取梗图。观测站展示已经保存的生活记录和人设作息。

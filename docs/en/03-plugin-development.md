@@ -347,11 +347,11 @@ To give a plugin web pages, declare them in `web`. Core handles the listening po
 |---|---|---|---|
 | `app` | string | Required | The name of a function in the entry module, not starting with an underscore. After all plugins have loaded, Core calls `app(context)` once. It is an ordinary function that returns an ASGI application |
 | `path` | string / `null` | `null` | Where a page that needs login lives on the login site: `/`, or `/` plus one lowercase segment such as `/demo`. The segment starts with a lowercase letter, contains only lowercase letters, digits and hyphens, cannot be `session` or `shared`, and cannot repeat another plugin's path |
-| `title` | string | Empty | The name shown in the navigation of other login pages. It is required when `path` is set and must be empty when `port` is used |
+| `title` | string | Empty | The name shown in the navigation of other login pages. It is required when `path` is set and must be empty when `public` is set |
 | `hint` | string | Empty | A short line shown under the name in that navigation |
 | `public` | boolean | `false` | A public page with no login. It listens on the port the deployer sets in `plugins.<plugin>.web_port`; without one it does not start and the log records `web.port_missing` |
 
-Set exactly one of `path` and `port`. If the function named by `app` does not exist, the plugin does not load. If `app` raises, the path is already taken, or the port is in use, only that page fails to start. The plugin and the bot keep running, and the log gives the reason. When `web.enabled` is `false`, no plugin web pages start. See [Web service](06-configuration.md#web-service).
+Set exactly one of `path` and `"public": true`. If the function named by `app` does not exist, the plugin does not load. If `app` raises, the path is already taken, or the port is in use, only that page fails to start. The plugin and the bot keep running, and the log gives the reason. When `web.enabled` is `false`, no plugin web pages start. See [Web service](06-configuration.md#web-service).
 
 ---
 
