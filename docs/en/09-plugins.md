@@ -290,7 +290,7 @@ The `reasoning` route is required. Without it she doesn't browse and only record
 
 Once the plugin is loaded, open `http://127.0.0.1:12002` on the computer running XiaoQing to visit the read-only XiaoQing Observatory. It is public and needs no login, and by default it accepts connections only from the same computer.
 
-The observatory shows her life in the style of a pixel game. Its live room switches scenes based on her routine and online activity. Other pages show her journal, the experiences she's shared, travel postcards, research notes, a scene gallery, statistics for the past seven days, and a guide. It shows only saved records, so you can still see them when `enabled` is off.
+The observatory shows her life in the style of a pixel game. Its live room switches scenes based on her routine and online activity. Other pages show her journal, the experiences she's shared, travel postcards, research notes, a scene gallery, life statistics, and a guide. It shows only saved records, so you can still see them when `enabled` is off.
 
 If both `enabled` and `travel_enabled` are on, XiaoQing asks Codex to draw one or two travel postcards each day, which requires a Codex CLI that can generate images. They show places she draws in her notebook and wants to visit, and she hasn't been to any of them. Chat and shared memory don't treat them as things she has experienced.
 

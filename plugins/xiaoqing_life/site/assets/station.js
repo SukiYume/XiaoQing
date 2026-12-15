@@ -17,8 +17,9 @@ const kindName = row => row.kind === "weekly" ? "周记" : "日记";
 const active   = document.querySelector(`nav a[href="${page || "./"}"]`);
 active?.setAttribute("aria-current", "page");
 document.title = page ? `${titles[page]} · 小青观测站` : "小青观测站 · 校园日常";
-function heading(english, intro) {
-  return `<div class="pagehead"><span class="eyebrow">${english}</span><h1>${titles[page]}</h1><p>${intro}</p></div>`;
+// 每个子页面的页头：眉题、标题、一句说明，右边可放一个链接或说明。
+function heading(english, intro, aside = "") {
+  return `<header class="pagehead"><div><span class="eyebrow">${english}</span><h1>${titles[page]}</h1><p>${intro}</p></div>${aside}</header>`;
 }
 function diaryList(journal) {
   return journal.length ? journal.map(row => `<a class="sheet" href="${diaryUrl(row)}">
@@ -42,7 +43,7 @@ function routineRows(lines) {
 }
 function showGallery() {
   const entries = Object.entries(scenes);
-  main.innerHTML = `<section class="wrap inner gallery">${heading("SCENE ARCHIVE", "选个地方找小青。轻点她、翻看道具，也可以听她接着讲。")}
+  main.innerHTML = `<section class="wrap inner">${heading("SCENE ARCHIVE", "选个地方找小青。轻点她、翻看道具，也可以听她接着讲。")}
     <label class="scene-select">换个场景 <select>${entries.map(([key, art]) => `<option value="${key}">${art.name}</option>`).join("")}</select></label>
     <div class="gallery-layout"><div id="gallery-stage"><div class="opening-screen">正在打开场景…</div></div><aside class="gallery-index"><h2>场景目录</h2>
       <div class="gallery-list">${entries.map(([key, art]) => `<a href="gallery?scene=${key}" data-key="${key}"><img src="assets/${key}.webp" alt=""><span>${art.name}</span></a>`).join("")}</div></aside></div></section>`;
@@ -82,7 +83,7 @@ function showProfile() {
     ["desk","小黑","我妈发来八张连拍，我当然每一张都要存。","小黑是家里的奶牛猫，白爪子像两只短袜。住四人间时，桌边贴张照片，写完一行报告就抬头看一眼。"],
   ];
   const host = main.querySelector("#profile-book");
-  host.innerHTML = `<div class="profile-topics" role="group" aria-label="小青的兴趣和习惯">${topics.map(([,name],i)=>`<button type="button" data-i="${i}">${name}</button>`).join("")}</div><div class="profile-note"></div>`;
+  host.innerHTML = `<div class="profile-topics" role="group" aria-label="小青的兴趣和习惯">${topics.map(([,name],i)=>`<button type="button" class="seg" data-i="${i}">${name}</button>`).join("")}</div><div class="profile-note"></div>`;
   const buttons = Array.from(host.querySelectorAll("button"));
   function select(i) {
     const [scene, name, quote, note] = topics[i];
@@ -94,9 +95,9 @@ function showProfile() {
   select(0);
 }
 function showTravel(stops) {
-  main.innerHTML = `<section class="wrap inner travel-book">
+  main.innerHTML = `<section class="wrap inner">
     ${heading("TRAVEL SKETCHBOOK", "想去的地方，先画成一张明信片。")}
-    <div class="travel-stops"></div>
+    <div class="measure travel-stops"></div>
     <dialog class="travel-viewer" aria-label="旅行明信片大图"><form method="dialog"><button autofocus>关闭 ×</button></form>
       <img alt=""><p></p></dialog></section>`;
   const list = main.querySelector(".travel-stops");
@@ -143,37 +144,41 @@ function showArchive(data) {
       <section><h3>最近想分享的事</h3>${trail(episodes.slice(0,2))}</section>`;
   } else if (page === "diary" && entry) {
     const index = journal.findIndex(row => row.date === entry);
+    const back  = '<a class="pagehead-link" href="diary">← 日记目录</a>';
     if (index < 0) {
-      main.innerHTML = '<section class="wrap inner"><h1>这一页还空着</h1><a class="action secondary" href="diary">返回日记本</a></section>';
+      main.innerHTML = `<section class="wrap inner">${heading("SLEEPY JOURNAL", "这一页还空着。", back)}${empty("换一天翻翻看。")}</section>`;
       return;
     }
     const row = journal[index];
     document.title = `${row.date} ${kindName(row)} · 小青观测站`;
-    main.innerHTML = `<section class="wrap inner reader"><a class="back" href="diary">← 日记目录</a>
-      <article class="paper"><span class="paper-meta">小青的${kindName(row)}</span><h1>${dayLabel(row.date)}</h1>
+    main.innerHTML = `<section class="wrap inner">${heading("SLEEPY JOURNAL", `${dayLabel(row.date)} 的${kindName(row)}。`, back)}
+      <div class="measure"><article class="paper"><span class="paper-meta">小青的${kindName(row)}</span><h2>${dayLabel(row.date)}</h2>
       <p>${esc(row.text)}</p><div class="signature">小青 ✦</div></article><div class="leaf-nav">
       ${journal[index+1] ? `<a href="${diaryUrl(journal[index+1])}">← 早一篇</a>` : "<span></span>"}
-      ${index ? `<a href="${diaryUrl(journal[index-1])}">晚一篇 →</a>` : ""}</div></section>`;
+      ${index ? `<a href="${diaryUrl(journal[index-1])}">晚一篇 →</a>` : ""}</div></div></section>`;
   } else if (page === "diary") {
     const filter = new URLSearchParams(location.search).get("kind");
     const kind   = ["weekly", "diary"].includes(filter) ? filter : "";
     main.innerHTML = `<section class="wrap inner">${heading("SLEEPY JOURNAL", "睡前记下的一两件事，攒起来就成了一本。")}
       <div class="filters">${[["","全部"],["diary","日记"],["weekly","周记"]].map(([key,name]) =>
-        `<a href="diary${key ? "?kind="+key : ""}" ${kind === key ? 'aria-current="true"' : ''}>${name}</a>`).join("")}</div>
+        `<a class="seg" href="diary${key ? "?kind="+key : ""}" ${kind === key ? 'aria-current="true"' : ''}>${name}</a>`).join("")}</div>
       <div class="sheets">${diaryList(journal.filter(row => !kind || row.kind === kind))}</div></section>`;
   } else if (page === "timeline") {
-    main.innerHTML = `<section class="wrap inner narrow">${heading("FIELD LOG", "小青上网时标记为想分享的经历，新的放在前面。")}
-      <p class="more"><a href="travel">翻看世界旅行手帐 →</a></p>
-      ${trail(episodes)}</section>`;
+    main.innerHTML = `<section class="wrap inner">${heading("FIELD LOG", "小青上网时标记为想分享的经历，新的放在前面。",
+      '<a class="pagehead-link" href="travel">翻看世界旅行手帐 →</a>')}<div class="measure">${trail(episodes)}</div></section>`;
   } else if (page === "research") {
     const status = {open:"在查",reviewing:"整理中",parked:"暂时搁置",done:"已收尾",dropped:"已放下"};
-    main.innerHTML = `<section class="wrap inner narrow">${heading("RESEARCH NOTES", "从一个好奇的小问题，到笔记里写下的收获。")}
-      <h2>查到的事</h2>${learnings.map(row => `<article class="note"><small${row.verified ? "" : ' class="pending"'}>${row.verified ? "已核实" : "待核实"}</small>
-      <h3>${esc(row.topic)}</h3><p>${esc(row.text)}</p></article>`).join("") || empty("下一条收获在路上。")}
-      <h2>课题进度</h2>${threads.map(row => `<div class="ruled"><span>${esc(row.title)}</span>
-      <small data-status="${esc(row.status)}">${esc(status[row.status] || "已记录")}</small></div>`).join("") || empty("课题本还是空的。")}</section>`;
+    main.innerHTML = `<section class="wrap inner">${heading("RESEARCH NOTES", "从一个好奇的小问题，到笔记里写下的收获。")}
+      <div class="research-columns"><section><h2>查到的事</h2>${learnings.map(row => `<article class="note"><small${row.verified ? "" : ' class="pending"'}>${row.verified ? "已核实" : "待核实"}</small>
+      <h3>${esc(row.topic)}</h3><p>${esc(row.text)}</p></article>`).join("") || empty("下一条收获在路上。")}</section>
+      <section><h2>课题进度</h2>${threads.map(row => `<div class="ruled"><span>${esc(row.title)}</span>
+      <small data-status="${esc(row.status)}">${esc(status[row.status] || "已记录")}</small></div>`).join("") || empty("课题本还是空的。")}</section></div></section>`;
   } else if (page === "stats") {
-    showStats(main, data);
+    const {week, zone} = data;
+    const range = `<p class="pagehead-note">${dayLabel(week[0].day)} — ${dayLabel(week.at(-1).day)}<small>${esc(zone)}</small></p>`;
+    main.innerHTML = `<section class="wrap inner">${heading("ACTIVITY LOG", "最近七个生活日的上网、经历和研究，每天凌晨 5 点换日。", range)}
+      <div class="stats-wall"></div></section>`;
+    showStats(main.querySelector(".stats-wall"), data);
   }
 }
 async function fetchData(name) {
@@ -210,10 +215,10 @@ async function refreshLive() {
 async function start() {
   if (page === "gallery") return showGallery();
   if (page === "" || page === "live") {
-    if (page === "live") main.innerHTML = `<section class="wrap inner live"><div class="section-title"><div>
-      <span class="eyebrow"><i class="signal"></i> LIVE CHANNEL</span><h1>生活直播间</h1></div>
-      <a href="gallery">翻场景图鉴 →</a></div><div id="live-stage" class="loading">正在接收场景…</div>
-      <div class="live-meta"><b id="status">读取作息中…</b><span id="sync"></span></div></section>`;
+    if (page === "live") main.innerHTML = `<section class="wrap inner">${heading('<i class="signal"></i> LIVE CHANNEL',
+      "此刻的小青在做什么，画面跟着她的作息和上网记录走。", '<a class="pagehead-link" href="gallery">翻场景图鉴 →</a>')}
+      <div class="live-frame"><div id="live-stage" class="loading">正在接收场景…</div>
+      <div class="live-meta"><b id="status">读取作息中…</b><span id="sync"></span></div></div></section>`;
     let pending = false;
     const poll  = async (initial = false) => {
       if ((document.hidden && !initial) || pending) return;
@@ -227,12 +232,12 @@ async function start() {
     if (page === "live") return;
   }
   if (page === "guide") {
-    main.innerHTML = `<section class="wrap inner narrow">${heading("FIELD GUIDE", "第一次来，从这里认识小青。")}
-      <div class="profile"><span class="portrait"></span><div><h2>小青</h2><p>二十岁，快逃科学技术研究院天文专业大二，住四人间。喜欢土星环、奶牛猫小黑和食堂二楼的糖醋里脊。</p></div></div>
+    main.innerHTML = `<section class="wrap inner">${heading("FIELD GUIDE", "第一次来，从这里认识小青。")}
+      <div class="measure"><div class="profile"><span class="portrait"></span><div><h2>小青</h2><p>二十岁，快逃科学技术研究院天文专业大二，住四人间。喜欢土星环、奶牛猫小黑和食堂二楼的糖醋里脊。</p></div></div>
       <h2>小青的随身手册</h2><div id="profile-book"></div>
       <h2>怎么玩</h2><p>在<a href="live">直播间</a>轻点小青，看她回头。连点四下，她会抗议。睡觉时戳醒她，还能看见她抱着枕头坐起来。画面左下角可以看她手边的东西，对话框的三角可以听她接着讲。<a href="gallery">图鉴</a>可以自由选场景。</p>
       <h2>她的一天</h2><p>直播间优先显示正在进行的上网活动，其他时段按人设卡的作息配图。台词和像素插画用于角色演出。</p><div id="routine"></div>
-      <h2>记录从哪来</h2><p>日记、足迹、小课题和统计来自小青生活插件。睡前整理产生日记，有周记时也会收进日记本。上网和研究由小青的 AI 生活系统驱动。</p></section>`;
+      <h2>记录从哪来</h2><p>日记、足迹、小课题和统计来自小青生活插件。睡前整理产生日记，有周记时也会收进日记本。上网和研究由小青的 AI 生活系统驱动。</p></div></section>`;
     showProfile();
     const data = await fetchData("live");
     document.querySelector("#routine").innerHTML = routineRows(data.routine) || empty("当前按安静时段安排休息。");

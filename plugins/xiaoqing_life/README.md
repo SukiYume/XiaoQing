@@ -304,7 +304,7 @@
 - 各类活动做了多少次、结果怎样；研究轮数和要点数；小课题开始和完成的次数；查词找到多少次。
 - 聊天使用这些内容的次数。`chat.life` 是提供了经历等素材的轮数，`chat.heart` 是提供了心得的轮数。
 - 新经历总数 `experience`，以及其中符合核心兴趣的数量 `experience.core`。
-- 续查一轮并解析出结果时计入 `thread_continue.rounds`，经过校验的新发现计入 `thread_continue.findings`。观测站将缺少研究计数的历史日期标为采集不全。
+- 续查一轮并解析出结果时计入 `thread_continue.rounds`，经过校验的新发现计入 `thread_continue.findings`。当天查了小课题却没有这两项计数时，观测站统计页的七日活动表在这一格写 `?`。
 - 模型调用按用途统计：小青自己的用 `llm_calls`，朋友请她看的视频用 `watch.llm_calls`，`/life watch … all` 用 `watch.forced_calls`。最后一项不受每日次数限制。
 
 每次到新的一天，日志还会写一行 `daily_summary`，前一天的次数放在 `counts.<项>` 中。
@@ -457,7 +457,7 @@ B 站排行和搜索有时返回 `-352` 或 HTTP 412。插件记录来源失败�
 | `travel` | 旅行明信片 |
 | `research` | 研究手帐 |
 | `gallery` | 场景图鉴 |
-| `stats` | 近七个生活日的统计 |
+| `stats` | 生活统计：近七个生活日的活动，以及全部记录的钟点分布和半年日历 |
 | `guide` | 指南 |
 | `api/live` | 只读 JSON：现在的场景、活动、来源和作息表 |
 | `api/archive` | 只读 JSON：日记周记、想分享的经历、课题和收获、近七个生活日的统计 |
@@ -495,7 +495,7 @@ python -m plugins.xiaoqing_life.website --port 13002
   ```
 
   新图默认保存在运行目录的 `data/xiaoqing_life/travel/YYYY-MM-DD/`。设置了 `data_root` 时，定时任务、手工命令和网站都使用它下面的 `xiaoqing_life/travel/`。添加完成后，刷新旅行页面就能看到。如果同一天已经有明信片，再次执行不会覆盖。手工命令和网站都能使用 `--root`。
-- **图鉴**可以切换十个场景，包括早八路上的岔路、奶茶窗口、雨天掌机局和图书馆旧地图。**统计**从凌晨 5 点开始计算一天，可以看近七天的合计或每天的明细，包括六类上网活动、研究和查词次数，也能进入已有馆藏。**指南**用六个兴趣和习惯条目介绍小青，并把人设卡的作息按开始时间排列。
+- **图鉴**可以切换十个场景，包括早八路上的岔路、奶茶窗口、雨天掌机局和图书馆旧地图。**统计**从凌晨 5 点开始计算一天。七日活动表逐天列出六类上网活动、研究和查词的次数，旁边是每天新增和想分享的经历；想分享的经历还按钟点和最近半年的日历展开，最后是各本手帐的条数和课题状态。图上的格子和柱子可以悬停或用 Tab 聚焦查看数值。**指南**用六个兴趣和习惯条目介绍小青，并把人设卡的作息按开始时间排列。
 
 场景和对话头像由 GPT Image 参考项目里的立绘制作。像素字体是简体中文版 Fusion Pixel，字体和授权文本在 `core/sdk/web_assets/`。[小青形象设定](../../docs/character-design/reference/README.md) · [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font)
 

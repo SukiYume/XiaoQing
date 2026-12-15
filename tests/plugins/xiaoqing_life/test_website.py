@@ -60,10 +60,12 @@ def test_archive_filters_future_and_private_fields_without_writing(tmp_path):
                     # 计数留两周，统计页只取最近七个生活日
                     "2026-11-05": {"episodes": 9},
                     "2026-11-14": {},
+                    # 查资料读到的材料算进 episodes，不算经历
                     "2026-11-15": {
                         "session.hot_scroll"      : 2,
                         "session.thread_continue" : 1,
                         "episodes"                : 4,
+                        "experience"              : 3,
                         "chat.turns"              : 48,
                         "thread_continue.rounds"  : 3,
                         "thread_continue.findings": 2,
@@ -82,11 +84,11 @@ def test_archive_filters_future_and_private_fields_without_writing(tmp_path):
     assert data["journal"] == [{"date": "2026-W46", "kind": "weekly", "text": "周末整理"}]
     assert data["today"] == "2026-11-15"
     assert data["week"][-1] == {
-        "day"       : data["today"],
-        "recorded"  : True,
-        "episodes"  : 4,
-        "sessions"  : 3,
-        "activities": {
+        "day"        : data["today"],
+        "recorded"   : True,
+        "experiences": 3,
+        "sessions"   : 3,
+        "activities" : {
             "hot_scroll"     : 2,
             "interest_dive"  : 0,
             "thread_continue": 1,

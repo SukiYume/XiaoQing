@@ -140,16 +140,16 @@ def archive(root: Path, moment: datetime | None = None) -> dict:
         studied    = activities["thread_continue"]
         week.append(
             {
-                "day"       : day,
-                "recorded"  : day in stats,
-                "episodes"  : row.get("episodes", 0),
-                "sessions"  : sum(activities.values()),
-                "activities": activities,
-                "rounds"    : row.get("thread_continue.rounds") if studied else 0,
-                "findings"  : row.get("thread_continue.findings") if studied else 0,
-                "terms"     : row.get("terms_seen", 0),
-                "hits"      : row.get("term_lookup.hits", 0),
-                "misses"    : row.get("term_lookup.misses", 0),
+                "day"        : day,
+                "recorded"   : day in stats,
+                "experiences": row.get("experience", 0),
+                "sessions"   : sum(activities.values()),
+                "activities" : activities,
+                "rounds"     : row.get("thread_continue.rounds") if studied else 0,
+                "findings"   : row.get("thread_continue.findings") if studied else 0,
+                "terms"      : row.get("terms_seen", 0),
+                "hits"       : row.get("term_lookup.hits", 0),
+                "misses"     : row.get("term_lookup.misses", 0),
             }
         )
     return {
