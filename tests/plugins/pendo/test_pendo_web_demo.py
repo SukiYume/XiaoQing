@@ -16,7 +16,7 @@ from tests.helpers.pendo_test_support import insert_item, reject_inserts
 
 @pytest.fixture()
 def expired_demo_owner(db: Database) -> str:
-    """建立带一条任务的过期演示所有者，供直接和 API 拒绝路径复用。"""
+    """建立带一条任务的过期演示所有者。"""
 
     owner_id = "demo_web_expired01"
     db.update_user_settings(

@@ -154,7 +154,7 @@ class TestScheduledTasks:
         _seed_note(db, "qq:2001")
         # 还没有检查记录时按停机处理：22:00 第一次检查，补发 21:30 的提醒
         assert remind(1, "22:00") == ["2001"]
-        # 22:07 才开始用 Pendo：21:30 在上次检查前就过了，当天不补发
+        # 22:00 的检查之后才开始用 Pendo：21:30 在上次检查前就过了，当天不补发
         _seed_note(db, "qq:2002")
         assert remind(1, "22:08") == []
 
@@ -510,7 +510,9 @@ async def test_restart_after_scheduler_downtime_replays_due_reminders_once(tmp_p
         db.update_user_settings("qq:1001", {"timezone": "UTC"})
         # 第一次检查之前就已过了的提醒不算停机错过的，作废而不补发
         past = (start - timedelta(minutes=10)).isoformat()
-        missed = insert_item(db, "qq:1001", "event", "早已过去", start_time=past, remind_times=[past])
+        missed = insert_item(
+            db, "qq:1001", "event", "早已过去", start_time=past, remind_times=[past]
+        )
         with pendo_service_context(db, tmp_path) as context:
             assert await pendo_main.scheduled(context) == []
         assert db.get_reminder_logs(missed)[0]["user_action"] == "expired"

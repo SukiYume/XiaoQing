@@ -1,10 +1,10 @@
-"""日程批处理、日记、重复规则、集合标题和 Web 运行态。"""
+"""日程批处理、日记、重复规则和集合标题。"""
 
 from __future__ import annotations
 
 import asyncio
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -13,7 +13,12 @@ import pytest
 from core.sdk.session import Session
 from plugins.pendo.config import PendoConfig
 from plugins.pendo.handlers.event import EventHandler
-from tests.helpers.pendo_test_support import insert_item, pendo_context, reject_inserts
+from tests.helpers.pendo_test_support import (
+    freeze_pendo_clock,
+    insert_item,
+    pendo_context,
+    reject_inserts,
+)
 
 
 @pytest.mark.parametrize("kind", ["single", "recurring", "multi_node"])
@@ -243,14 +248,8 @@ async def test_diary_relative_dates_and_today_range_use_user_clock(monkeypatch, 
     from plugins.pendo.handlers.diary import DiaryHandler
     from plugins.pendo.utils import time_utils
 
-    class _FrozenDateTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            # 2030-01-01T00:30 在 UTC-12 的墙钟，此刻服务器所在的 UTC 已是 12:30。
-            instant = datetime(2030, 1, 1, 12, 30, tzinfo=ZoneInfo("UTC"))
-            return instant if tz is None else instant.astimezone(tz)
-
-    monkeypatch.setattr(time_utils, "datetime", _FrozenDateTime)
+    # 2030-01-01T00:30 在 UTC-12 的墙钟，此刻服务器所在的 UTC 已是 12:30。
+    freeze_pendo_clock(monkeypatch, datetime(2030, 1, 1, 12, 30, tzinfo=UTC), time_utils)
     db.update_user_settings("u-diary-clock", {"timezone": "Etc/GMT+12"})
     handler = DiaryHandler(db)
     created = await handler.add_diary("u-diary-clock", "今天 时区边界日记 mood:calm score:5")

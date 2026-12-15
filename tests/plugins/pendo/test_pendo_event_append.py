@@ -15,7 +15,6 @@ from plugins.pendo.core.exceptions import ItemVersionConflictException
 from plugins.pendo.handlers.event import EventHandler
 from plugins.pendo.models.item import EventItem
 from plugins.pendo.services.ai_parser import AIParser, RateLimiter
-from plugins.pendo.services.db import Database
 from plugins.pendo.services.reminder import ReminderService
 from tests.helpers.pendo_test_support import freeze_pendo_reminder_clock, pendo_context
 
@@ -42,8 +41,7 @@ def _handler(db) -> tuple[EventHandler, _ScriptedAi]:
 
 
 @pytest.fixture
-def event_collection(tmp_path):
-    db = Database(str(tmp_path / "append.db"))
+def event_collection(db):
     handler, ai = _handler(db)
     collection_id = db.create_event_collection(
         {
@@ -79,8 +77,7 @@ def event_collection(tmp_path):
             ),
         ],
     )
-    yield db, ai, handler, collection_id
-    db.cleanup()
+    return db, ai, handler, collection_id
 
 
 @pytest.mark.parametrize("count,explicit", [(1, False), (2, True)])

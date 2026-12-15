@@ -1,4 +1,4 @@
-"""Pendo 配置发布、路由、导出、Web 与生命周期边界。"""
+"""Pendo 的生命周期、命令、导出、定时任务取消和短 ID 边界。"""
 
 from __future__ import annotations
 

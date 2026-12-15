@@ -53,7 +53,7 @@ def test_search_presets_apply_dates_and_status_without_keyword_matches(db):
 
 
 def test_search_http_endpoint_preserves_type_alias_and_query_bounds(db):
-    """HTTP 层继续接收 ``type`` 参数，并让声明式分页约束在路由前生效。"""
+    """HTTP 层接收 ``type`` 参数，并让声明式分页约束在路由前生效。"""
 
     owner_id = "owner-search-http"
     insert_item(

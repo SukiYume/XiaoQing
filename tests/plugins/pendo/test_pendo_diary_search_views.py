@@ -67,7 +67,6 @@ def test_diary_list_supports_cat_tag_and_rejects_invalid_range(db):
 
 
 def test_search_supports_tag_filter_and_ledger_category_filter(db):
-    from plugins.pendo.handlers.search import SearchHandler
 
     owner_id = "u-search-filters"
 
@@ -151,7 +150,6 @@ def test_search_supports_tag_filter_and_ledger_category_filter(db):
     ],
 )
 async def test_search_rejects_ambiguous_or_unsafe_input(db, args: str):
-    from plugins.pendo.handlers.search import SearchHandler
 
     result = await SearchHandler(db).search("search-rejects", args)
 
@@ -159,7 +157,6 @@ async def test_search_rejects_ambiguous_or_unsafe_input(db, args: str):
 
 
 def test_search_handler_reports_exact_total_and_limits_display(db):
-    from plugins.pendo.handlers.search import SearchHandler
 
     owner_id = "search-total"
     for index in range(20):
@@ -183,7 +180,6 @@ def test_search_handler_reports_exact_total_and_limits_display(db):
 
 
 async def test_search_ledger_display_uses_integer_cents_and_remark_preview(db):
-    from plugins.pendo.handlers.search import SearchHandler
 
     owner_id = "search-owner"
     insert_item(

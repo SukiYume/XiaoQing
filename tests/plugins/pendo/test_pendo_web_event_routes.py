@@ -23,7 +23,7 @@ def _create_collection(
     title: str                                  = "发布项目",
     reminder_rules: list[dict[str, int]] | None = None,
 ) -> tuple[str, list[str]]:
-    """通过公开路由创建供更新、删除用例复用的两节点集合。"""
+    """用新建集合的路由函数建一个两节点集合，供更新、删除用例复用。"""
 
     created = events_api.create_event_collection(
         body=events_api.EventCollectionCreate(
