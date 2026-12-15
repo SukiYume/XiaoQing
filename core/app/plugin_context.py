@@ -664,7 +664,7 @@ class PluginContextFactory:
         """还欠着没清的范围：``{插件名: [范围, ...]}``。"""
 
         path                 = self.app.plugin_manager.data_root / FORGET_PENDING_FILE
-        data: dict[str, Any] = load_json(path, {"version": 1, "pending": {}})
+        data: dict[str, Any] = load_json(path, {"pending": {}})
         return cast(dict[str, list[str]], data["pending"])
 
     async def forget_scope(self, scope: str) -> ForgetOutcome:
@@ -725,7 +725,7 @@ class PluginContextFactory:
             if scope not in pending.setdefault(name, []):
                 pending[name].append(scope)
         # 先记下清理责任。取消或进程中断后按原范围继续。
-        await to_thread_owned(write_json, path, {"version": 1, "pending": pending})
+        await to_thread_owned(write_json, path, {"pending": pending})
         cleared = await asyncio.gather(*(self._forget_one(name, scope) for name, scope in targets))
         failed  = []
         for (name, scope), ok in zip(targets, cleared, strict=True):
@@ -736,7 +736,7 @@ class PluginContextFactory:
             else:
                 failed.append((name, scope))
         if any(cleared):
-            await to_thread_owned(write_json, path, {"version": 1, "pending": pending})
+            await to_thread_owned(write_json, path, {"pending": pending})
         if any(self.app.plugin_manager.get(name) is not None for name, _scope in failed):
             self.app.scheduler.add_date_job(
                 FORGET_RETRY_JOB, self.retry_forgets, time.time() + FORGET_RETRY_SECONDS
