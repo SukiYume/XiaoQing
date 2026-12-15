@@ -18,6 +18,7 @@ from ..core.types import CommandMessage
 from ..models.item import ItemType, TaskItem, TaskStatus
 from ..utils.db_ops import DbOpsMixin
 from ..utils.formatters import (
+    TITLE_EDIT_PREFIXES,
     UNSAFE_CONTROL_RE,
     ItemFormatter,
     ListPage,
@@ -458,11 +459,7 @@ class TaskHandler(DbOpsMixin):
     @classmethod
     def _extract_title_edit_directive(cls, text: str) -> tuple[str | None, str]:
         """拆出自然语言改名指令，并保留后续结构化编辑字段。"""
-        match = re.match(
-            r"\s*(?:(?:标题|名字|名称)\s*(?:改为|改成|改到|设为|设置为|重命名为|:|：)"
-            r"|(?:改名|重命名)\s*(?:为|成)?)\s*(.+?)\s*$",
-            text,
-        )
+        match = re.match(rf"\s*(?:{'|'.join(TITLE_EDIT_PREFIXES)})\s*(.+?)\s*$", text)
         if not match:
             return None, text
         raw_value = match.group(1).strip()

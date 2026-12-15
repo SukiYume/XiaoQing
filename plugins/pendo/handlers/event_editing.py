@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from ..config import PendoConfig
 from ..models.item import EventItem
+from ..utils.formatters import TITLE_EDIT_PREFIXES
 from ..utils.time_utils import TimezoneHelper, resolve_wall_time
 from ..utils.validators import normalize_event_fields, with_start_time_reminder_rule
 from .event_support import format_event_edit_datetime
@@ -39,10 +40,7 @@ class EventEditingMixin:
     )
     _EDIT_VALUE_STOP_CHARS                               = " ，,。；;\n\t"
     _EDIT_PATTERNS: ClassVar[dict[str, tuple[str, ...]]] = {
-        "title": (
-            r"(?:标题|名字|名称)\s*(?:改为|改成|改到|设为|设置为|重命名为|:|：)\s*([^，,。；;\n]+)",
-            r"(?:改名|重命名)\s*(?:为|成)?\s*([^，,。；;\n]+)",
-        ),
+        "title"   : tuple(rf"{prefix}\s*([^，,。；;\n]+)" for prefix in TITLE_EDIT_PREFIXES),
         "location": (
             r"(?:地点|位置|场地|地址|会场|会议地点)\s*(?:改为|改成|改到|设为|设置为|在|到|:|：)\s*([^，,。；;\n]+)",
             r"@([^\s，,。；;\n]+)",
