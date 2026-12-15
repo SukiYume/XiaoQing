@@ -123,8 +123,6 @@ def _align_lines(source: str, assignments: list[tuple[int, int]], separator: str
 
 def align_script(source: str, suffix: str) -> str:
     """按语言词法边界对齐声明，模板正文和 Shell 赋值语法保持原样。"""
-    if suffix not in {".js", ".ps1"}:
-        return source
     lexer  = get_lexer_by_name("javascript" if suffix == ".js" else "powershell")
     tokens = list(lexer.get_tokens_unprocessed(source))
     lines = source.splitlines(keepends=True)
