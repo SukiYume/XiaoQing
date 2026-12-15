@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...services.db import Database
 from ...utils.currency import currency_code
-from ...utils.time_utils import month_bounds
+from ...utils.time_utils import TimezoneHelper, month_bounds
 from ..analytics.dashboard_overview import build_dashboard_overview
 from ..analytics.diary_overview import build_diary_overview
 from ..analytics.ledger_insights import CompareMode, TransactionType, build_ledger_insights
@@ -17,7 +17,7 @@ from ..analytics.notes_overview import build_notes_overview
 from ..analytics.stats_overview import build_stats_overview
 from ..analytics.task_overview import build_task_overview
 from ..deps import get_current_user, get_db
-from ..utils import clean_optional_text, parse_day_range, resolve_today
+from ..utils import clean_optional_text, parse_day_range
 
 router     = APIRouter()
 JsonObject = dict[str, Any]
@@ -66,11 +66,12 @@ def stats_overview(
 ) -> JsonObject:
     """返回统计页的整组数据：各模块的走势、分布和排行，全年活动，近几个月的收支对比。"""
 
-    today = resolve_today(db, owner_id)
+    zone  = TimezoneHelper.get_user_timezone(owner_id, db)
+    today = TimezoneHelper.now(zone).date()
     start, end = _resolve_stats_range(
         range_str, start_date, end_date, today=today, db=db, owner_id=owner_id
     )
-    data = build_stats_overview(db, owner_id, start, end, today, currency_code(currency))
+    data = build_stats_overview(db, owner_id, start, end, today, zone, currency_code(currency))
     return {"ok": True, "data": data, "message": ""}
 
 
@@ -139,16 +140,13 @@ def notes_overview(
     """返回笔记页所需的紧凑概览。"""
 
     try:
-        data = build_notes_overview(
-            db         = db,
-            owner_id   = owner_id,
-            start_date = start_date,
-            end_date   = end_date,
-            category   = category,
-            tags       = tags,
-        )
+        start, end = parse_day_range(start_date, end_date)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    zone = TimezoneHelper.get_user_timezone(owner_id, db)
+    data = build_notes_overview(
+        db, owner_id, start, end, TimezoneHelper.now(zone).date(), zone, category, tags
+    )
     return {"ok": True, "data": data, "message": ""}
 
 
@@ -162,7 +160,9 @@ def diary_overview(
     """返回日记页一个自然月的紧凑概览。"""
 
     start, end = month_bounds(date(year, month, 1))
-    return {"ok": True, "data": build_diary_overview(db, owner_id, start, end), "message": ""}
+    zone = TimezoneHelper.get_user_timezone(owner_id, db)
+    data = build_diary_overview(db, owner_id, start, end, TimezoneHelper.now(zone).date(), zone)
+    return {"ok": True, "data": data, "message": ""}
 
 
 dashboard_router = APIRouter()

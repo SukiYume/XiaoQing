@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from datetime import timedelta
 from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...models.item import Item
 from ...services.db import Database
-from ...utils.time_utils import TimezoneHelper, now_in_timezone
+from ...utils.time_utils import TimezoneHelper
 from ...utils.validators import TASK_STATUSES
 from ..deps import get_current_user, get_db
 from ..utils import (
@@ -62,10 +63,11 @@ def _build_search_filters(
     return filters
 
 
-def _serialize_results(db: Database, owner_id: str, results: list[Item]) -> list[dict[str, Any]]:
+def _serialize_results(
+    db: Database, owner_id: str, results: list[Item], zone: ZoneInfo
+) -> list[dict[str, Any]]:
     """序列化结果，并一次批量补齐当前所有者的日程集合摘要。"""
 
-    zone          = TimezoneHelper.get_user_timezone(owner_id, db)
     payloads      = [item_to_dict(item, zone) for item in results]
     in_collection = [
         payload
@@ -106,12 +108,13 @@ def search_items(
     filters = _build_search_filters(
         item_type, category, ledger_category, status, transaction_type, account_name, merchant
     )
+    zone = TimezoneHelper.get_user_timezone(owner_id, db)
     if preset:
         expected_type = "task" if preset == "overdue" else "diary"
         if filters.get("type", expected_type) != expected_type:
             raise HTTPException(status_code=422, detail="搜索条件与快捷筛选类型冲突")
         filters["type"] = expected_type
-        today           = now_in_timezone(owner_id, db).date()
+        today           = TimezoneHelper.now(zone).date()
         if preset == "overdue":
             if filters.get("status", "open") != "open":
                 raise HTTPException(status_code=422, detail="逾期筛选适用于未完成待办")
@@ -133,6 +136,6 @@ def search_items(
 
     return {
         "ok"     : True,
-        "data"   : {"items": _serialize_results(db, owner_id, results), "total": total},
+        "data"   : {"items": _serialize_results(db, owner_id, results, zone), "total": total},
         "message": "",
     }

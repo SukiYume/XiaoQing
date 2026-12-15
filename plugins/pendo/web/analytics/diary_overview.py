@@ -5,11 +5,11 @@ from __future__ import annotations
 from collections import Counter
 from datetime import date, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from ...models.item import DiaryItem, ItemType
 from ...services.db import Database
-from ...utils.time_utils import TimezoneHelper
-from ..utils import item_fields, resolve_today
+from ..utils import item_fields
 
 # 近期日记预览公开的字段
 _RECENT_ENTRY_FIELDS = ("id", "title", "diary_date", "entry_time", "created_at", "mood")
@@ -77,10 +77,10 @@ def _build_cadence(start: date, end: date, day_words: dict[str, int]) -> list[di
     return cadence
 
 
-def build_diary_overview(db: Database, owner_id: str, start: date, end: date) -> dict[str, Any]:
-    """生成 ``start`` 到 ``end`` 闭区间的日记概览；连续天数按用户时区的今天计算。"""
-
-    today_day = resolve_today(db, owner_id)
+def build_diary_overview(
+    db: Database, owner_id: str, start: date, end: date, today: date, zone: ZoneInfo
+) -> dict[str, Any]:
+    """生成 ``start`` 到 ``end`` 闭区间的日记概览；连续天数算到用户时区 ``zone`` 的今天 ``today``。"""
 
     queried_items = db.query_items_by_date_range(
         owner_id, ItemType.DIARY.value, "diary_date", start.isoformat(), end.isoformat()
@@ -100,7 +100,7 @@ def build_diary_overview(db: Database, owner_id: str, start: date, end: date) ->
     entry_count, total_words = sum(day_counts.values()), sum(day_words.values())
 
     all_days              = _load_diary_days(db, owner_id)
-    current_streak        = _current_streak(all_days, today_day)
+    current_streak        = _current_streak(all_days, today)
     longest_streak        = _longest_streak(all_days)
     period_longest_streak = _longest_streak(period_days)
     total_days            = (end - start).days + 1
@@ -148,7 +148,6 @@ def build_diary_overview(db: Database, owner_id: str, start: date, end: date) ->
             template_counts.items(), key=lambda item: (-item[1], item[0])
         )
     ]
-    zone           = TimezoneHelper.get_user_timezone(owner_id, db)
     recent_entries = [
         {
             **item_fields(item, _RECENT_ENTRY_FIELDS, zone),

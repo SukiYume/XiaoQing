@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from typing import Annotated, Any, Final, Literal, cast
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...models.item import LedgerItem
 from ...services.db import Database
 from ...utils.currency import currency_label
-from ...utils.time_utils import CN_WEEKDAYS, TimezoneHelper, now_in_timezone
+from ...utils.time_utils import CN_WEEKDAYS, TimezoneHelper
 from ..analytics.event_schedule import build_event_schedule, event_display_fields
 from ..analytics.notes_overview import build_notes_widget_overview
 from ..analytics.task_overview import build_task_widget_overview
@@ -24,7 +24,6 @@ JsonObject                          = dict[str, Any]
 MAX_CALENDAR_SYNC_RANGE_DAYS: Final = 3660
 PanelSection                        = Literal["tasks", "ledger", "notes"]
 WidgetSection                       = Literal["tasks", "ledger", "notes", "all"]
-PanelBuilder                        = Callable[[Database, str, datetime], JsonObject]
 
 _SECTION_ORDER  : Final[tuple[PanelSection, ...]] = ("tasks", "ledger", "notes")
 _TITLE_LIMIT    : Final                           = 18
@@ -110,10 +109,11 @@ def _format_task_meta(task: JsonObject, today_key: str) -> str:
     return f"待办 · {due_label}"
 
 
-def _event_rows(db: Database, owner_id: str, start_day: date, end_day: date) -> list[JsonObject]:
+def _event_rows(
+    db: Database, owner_id: str, zone: ZoneInfo, start_day: date, end_day: date
+) -> list[JsonObject]:
     """按开始时间列出范围内的日程，跨天日程每天一行；集合头一次批量补齐。"""
 
-    zone        = TimezoneHelper.get_user_timezone(owner_id, db)
     events      = db.get_events_for_range(owner_id, f"{start_day}T00:00:00", f"{end_day}T23:59:59")
     collections = db.get_event_collections_by_ids(
         owner_id, [event.event_collection_id for event in events if event.event_collection_id]
@@ -140,11 +140,11 @@ def _event_rows(db: Database, owner_id: str, start_day: date, end_day: date) -> 
     return rows
 
 
-def _build_agenda(db: Database, owner_id: str, now: datetime) -> dict[str, Any]:
-    """构建今天起三十天内、最多五项的日程摘要。"""
+def _build_agenda(db: Database, owner_id: str, now: datetime, zone: ZoneInfo) -> dict[str, Any]:
+    """构建今天起三十天内、最多五项的日程摘要；``now`` 是用户时区 ``zone`` 的此刻。"""
 
     today = now.date()
-    rows = _event_rows(db, owner_id, today, today + timedelta(days=30))
+    rows = _event_rows(db, owner_id, zone, today, today + timedelta(days=30))
     # 跨天日程逐日展开成多行；摘要每场只保留一条，仍在进行中的日程按结束时刻判断是否展示。
     upcoming: dict[str, JsonObject] = {}
     for row in rows:
@@ -180,11 +180,11 @@ def build_widget_calendar(
         )
 
     # 跨天日程每天一行，日历同步按条目 ID 收敛成一条；同名、同开始时刻的不同条目都保留。
+    user_timezone                = TimezoneHelper.get_user_timezone(owner_id, db)
     items: dict[str, JsonObject] = {}
-    for row in _event_rows(db, owner_id, start_day, end_day):
+    for row in _event_rows(db, owner_id, user_timezone, start_day, end_day):
         items.setdefault(row["id"], _calendar_item_payload(row))
 
-    user_timezone = TimezoneHelper.get_user_timezone(owner_id, db)
     return {
         "start_date"  : start_day.isoformat(),
         "end_date"    : end_day.isoformat(),
@@ -196,11 +196,11 @@ def build_widget_calendar(
     }
 
 
-def _build_task_panel(db: Database, owner_id: str, now: datetime) -> JsonObject:
-    """构建待办概览：计数摘要和最该先处理的几项。"""
+def _build_task_panel(db: Database, owner_id: str, today: date, zone: ZoneInfo) -> JsonObject:
+    """构建待办概览：计数摘要和最该先处理的几项；``today`` 是用户时区 ``zone`` 的今天。"""
 
-    today_key = now.date().isoformat()
-    overview = build_task_widget_overview(db, owner_id, now.date(), limit=5)
+    today_key = today.isoformat()
+    overview = build_task_widget_overview(db, owner_id, today, zone, limit=5)
 
     return {
         "section": "tasks",
@@ -218,11 +218,11 @@ def _build_task_panel(db: Database, owner_id: str, now: datetime) -> JsonObject:
     }
 
 
-def _build_ledger_panel(db: Database, owner_id: str, now: datetime) -> JsonObject:
+def _build_ledger_panel(db: Database, owner_id: str, today: date) -> JsonObject:
     """构建本月至今的财务摘要和最近账目。"""
 
-    today_key = now.strftime("%Y-%m-%d")
-    month_start = now.replace(day=1).strftime("%Y-%m-%d")
+    today_key = today.isoformat()
+    month_start = today.replace(day=1).isoformat()
     by_currency = db.aggregate_ledger_by_currency(
         owner_id,
         {
@@ -268,7 +268,7 @@ def _build_ledger_panel(db: Database, owner_id: str, now: datetime) -> JsonObjec
     }
 
 
-def _build_note_panel(db: Database, owner_id: str, now: datetime) -> JsonObject:
+def _build_note_panel(db: Database, owner_id: str) -> JsonObject:
     """构建笔记总量与最近更新的几条预览。"""
 
     overview = build_notes_widget_overview(db, owner_id, limit=5)
@@ -283,27 +283,35 @@ def _build_note_panel(db: Database, owner_id: str, now: datetime) -> JsonObject:
     }
 
 
+def _build_panel(
+    section: PanelSection, db: Database, owner_id: str, today: date, zone: ZoneInfo
+) -> JsonObject:
+    """构建一个板块。"""
+
+    if section == "tasks":
+        return _build_task_panel(db, owner_id, today, zone)
+    if section == "ledger":
+        return _build_ledger_panel(db, owner_id, today)
+    return _build_note_panel(db, owner_id)
+
+
 def build_widget_summary(db: Database, owner_id: str, section: str = "auto") -> JsonObject:
     """构建单板块或全板块小组件响应，时间取用户时区的当前时间。"""
 
-    current = now_in_timezone(owner_id, db).replace(microsecond=0)
-    resolved_section                                 = _section_for(section, current)
-    panel_builders: dict[PanelSection, PanelBuilder] = {
-        "tasks" : _build_task_panel,
-        "ledger": _build_ledger_panel,
-        "notes" : _build_note_panel,
-    }
+    zone = TimezoneHelper.get_user_timezone(owner_id, db)
+    current = TimezoneHelper.now(zone).replace(microsecond=0)
+    resolved_section = _section_for(section, current)
     base: JsonObject = {
         "generated_at": current.isoformat(),
-        "agenda"      : _build_agenda(db=db, owner_id=owner_id, now=current),
+        "agenda"      : _build_agenda(db, owner_id, current, zone),
         "links"       : {"dashboard": _LINKS["dashboard"], "events": _LINKS["events"]},
     }
     if resolved_section == "all":
         base["panels"] = {
-            key: builder(db, owner_id, current) for key, builder in panel_builders.items()
+            key: _build_panel(key, db, owner_id, current.date(), zone) for key in _SECTION_ORDER
         }
     else:
-        base["panel"] = panel_builders[resolved_section](db, owner_id, current)
+        base["panel"] = _build_panel(resolved_section, db, owner_id, current.date(), zone)
     return base
 
 

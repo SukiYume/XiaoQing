@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 from ...models.item import TaskItem
 from ...services.db import Database
@@ -36,13 +37,13 @@ _TASK_PAYLOAD_FIELDS = (
 
 
 def build_task_widget_overview(
-    db: Database, owner_id: str, today_day: date, *, limit: int
+    db: Database, owner_id: str, today_day: date, zone: ZoneInfo, *, limit: int
 ) -> JsonObject:
-    """用有界 SQL 聚合生成 Widget 所需的待办计数和预览。"""
+    """用有界 SQL 聚合生成 Widget 所需的待办计数和预览；``today_day`` 是用户时区 ``zone`` 的今天。"""
 
     today_key = today_day.isoformat()
     next_week_key = (today_day + timedelta(days=_UP_NEXT_DAYS)).isoformat()
-    timezone_name = TimezoneHelper.get_user_timezone(owner_id, db).key
+    timezone_name = zone.key
     active_cte    = f"""
         WITH active AS (
           SELECT id, title, status, priority, deadline_at, created_at,

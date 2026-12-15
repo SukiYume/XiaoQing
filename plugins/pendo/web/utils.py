@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta, tzinfo
 from math import isfinite
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import Any, Final, Literal
 
 from fastapi import HTTPException
 
@@ -19,13 +19,9 @@ from ..utils.time_utils import (
     ITEM_DATETIME_FIELDS,
     TimezoneHelper,
     months_in_range,
-    now_in_timezone,
     parse_strict_day,
 )
 from ..utils.validators import LEDGER_TRANSACTION_TYPES, ledger_amount_filter_to_cents
-
-if TYPE_CHECKING:
-    from ..services.db import Database
 
 BucketGranularity = Literal["day", "week", "month", "year"]
 # 条目里只在服务端使用、网页从不读取的字段，不随接口返回。
@@ -248,12 +244,6 @@ def bucket_slots(
         cursor = first + timedelta(days=offset)
         slots.append((cursor.isoformat(), f"{cursor.month}/{cursor.day}"))
     return slots
-
-
-def resolve_today(db: Database, owner_id: str) -> date:
-    """用户时区的今天。"""
-
-    return cast(date, now_in_timezone(owner_id, db).date())
 
 
 def preset_range(preset: str, today: date) -> tuple[date, date] | None:

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import cached_property
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from ...config import PendoConfig
 from ...services.db import CURRENCY_CODE_SQL, Database
@@ -165,7 +166,7 @@ def _ledger(
 
 
 def _tasks(
-    db: Database, owner_id: str, zone: str, start: date, end: date, today: date, axis: Axis
+    db: Database, owner_id: str, zone: ZoneInfo, start: date, end: date, today: date, axis: Axis
 ) -> JsonObject:
     """时段内新建、完成、取消的任务，以及未完成任务的优先级、计划日期和分类。"""
 
@@ -176,7 +177,7 @@ def _tasks(
                   pendo_local_date(deadline_at, :zone), pendo_local_date(created_at, :zone),
                   pendo_local_date(completed_at, :zone), pendo_local_date(cancelled_at, :zone)
            FROM items WHERE owner_id = :owner AND type = 'task' AND deleted = 0""",
-            {"owner": owner_id, "zone": zone},
+            {"owner": owner_id, "zone": zone.key},
         )
         .fetchall()
     )
@@ -225,10 +226,11 @@ def _tasks(
     }
 
 
-def _events(db: Database, owner_id: str, start: date, end: date, axis: Axis) -> JsonObject:
+def _events(
+    db: Database, owner_id: str, zone: ZoneInfo, start: date, end: date, axis: Axis
+) -> JsonObject:
     """按开始时间统计日程的密度、时段、周内时段和分类；节点没写分类时用所属集合的。"""
 
-    zone        = TimezoneHelper.get_user_timezone(owner_id, db)
     events      = db.get_events_for_range(owner_id, f"{start}T00:00:00", f"{end}T23:59:59.999999")
     collections = db.get_event_collections_by_ids(
         owner_id, [event.event_collection_id for event in events if event.event_collection_id]
@@ -264,7 +266,7 @@ def _events(db: Database, owner_id: str, start: date, end: date, axis: Axis) -> 
 
 
 def _notes(
-    db: Database, owner_id: str, zone: str, start: date, end: date, axis: Axis
+    db: Database, owner_id: str, zone: ZoneInfo, start: date, end: date, today: date, axis: Axis
 ) -> JsonObject:
     """笔记的新增走势；分类和高频标签用笔记页的概览。"""
 
@@ -272,14 +274,12 @@ def _notes(
     for (local,) in db.get_connection().execute(
         """SELECT pendo_local_date(created_at, ?) FROM items
            WHERE owner_id = ? AND type = 'note' AND deleted = 0""",
-        (zone, owner_id),
+        (zone.key, owner_id),
     ):
         day = date.fromisoformat(local)
         if start <= day <= end and (position := axis.index(day)) is not None:
             trend[position] += 1
-    overview = build_notes_overview(
-        db=db, owner_id=owner_id, start_date=start.isoformat(), end_date=end.isoformat()
-    )
+    overview = build_notes_overview(db, owner_id, start, end, today, zone)
     return {
         "total"     : sum(trend),
         "summary"   : overview["summary"],
@@ -291,7 +291,9 @@ def _notes(
     }
 
 
-def _diary(db: Database, owner_id: str, start: date, end: date, axis: Axis) -> JsonObject:
+def _diary(
+    db: Database, owner_id: str, zone: ZoneInfo, start: date, end: date, today: date, axis: Axis
+) -> JsonObject:
     """日记的篇数、字数和心情走势；连续天数、心情分布和模板用日记页的概览。"""
 
     trend = [{"entries": 0, "words": 0, "mood_total": 0.0, "mood_count": 0} for _ in axis.slots]
@@ -308,7 +310,7 @@ def _diary(db: Database, owner_id: str, start: date, end: date, axis: Axis) -> J
         if mood_score is not None:
             bucket["mood_total"] += mood_score
             bucket["mood_count"] += 1
-    overview = build_diary_overview(db, owner_id, start, end)
+    overview = build_diary_overview(db, owner_id, start, end, today, zone)
     return {
         "summary": overview["summary"],
         "trend"  : [
@@ -331,7 +333,7 @@ def _diary(db: Database, owner_id: str, start: date, end: date, axis: Axis) -> J
     }
 
 
-def _activity(db: Database, owner_id: str, zone: str, year: int) -> JsonObject:
+def _activity(db: Database, owner_id: str, zone: ZoneInfo, year: int) -> JsonObject:
     """一整年每天的条目数：账目和日记按记录日期，日程按开始时间，待办和笔记按新建时间。"""
 
     days: dict[str, Counter[str]] = {
@@ -343,7 +345,7 @@ def _activity(db: Database, owner_id: str, zone: str, year: int) -> JsonObject:
                                   WHEN 'event' THEN pendo_local_date(start_time, ?)
                                   ELSE pendo_local_date(created_at, ?) END
            FROM items WHERE owner_id = ? AND deleted = 0""",
-        (zone, zone, owner_id),
+        (zone.key, zone.key, owner_id),
     ):
         if local in days:
             days[local][kind] += 1
@@ -356,12 +358,14 @@ def _activity(db: Database, owner_id: str, zone: str, year: int) -> JsonObject:
 
 
 def build_stats_overview(
-    db: Database, owner_id: str, start: date, end: date, today: date, currency: str
+    db: Database, owner_id: str, start: date, end: date, today: date, zone: ZoneInfo, currency: str
 ) -> JsonObject:
-    """组装统计页需要的全部数据。收支对比和全年活动看时段终点和今天里较早的那天，时段延到将来时不会落在空月份。"""
+    """组装统计页需要的全部数据；``today`` 是用户时区 ``zone`` 的今天。
+
+    收支对比和全年活动看时段终点和今天里较早的那天，时段延到将来时不会落在空月份。
+    """
 
     latest     = min(end, today)
-    zone       = TimezoneHelper.get_user_timezone(owner_id, db).key
     axis       = Axis.covering(start, end)
     currencies = sorted(db.aggregate_ledger_by_currency(owner_id, {"type": "ledger"}))
     return {
@@ -374,8 +378,8 @@ def build_stats_overview(
         "currencies": currencies,
         "ledger"    : _ledger(db, owner_id, currency, start, end, latest, axis),
         "tasks"     : _tasks(db, owner_id, zone, start, end, today, axis),
-        "events"    : _events(db, owner_id, start, end, axis),
-        "notes"     : _notes(db, owner_id, zone, start, end, axis),
-        "diary"     : _diary(db, owner_id, start, end, axis),
+        "events"    : _events(db, owner_id, zone, start, end, axis),
+        "notes"     : _notes(db, owner_id, zone, start, end, today, axis),
+        "diary"     : _diary(db, owner_id, zone, start, end, today, axis),
         "activity"  : _activity(db, owner_id, zone, latest.year),
     }

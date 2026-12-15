@@ -5,17 +5,10 @@ from __future__ import annotations
 from collections import Counter
 from datetime import date, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from ...services.db import Database
-from ...utils.time_utils import TimezoneHelper
-from ..utils import (
-    BucketGranularity,
-    bucket_key,
-    bucket_slots,
-    clean_optional_text,
-    parse_day_range,
-    resolve_today,
-)
+from ..utils import BucketGranularity, bucket_key, bucket_slots, clean_optional_text
 
 JsonObject = dict[str, Any]
 
@@ -83,23 +76,23 @@ def _note_where(
 def build_notes_overview(
     db: Database,
     owner_id: str,
-    start_date: str,
-    end_date: str,
+    start: date,
+    end: date,
+    today: date,
+    zone: ZoneInfo,
     category: str | None = None,
     tags: str | None     = None,
 ) -> JsonObject:
-    """生成指定范围内的笔记数量、分类、标签和趋势。
+    """生成 ``start`` 到 ``end`` 闭区间的笔记数量、分类、标签和趋势；``today`` 是用户时区 ``zone`` 的今天。
 
     范围含今天时只统计到今天，“近 7 天新增”也以这一天为参照；否则统计到范围末日。
     """
 
-    start, end = parse_day_range(start_date, end_date)
-    today       = resolve_today(db, owner_id)
     last        = today if start <= today <= end else end
     granularity = _bucket_granularity(start, end)
     tag_query   = (tags or "").strip().casefold()
     where, params = _note_where(owner_id, start, last, clean_optional_text(category), tag_query)
-    params["timezone"] = TimezoneHelper.get_user_timezone(owner_id, db).key
+    params["timezone"] = zone.key
     week_start = last - timedelta(days=_WEEK_NEW_WINDOW_DAYS - 1)
     conn    = db.get_connection()
     summary = conn.execute(
