@@ -28,6 +28,34 @@ def unique_ids(values: Iterable[object]) -> list[str]:
     return list(dict.fromkeys(str(value) for value in values if value))
 
 
+def set_settings_marker(
+    conn: sqlite3.Connection,
+    user_id: str,
+    name: str,
+    value: str,
+    updated_at: str,
+    *,
+    forward_only: bool,
+) -> None:
+    """把用户设置 ``settings_json`` 里的标记 ``name`` 写成 ``value``，没有设置行时新建一行。
+
+    ``forward_only`` 时只在 ``value`` 大于已记的值时写入（日期和周期键按文本比较）。
+    """
+    guard  = "WHERE COALESCE(json_extract(user_settings.settings_json, ?), '') < ?"
+    params = [user_id, name, value, updated_at, *([f"$.{name}", value] if forward_only else [])]
+    conn.execute(
+        f"""
+        INSERT INTO user_settings (user_id, settings_json, updated_at) VALUES (?, json_object(?, ?), ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+            settings_json = json_patch(COALESCE(user_settings.settings_json, '{{}}'), excluded.settings_json),
+            updated_at = excluded.updated_at,
+            version = user_settings.version + 1
+        {guard if forward_only else ""}
+        """,
+        params,
+    )
+
+
 def _sqlite_local_date(value: Any, timezone_name: Any) -> str:
     """按显式时区解释时间戳，并返回 ISO 日期。"""
 

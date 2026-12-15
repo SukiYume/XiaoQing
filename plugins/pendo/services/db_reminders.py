@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from ..config import PendoConfig
 from ..models.item import Item
 from ..utils.time_utils import parse_remind_times, require_canonical_utc_timestamp, utc_now_iso
-from .db_schema import id_batches, unique_ids
+from .db_schema import id_batches, set_settings_marker, unique_ids
 
 # 提醒行对应的时刻仍在条目当前的 remind_times 里（查询里条目别名 i、提醒行别名 rl）。
 # 已从条目上移除的提醒会留下历史行，不能再进入投递队列。
@@ -222,16 +222,8 @@ class ReminderRepositoryMixin:
             completed = cursor.rowcount == 1
             if completed and marker is not None:
                 name, value = marker
-                conn.execute(
-                    """
-                    INSERT INTO user_settings(user_id, settings_json, updated_at) VALUES (?, json_object(?, ?), ?)
-                    ON CONFLICT(user_id) DO UPDATE SET
-                        settings_json = json_patch(COALESCE(user_settings.settings_json, '{}'), excluded.settings_json),
-                        updated_at = excluded.updated_at, version = user_settings.version + 1
-                    WHERE COALESCE(json_extract(user_settings.settings_json, ?), '') < ?
-                    """,
-                    (owner_id, name, value, current, f"$.{name}", value),
-                )
+                # 补发的旧周期晚于新周期送达时，标记不往回退
+                set_settings_marker(conn, owner_id, name, value, current, forward_only=True)
         return completed
 
     def release_scheduled_delivery(

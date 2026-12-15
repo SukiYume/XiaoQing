@@ -32,7 +32,13 @@ from ..utils.validators import (
 )
 from .db_auth import WebAuthRepositoryMixin
 from .db_reminders import ReminderRepositoryMixin
-from .db_schema import configure_connection, id_batches, initialize_schema, unique_ids
+from .db_schema import (
+    configure_connection,
+    id_batches,
+    initialize_schema,
+    set_settings_marker,
+    unique_ids,
+)
 from .event_collection_mutations import collection_node, restore_collection_edit, update_collection
 
 log = logging.getLogger(__name__)
@@ -1239,8 +1245,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
 
         立即事务会串行化多个调度实例，筛选和改期在同一把写锁内完成。
         """
-        timestamp    = utc_now_iso()
-        marker_patch = json.dumps({"last_todo_migrate_date": target_date})
+        timestamp = utc_now_iso()
 
         with self._settings_lock, self.transaction(immediate=True) as conn:
             cursor       = conn.cursor()
@@ -1289,18 +1294,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
                     },
                 )
 
-            cursor.execute(
-                """
-                INSERT INTO user_settings (user_id, settings_json, updated_at, version)
-                VALUES (?, ?, ?, 0)
-                ON CONFLICT(user_id) DO UPDATE SET
-                    settings_json = json_patch(
-                        COALESCE(user_settings.settings_json, '{}'), excluded.settings_json
-                    ),
-                    updated_at = excluded.updated_at,
-                    version = user_settings.version + 1
-                """,
-                (user_id, marker_patch, timestamp),
+            # 照写不比大小：改到更西的时区后本地日期会往回退，只往前推的标记会让下一天漏掉顺延
+            set_settings_marker(
+                conn, user_id, "last_todo_migrate_date", target_date, timestamp, forward_only=False
             )
         return len(migrated_ids)
 
