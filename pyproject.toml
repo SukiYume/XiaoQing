@@ -78,7 +78,7 @@ ssh = [
 
 # 开发和测试依赖
 dev = [
-    "build==1.5.1",
+    "build==1.6.1",
     "setuptools==83.0.0",
     "wheel==0.47.0",
     "pytest>=7.0.0",

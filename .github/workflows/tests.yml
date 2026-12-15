@@ -25,7 +25,7 @@ jobs:
         shell: bash
         run: |
           python -m venv "$RUNNER_TEMP/wheel-build"
-          "$RUNNER_TEMP/wheel-build/bin/python" -m pip install build==1.5.1
+          "$RUNNER_TEMP/wheel-build/bin/python" -m pip install build==1.6.1
           "$RUNNER_TEMP/wheel-build/bin/python" -m build --outdir "$RUNNER_TEMP/wheel-dist"
       - name: Install wheel and check outside checkout
         shell: bash
