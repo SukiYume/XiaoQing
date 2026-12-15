@@ -181,27 +181,15 @@ def notes_overview(
 
 @router.get("/stats/diary/overview")
 def diary_overview(
-    year: Annotated[int | None, Query(ge=1970, le=9999)] = None,
-    month: Annotated[int | None, Query(ge=1, le=12)] = None,
-    start_date: DateQuery = None,
-    end_date: DateQuery   = None,
-    owner_id: str         = Depends(get_current_user),
-    db: Database          = Depends(get_db),
+    year: Annotated[int, Query(ge=1970, le=9999)],
+    month: Annotated[int, Query(ge=1, le=12)],
+    owner_id: str = Depends(get_current_user),
+    db: Database  = Depends(get_db),
 ) -> JsonObject:
-    """返回日记页所需的紧凑概览。"""
+    """返回日记页一个自然月的紧凑概览。"""
 
-    try:
-        data = build_diary_overview(
-            db         = db,
-            owner_id   = owner_id,
-            year       = year,
-            month      = month,
-            start_date = start_date,
-            end_date   = end_date,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"ok": True, "data": data, "message": ""}
+    start, end = month_bounds(date(year, month, 1))
+    return {"ok": True, "data": build_diary_overview(db, owner_id, start, end), "message": ""}
 
 
 dashboard_router = APIRouter()

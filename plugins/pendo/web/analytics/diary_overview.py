@@ -8,27 +8,11 @@ from typing import Any
 
 from ...models.item import DiaryItem, ItemType
 from ...services.db import Database
-from ...utils.time_utils import TimezoneHelper, month_bounds
-from ..utils import item_fields, parse_day_range, resolve_today
+from ...utils.time_utils import TimezoneHelper
+from ..utils import item_fields, resolve_today
 
 # 近期日记预览公开的字段
 _RECENT_ENTRY_FIELDS = ("id", "title", "diary_date", "entry_time", "created_at", "mood")
-
-
-def _resolve_period(
-    year: int | None       = None,
-    month: int | None      = None,
-    start_date: str | None = None,
-    end_date: str | None   = None,
-) -> tuple[date, date]:
-    """把自然月或显式日期范围归一为闭区间。"""
-
-    if start_date is not None or end_date is not None:
-        return parse_day_range(start_date, end_date)
-
-    if year is None or month is None:
-        raise ValueError("year and month are required when start_date/end_date are not provided")
-    return month_bounds(date(year, month, 1))
 
 
 def _load_diary_days(db: Database, owner_id: str) -> set[date]:
@@ -93,17 +77,9 @@ def _build_cadence(start: date, end: date, day_words: dict[str, int]) -> list[di
     return cadence
 
 
-def build_diary_overview(
-    db: Database,
-    owner_id: str,
-    year: int | None       = None,
-    month: int | None      = None,
-    start_date: str | None = None,
-    end_date: str | None   = None,
-) -> dict[str, Any]:
-    """生成指定自然月或显式日期范围的日记概览；连续天数按用户时区的今天计算。"""
+def build_diary_overview(db: Database, owner_id: str, start: date, end: date) -> dict[str, Any]:
+    """生成 ``start`` 到 ``end`` 闭区间的日记概览；连续天数按用户时区的今天计算。"""
 
-    start, end = _resolve_period(year=year, month=month, start_date=start_date, end_date=end_date)
     today_day = resolve_today(db, owner_id)
 
     queried_items = db.query_items_by_date_range(

@@ -308,9 +308,7 @@ def _diary(db: Database, owner_id: str, start: date, end: date, axis: Axis) -> J
         if mood_score is not None:
             bucket["mood_total"] += mood_score
             bucket["mood_count"] += 1
-    overview = build_diary_overview(
-        db=db, owner_id=owner_id, start_date=start.isoformat(), end_date=end.isoformat()
-    )
+    overview = build_diary_overview(db, owner_id, start, end)
     return {
         "summary": overview["summary"],
         "trend"  : [
