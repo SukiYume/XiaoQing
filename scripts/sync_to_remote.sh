@@ -191,7 +191,6 @@ rsync_args=(
     --filter='- /logs/***'
     --filter='- /test_reports/runs/***'
     --filter='- /data/***'
-    --filter='- /.address-migration.lock'
     --filter='- /plugins/*/cache/***'
     --filter='- /plugins/*/backups/***'
     --filter='- /plugins/*/exports/***'

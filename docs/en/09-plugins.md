@@ -1271,7 +1271,6 @@ Each plugin keeps its data in `data/<plugin_name>/` by default. The plugin's own
 | `user_schedules.json` | Scheduled tasks that users asked XiaoQing to set up |
 | `scheduled_receipts/` | Scheduled messages that have been sent but not settled yet |
 | `forget_pending.json` | Requests to forget a chat that aren't finished yet |
-| `.address-format` | Marks the data format. XiaoQing refuses to start without it, so don't leave it out when you restore data |
 
 The simplest backup is to stop XiaoQing and copy all of `data/`, including hidden files. To back up while she is running, or to back up only part of the data, handle each kind as follows:
 

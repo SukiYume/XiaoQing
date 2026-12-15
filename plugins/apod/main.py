@@ -52,7 +52,6 @@ HEADERS = {
 }
 
 DEFAULT_APOD_URL = "https://science.nasa.gov/apod/"
-LEGACY_APOD_URL = "https://apod.nasa.gov/apod/astropix.html"
 NASA_APOD_HOSTS = frozenset({"science.nasa.gov", "assets.science.nasa.gov", "apod.nasa.gov"})
 MAX_DISPLAY_IMAGE_WIDTH = 1600
 HTML_TIMEOUT_SECONDS = 15
@@ -282,7 +281,7 @@ async def _fetch_today(context: PluginContextProtocol, offer_scopes: Sequence[st
 
     config = context.get_settings_snapshot().plugin_config("apod")
     url    = config.get("url", DEFAULT_APOD_URL)
-    if not isinstance(url, str) or url.rstrip("/") == LEGACY_APOD_URL:
+    if not isinstance(url, str):
         url = DEFAULT_APOD_URL
     allowed_hosts = set(NASA_APOD_HOSTS)
     extra         = config.get("allowed_hosts")

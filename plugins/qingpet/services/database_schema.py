@@ -240,7 +240,7 @@ def initialize_schema(conn: sqlite3.Connection) -> None:
                 ).fetchone()
             ):
                 raise ValueError(
-                    f"QingPet 数据库版本 {stored_version} 与当前版本 {CURRENT_SCHEMA_VERSION} 不符，请先离线迁移"
+                    f"QingPet 数据库版本 {stored_version} 与当前版本 {CURRENT_SCHEMA_VERSION} 不符"
                 )
         _create_identity_schema(cursor)
         _create_interaction_schema(cursor)

@@ -1484,7 +1484,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             """
             SELECT remind_time FROM reminder_logs
             WHERE item_id = ? AND sent_at IS NOT NULL AND confirmed_at IS NULL
-            ORDER BY COALESCE(last_sent_at, sent_at) DESC LIMIT 1
+            ORDER BY last_sent_at DESC LIMIT 1
             """,
             (item_id,),
         )

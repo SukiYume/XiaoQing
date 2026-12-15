@@ -117,7 +117,8 @@ class Event:
 
     @property
     def user_id(self) -> int | str:
-        return self.actor.get("person_id") or actor_id(self.scope, self.actor.get("user_id"))
+        person: int | str = self.actor.get("person_id", 0)
+        return person
 
     @property
     def role(self) -> str:

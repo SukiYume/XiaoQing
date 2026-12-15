@@ -55,7 +55,7 @@ NASA 每天发布一张天文图片或一段视频，并附上天文学家写的
 | `allowed_hosts` | 除内置主机外，还允许访问的可信主机 |
 | `offer_scopes` | 收每日天文图的主动素材账本，默认 `[]`，不递 |
 
-插件默认只访问三个内置主机：页面主机 `science.nasa.gov`、图片主机 `assets.science.nasa.gov` 和旧页面主机 `apod.nasa.gov`。如果 `url` 写成 `https://apod.nasa.gov/apod/astropix.html`，插件会自动改用 NASA Science 的 APOD 首页。管理员指定的其他页面都按配置地址读取。
+插件默认只访问三个内置主机：页面主机 `science.nasa.gov`、图片主机 `assets.science.nasa.gov` 和旧页面主机 `apod.nasa.gov`。管理员指定的其他页面都按配置地址读取。
 
 ### 推送到群
 

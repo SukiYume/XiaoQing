@@ -289,7 +289,7 @@ class MemoryStore:
             seen.add(identity)
             merged.append(message)
         # 通道时间只有秒级精度：同秒消息按编号的数值排序（m8 < m10），
-        # 没有编号的旧记录保持原有先后（sort 是稳定的）。
+        # 没有编号的消息保持原有先后（sort 是稳定的）。
         merged.sort(key=history_order_key)
         return merged[-MAX_CACHED_MESSAGES_PER_CHAT:]
 
@@ -436,8 +436,6 @@ class MemoryStore:
         for item in raw:
             role  = item["role"]
             parts = normalize_message_parts(item["parts"])
-            if role == "assistant" and not item.get("source_plugin"):
-                continue
             if parts:
                 out.append(
                     StoredMessage(

@@ -25,11 +25,11 @@ from plugins.qingpet.utils.constants import PetStage, PetStatus
 from tests.helpers.assertions import text_segments_text
 
 
-def test_existing_database_requires_the_current_address_format(tmp_path):
+def test_database_of_another_version_is_refused_untouched(tmp_path):
     path = tmp_path / "qingpet.db"
     with closing(sqlite3.connect(path)) as connection:
         connection.execute("PRAGMA user_version=7")
-    with pytest.raises(ValueError, match="离线迁移"):
+    with pytest.raises(ValueError, match="不符"):
         Database(str(path))
     with closing(sqlite3.connect(path)) as connection:
         assert connection.execute("PRAGMA user_version").fetchone() == (7,)

@@ -20,7 +20,6 @@ from ..utils import (
 JsonObject = dict[str, Any]
 
 _NOTE_CREATED_DAY_SQL = "pendo_local_date(i.created_at, :timezone)"
-_NOTE_TAGS_SQL        = "CASE WHEN json_valid(i.tags) THEN i.tags ELSE '[]' END"
 # “近 7 天新增”含今天，窗口从 :week_start 到 :today，调用方传入这两个参数。
 _NOTE_WEEK_NEW_COUNT_SQL = f"""COALESCE(SUM(CASE WHEN {_NOTE_CREATED_DAY_SQL} BETWEEN :week_start AND :today
                                  THEN 1 ELSE 0 END), 0) AS week_new_count"""
@@ -127,9 +126,9 @@ def _note_where(
         params["category"] = category
     if tag_query:
         where.append(
-            f"""
+            """
             EXISTS (
-              SELECT 1 FROM json_each({_NOTE_TAGS_SQL}) AS requested_tag
+              SELECT 1 FROM json_each(i.tags) AS requested_tag
               WHERE pendo_casefold(TRIM(CAST(requested_tag.value AS TEXT))) = :tag_query
             )
             """
@@ -161,7 +160,7 @@ def build_notes_overview(
         f"""
         SELECT COUNT(*) AS total_count,
                COALESCE(SUM(LENGTH(TRIM(COALESCE(i.content, '')))), 0) AS total_length,
-               COALESCE(SUM(CASE WHEN json_array_length({_NOTE_TAGS_SQL}) > 0
+               COALESCE(SUM(CASE WHEN json_array_length(i.tags) > 0
                                  THEN 1 ELSE 0 END), 0) AS tagged_count,
                {_NOTE_WEEK_NEW_COUNT_SQL}
         FROM items AS i
@@ -207,7 +206,7 @@ def build_notes_overview(
         SELECT MIN(TRIM(CAST(note_tag.value AS TEXT))) AS tag_label,
                COUNT(DISTINCT i.id) AS item_count
         FROM items AS i
-        JOIN json_each({_NOTE_TAGS_SQL}) AS note_tag
+        JOIN json_each(i.tags) AS note_tag
         WHERE {where}
           AND note_tag.type IN ('text', 'integer', 'real')
           AND TRIM(CAST(note_tag.value AS TEXT)) != ''

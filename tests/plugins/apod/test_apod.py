@@ -146,9 +146,8 @@ async def test_science_video_ignores_tracking_and_posters(context, network, medi
     assert len(network.requests) == 1
 
 
-async def test_legacy_relative_video_uses_final_page_address(context, network):
-    final                                    = "https://apod.nasa.gov/redirected/day/page.html"
-    context.config["plugins"]["apod"]["url"] = apod.LEGACY_APOD_URL
+async def test_relative_video_uses_final_page_address(context, network):
+    final = "https://apod.nasa.gov/redirected/day/page.html"
     network.get(apod.DEFAULT_APOD_URL, status=302, headers={"Location": final})
     page(network, '<iframe src="../media/video"></iframe>', final)
     result = await query(context)

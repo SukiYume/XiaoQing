@@ -12,24 +12,13 @@ from ...utils.validators import EVENT_COLLECTION_KINDS
 JsonObject = dict[str, Any]
 
 
-def _resolve_datetime(
-    value: str | None, timezone_info: tzinfo, *, is_end: bool = False
-) -> tuple[datetime, int] | None:
-    """返回用户墙钟和对应的真实时间轴毫秒值。"""
+def _resolve_datetime(value: str | None, timezone_info: tzinfo) -> tuple[datetime, int] | None:
+    """存储的 UTC 时间换成用户墙钟和对应的真实时间轴毫秒值。"""
 
-    if value is None or not value.strip():
+    if not value:
         return None
-    text = value.strip()
-    if len(text) == 10:
-        text = f"{text}{'T23:59:59' if is_end else 'T00:00:00'}"
-    parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    if parsed.tzinfo is None:
-        local = parsed
-        instant = parsed.replace(tzinfo=timezone_info)
-    else:
-        instant = parsed
-        local = parsed.astimezone(timezone_info).replace(tzinfo=None)
-    return local, round(instant.timestamp() * 1000)
+    instant = datetime.fromisoformat(value)
+    return instant.astimezone(timezone_info).replace(tzinfo=None), round(instant.timestamp() * 1000)
 
 
 def ensure_datetime(value: str | None, timezone_info: tzinfo) -> datetime | None:
@@ -78,7 +67,7 @@ def build_event_schedule(
 
     kind           = event_kind(event)
     start_resolved = _resolve_datetime(event.start_time, timezone_info)
-    end_resolved = _resolve_datetime(event.end_time, timezone_info, is_end=True)
+    end_resolved   = _resolve_datetime(event.end_time, timezone_info)
     if start_resolved is None:
         return {"kind": kind, "display_days": [], "day_entries": {}}
     start_dt, start_epoch_ms = start_resolved

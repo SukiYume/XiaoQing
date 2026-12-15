@@ -466,15 +466,9 @@ def loop_entry(note: Note) -> dict[str, Any]:
 
     promise = note.kind == "self.promise"
     return {
-        "id"     : note.id,
-        "title"  : note.text,
-        "user_id": scope_user(note.scope)
-        if promise
-        else (
-            note.data.get("user_id")
-            if note.data.get("person_id")
-            else actor_id(note.scope, note.data.get("user_id"))
-        ),
+        "id"        : note.id,
+        "title"     : note.text,
+        "user_id"   : scope_user(note.scope) if promise else note.data["person_id"],
         "user_name" : note.data.get("counterpart" if promise else "user_name", ""),
         "due_at"    : note.data.get("due_at", 0.0),
         "created_at": said_at(note),

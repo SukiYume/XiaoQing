@@ -626,7 +626,7 @@ class ReminderRepositoryMixin:
         """
         rows = self.get_connection().execute(f"""
             SELECT rl.id, rl.item_id, rl.remind_time,
-                   rl.repeat_count, COALESCE(rl.last_sent_at, rl.sent_at) AS last_sent_at
+                   rl.repeat_count, rl.last_sent_at
             FROM reminder_logs rl
             JOIN items i ON rl.item_id = i.id
                 AND i.deleted = 0

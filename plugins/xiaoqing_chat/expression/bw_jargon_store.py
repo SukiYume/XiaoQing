@@ -1,7 +1,4 @@
-"""按会话持久化黑话记录，并合并并发增量更新。
-
-没有 ``scope_chat_id`` 的旧记录对任何会话都不可见；读写时原样带着，不删也不改。
-"""
+"""按会话持久化黑话记录，并合并并发增量更新。"""
 
 from __future__ import annotations
 
@@ -18,7 +15,7 @@ class JargonRecord:
     """一个会话里的一个黑话条目：释义、用法和出现过的上下文。"""
 
     content      : str
-    scope_chat_id: str = ""
+    scope_chat_id: str
     meaning      : str = ""
     raw_content  : list[str] = field(default_factory=list)
     count        : int = 0
@@ -49,8 +46,8 @@ class JargonStore(BaselineMergeStore[JargonRecord]):
     _FILE = "jargon.json"
 
     @staticmethod
-    def key_for(content: str, chat_id: str = "") -> str:
-        return f"{chat_id}\x1f{content}" if chat_id else content
+    def key_for(content: str, chat_id: str) -> str:
+        return f"{chat_id}\x1f{content}"
 
     @staticmethod
     def _key(record: JargonRecord) -> str:
@@ -75,7 +72,7 @@ class JargonStore(BaselineMergeStore[JargonRecord]):
         return JargonSnapshot(self._read_records())
 
     def clear(self, chat_id: str) -> None:
-        """删除一个会话的黑话记录，保留其它会话和没有会话的旧记录。"""
+        """删除一个会话的黑话记录，保留其它会话的。"""
 
         self._rewrite(
             lambda latest: {

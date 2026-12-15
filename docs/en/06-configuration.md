@@ -46,7 +46,6 @@ If XiaoQing exits right after it starts, look here first. The process reads `con
 - The file is missing, unreadable, or not valid JSON.
 - The content fails validation.
 - File logging is on, but `logs/` cannot be created under the runtime directory.
-- The data directory needs an upgrade, or an upgrade did not finish. The log shows `startup.refused reason_code=…`. For the steps, see the upgrade notes in the [CHANGELOG](../../CHANGELOG.md) (Chinese).
 
 At this point, Core has not yet switched to the log outputs you configured. The diagnostics go only to the console (standard output), not to `logs/xiaoqing.log`:
 

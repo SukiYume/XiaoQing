@@ -102,9 +102,6 @@ def iter_message_segments(event_or_message: Any) -> tuple[dict[str, Any], ...]:
 
 
 def scan_message(message: Any, *, self_id: str = "") -> MessageScan:
-    if isinstance(message, str):
-        return MessageScan(text=message, has_media=False, is_at_me=False)
-
     text_parts: list[str] = []
     has_media             = False
     has_picture           = False

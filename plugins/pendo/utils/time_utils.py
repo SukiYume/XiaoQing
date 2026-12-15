@@ -80,7 +80,7 @@ class TimezoneHelper:
 
     @staticmethod
     def try_parse(dt_str: str, tz: tzinfo | None = None) -> datetime | None:
-        """同 :meth:`parse`；空值或格式损坏的旧数据返回 ``None``，由调用方决定忽略还是排到最后。"""
+        """同 :meth:`parse`；空值或格式不对时返回 ``None``，由调用方决定忽略还是排到最后。"""
         try:
             return TimezoneHelper.parse(dt_str, tz)
         except (TypeError, ValueError):

@@ -56,11 +56,6 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
         # root 是运行目录（config/、data/、logs/）；插件代码默认在它下面的 plugins/，
         # 装成 wheel 后由入口传入安装位置。
         self.root: Path = root
-        if (root / ".address-migration.lock").exists():
-            logger.critical(
-                LogEvent("startup.refused", reason_code="address_migration_in_progress")
-            )
-            raise ConfigLoadError("address migration is in progress")
 
         # 加载配置。首次读取没有可沿用的有效配置：缺失、损坏、读不了都不启动，
         # 具体原因（校验失败时是字段路径和错误类型）ConfigManager 已经记进日志。
@@ -77,14 +72,6 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
             raise ConfigLoadError(f"config.json is {initial_snapshot.config_status.value}")
         data_root = root / config.get("data_root", "data")
         data_root.mkdir(parents=True, exist_ok=True)
-        marker = data_root / ".address-format"
-        if not any(data_root.iterdir()):
-            marker.write_text("1\n", encoding="utf-8")
-        if not marker.is_file() or marker.read_text(encoding="utf-8").strip() != "1":
-            logger.critical(LogEvent("startup.refused", reason_code="address_migration_required"))
-            raise ConfigLoadError(
-                "unsupported data address format, run scripts/migrate_addresses.py offline"
-            )
         self.plugin_context = PluginContextFactory(self)
 
         # 按配置换上日志出口；日志目录建不了时异常抛出，进程入口先装的控制台出口仍在

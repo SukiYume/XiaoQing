@@ -471,10 +471,7 @@ class MemoryStore:
             notes      = self.notes(destination) if private else {}
             note_count = 0
             for note in self.notes(scope).values():
-                mine = (
-                    note.subject == alias_subject
-                    and note.data.get("person_id", migration.alias) == migration.alias
-                )
+                mine = note.subject == alias_subject and note.data["person_id"] == migration.alias
                 if mine:
                     data = {**note.data, "person_id": migration.primary}
                     if "user_id" in data:

@@ -142,18 +142,15 @@ def _summarize_reminders_in_range(
     range_end_day: date,
     user_timezone: ZoneInfo,
 ) -> _ReminderSummary:
-    """统计范围内提醒；坏的导入时间不会拖垮整个概览。"""
+    """统计范围内的提醒。"""
 
     counts: dict[ReminderStatus, int] = {"pending": 0, "sent": 0, "confirmed": 0}
     for row in reminder_rows:
         remind_time = row.get("time")
         if not remind_time:
             continue
-        try:
-            remind_at = ensure_datetime(str(remind_time), user_timezone)
-        except ValueError:
-            continue
-        status = row.get("status")
+        remind_at = ensure_datetime(str(remind_time), user_timezone)
+        status    = row.get("status")
         if (
             remind_at is not None
             and range_start_day <= remind_at.date() <= range_end_day

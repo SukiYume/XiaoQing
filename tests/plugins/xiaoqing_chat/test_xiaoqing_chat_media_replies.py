@@ -317,14 +317,13 @@ def test_local_meme_definition_and_transfer_candidates_are_scoped(state):
                 confirmed     = True,
             ),
             JargonRecord("电子烧水", scope_chat_id=group_scope(2), meaning="另一个群的私有定义"),
-            JargonRecord("电子烧水", meaning="没有会话的旧词条含义"),
         ],
     )
     block = jargon_block(
         state, group_scope(1), "电子烧水是什么意思", recent_bot_text(state, group_scope(1))
     )[0]
     assert "动静很大" in block and "轻松自嘲" in block
-    assert "私有定义" not in block and "旧含义" not in block
+    assert "私有定义" not in block
     transfer = jargon_block(
         state, group_scope(1), "会议开了三小时还没决定", recent_bot_text(state, group_scope(1))
     )[0]

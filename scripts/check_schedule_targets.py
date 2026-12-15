@@ -35,7 +35,6 @@ from core.runtime.models import PluginManifest  # noqa: E402
 from core.sdk.delivery import resolve_schedule_targets  # noqa: E402
 from core.sdk.interfaces import GROUP_TARGET_MODES  # noqa: E402
 from core.shared.exceptions import ConfigLoadError  # noqa: E402
-from scripts.migrate_addresses import upgraded_config  # noqa: E402
 
 CONFIG_PATH = "config/config.json"
 # manifest 里决定推送目标的几项；只按它们校验。生产上的 plugin.json 是旧版本，其余字段（服务、
@@ -171,9 +170,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         remote, local = parse_snapshot(args.remote_snapshot.read_bytes()), local_files(args.root)
-        # 生产还是 6.0.0 的配置时按升级脚本换算再比，升级完后随脚本一起删掉。
-        if CONFIG_PATH in remote:
-            remote[CONFIG_PATH] = upgraded_config(remote[CONFIG_PATH])
         before, after = schedule_targets(remote), schedule_targets(local)
     except (OSError, ValueError) as exc:
         print(f"无法比对定时任务的目标群：{exc}", file=sys.stderr)

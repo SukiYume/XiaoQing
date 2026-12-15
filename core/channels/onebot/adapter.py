@@ -81,7 +81,7 @@ class OneBotConfig(ChannelConfig):
         return cls.listener(
             value,
             "ws" if info.field_name == "inbound_ws_uri" else "http",
-            info.data.get("inbound_trusted_tls_proxy") or info.data.get("trusted_tls_proxy", False),
+            info.data.get("inbound_trusted_tls_proxy", False),
         )
 
     @field_validator("onebot_http_base", "onebot_ws_uri")
