@@ -59,6 +59,8 @@ RUN_SCHEDULE_SERVICE = "agent.run_schedule"
 
 
 class ScheduledSettlements:
+    """定时投递的待结算记录：每条一个文件，交给传输前写下，结算完删掉；插件加载时补结算留下的。"""
+
     def __init__(self, data_root: Path) -> None:
         self.root = data_root / "scheduled_receipts"
 
@@ -162,6 +164,11 @@ class AppSchedulingMixin:
         def config(self) -> Mapping[str, Any]: ...
 
         async def send_action(self, action: CanonicalAction) -> bool | None: ...
+
+    def _schedules_enabled(self) -> bool:
+        """``enable_plugin_schedules`` 为 false 的隔离运行里，插件和用户的定时任务都不排进调度器。"""
+
+        return self.config.get("enable_plugin_schedules", True) is not False
 
     def _reschedule(self) -> None:
         """插件加载完后登记清单里的定时任务和用户的定时任务。"""
@@ -373,11 +380,6 @@ class AppSchedulingMixin:
                 await send_one(index, delivery, cancelled=True)
 
     # ──────────────────── 用户自己的定时任务 ────────────────────
-
-    def _schedules_enabled(self) -> bool:
-        """``enable_plugin_schedules`` 为 false 的隔离运行里，插件和用户的定时任务都不排进调度器。"""
-
-        return self.config.get("enable_plugin_schedules", True) is not False
 
     def _queue_user_run(self, schedule_id: str, run_at: float) -> None:
         self.scheduler.add_date_job(
