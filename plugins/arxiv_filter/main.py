@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import asyncio
-import datetime
 import importlib
 import json
 import logging
@@ -17,6 +16,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -124,15 +124,6 @@ def _check_arxiv_update_date() -> str | None:
     return check_arxiv_update_date()
 
 
-async def init(context: PluginContextProtocol) -> None:
-    """新一代插件加载时清空进程内缓存。"""
-
-    del context
-    global _daily_result
-    _daily_result = None
-    log.info(LogEvent("plugin.initialized"))
-
-
 # ============================================================
 # 主处理函数
 # ============================================================
@@ -173,8 +164,7 @@ async def _record_feedback(context: PluginContextProtocol, args: str) -> Segment
     verdict = VERDICTS.get(parts[1].casefold()) if len(parts) == 2 else None
     if verdict is None:
         return command_result("用法: /arxiv feedback <序号或 arXiv 编号> <相关|不相关>", "error")
-    data_dir = Path(context.data_dir)
-    paper    = await run_sync(feedback.find_candidate, data_dir, parts[0])
+    paper = await run_sync(feedback.find_candidate, context.data_dir, parts[0])
     if paper is None:
         return command_result(
             f"没找到 {parts[0][:32]}：序号按最近一天的推荐列表数，编号只认筛出过的论文。", "error"
@@ -189,8 +179,8 @@ async def _record_feedback(context: PluginContextProtocol, args: str) -> Segment
         "at"      : time.time(),
         "words"   : said[-1] if said else args,
     }
-    await run_sync(feedback.record_feedback, data_dir, scope, entry)
-    log.info(LogEvent("feedback.recorded", scope=scope, verdict=verdict))
+    await run_sync(feedback.record_feedback, context.data_dir, scope, entry)
+    log.info(LogEvent("feedback.recorded", verdict=verdict))
     judged = "相关" if verdict == "relevant" else "不相关"
     return command_result(f"记下了：《{paper['title']}》{judged}。之后递给这里的论文会按反馈重排。")
 
@@ -201,7 +191,7 @@ async def feedback_summary(
     """``arxiv.feedback``：调用方的用户主体所在范围记了几篇相关、几篇不相关。"""
 
     del payload
-    return await run_sync(feedback.verdict_counts, Path(context.data_dir), context.principal.scope)
+    return await run_sync(feedback.verdict_counts, context.data_dir, context.principal.scope)
 
 
 def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
@@ -211,8 +201,8 @@ def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) 
 async def forget(scope: str, context: PluginContextProtocol) -> None:
     """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：删掉这本账的论文反馈。"""
 
-    await run_sync(feedback.forget, Path(context.data_dir), scope)
-    log.info(LogEvent("feedback.forgotten", scope=scope))
+    await run_sync(feedback.forget, context.data_dir, scope)
+    log.info(LogEvent("feedback.forgotten"))
 
 
 async def shutdown(context: PluginContextProtocol) -> None:
@@ -238,6 +228,20 @@ async def scheduled_final_check(context: PluginContextProtocol) -> list[Schedule
     )
 
 
+async def _filter_and_keep(
+    filter_papers: Callable[[], list[dict[str, Any]] | None],
+    key: tuple[object, ...],
+    source_date: str | None,
+) -> list[dict[str, Any]] | None:
+    """筛一次论文。每次只保留一份已确认日期的成功结果；调用方取消后算完的结果同样留给下一次。"""
+
+    global _daily_result
+    found = await run_sync(filter_papers)
+    if source_date and found is not None:
+        _daily_result = (key, found)
+    return found
+
+
 async def _run_filter(
     context: PluginContextProtocol, source_date: str | None, *, allow_codex_sidecar: bool
 ) -> tuple[Segments, list[dict[str, Any]] | None]:
@@ -254,21 +258,11 @@ async def _run_filter(
         return segments(_LOAD_FAILED_TEXT), None
 
     key = (source_date, os.environ.get("ARXIV_MODEL_PATH"), load_plugin_config())
-
-    async def infer() -> list[dict[str, Any]] | None:
-        """每次只保留一份已确认日期的成功结果；调用方取消后算完的结果同样留给下一次。"""
-
-        global _daily_result
-        found = await run_sync(todays_positive_papers)
-        if source_date and found is not None:
-            _daily_result = (key, found)
-        return found
-
     async with _INFERENCE_LOCK:
         if source_date and _daily_result is not None and _daily_result[0] == key:
             papers: list[dict[str, Any]] | None = _daily_result[1]
         else:
-            papers = await await_owned(infer())
+            papers = await await_owned(_filter_and_keep(todays_positive_papers, key, source_date))
     if papers is None:
         raise RuntimeError("arXiv listing has no papers")
     if not papers:
@@ -279,7 +273,7 @@ async def _run_filter(
 
     if source_date is not None:
         # 当天的候选和分数落盘：/arxiv feedback 按序号或编号从这里找论文。
-        await run_sync(feedback.save_candidates, Path(context.data_dir), source_date, papers)
+        await run_sync(feedback.save_candidates, context.data_dir, source_date, papers)
         if allow_codex_sidecar:
             links = [f"{ARXIV_ABS_URL_PREFIX}{paper['arxiv_id']}" for paper in papers]
             schedule_codex_summary(context, date=source_date, links=links)
@@ -330,10 +324,7 @@ def _mark_sent_today(
     """保存业务日和待补递的候选，调用方在保存完成后释放当日占用。"""
 
     status = (
-        {
-            "last_sent_date": business_date,
-            "last_sent_time": datetime.datetime.now(datetime.UTC).isoformat(),
-        }
+        {"last_sent_date": business_date}
         if offers_answered
         else {"offers_pending_date": business_date, "papers": papers}
     )
@@ -389,7 +380,7 @@ async def _offer_scopes(context: PluginContextProtocol) -> list[str]:
     entries = listed if isinstance(listed, (list, tuple)) else ()  # 配置快照里的列表是元组
     scopes  = [target.scope for target in context.principal.delivery_targets]
     scopes += [entry for entry in entries if isinstance(entry, str) and feedback.valid_scope(entry)]
-    scopes += await run_sync(feedback.feedback_scopes, Path(context.data_dir))
+    scopes += await run_sync(feedback.feedback_scopes, context.data_dir)
     return list(dict.fromkeys(scopes))
 
 
@@ -411,7 +402,7 @@ def _pick_papers(
                 rerank = importlib.import_module(f"{__package__}.inference.rerank").rerank
                 ranked = rerank(by_score, notes, knn_path)
             except Exception as exc:
-                log.warning(LogEvent("offer.rerank_failed", scope=scope, error=exc))
+                log.warning(LogEvent("offer.rerank_failed", error=exc))
         picks[scope] = ranked[:PAPERS_PER_SCOPE]
     return picks
 
@@ -453,20 +444,17 @@ async def _offer_papers(
     context: PluginContextProtocol, source_date: str, papers: list[dict[str, Any]]
 ) -> bool:
     """把当天筛出的论文递进 ``_offer_scopes`` 列出的账本，每本按自己的反馈重排后递前
-    ``PAPERS_PER_SCOPE`` 篇；返回每一条是不是都得到了账本的答复。
+    ``PAPERS_PER_SCOPE`` 篇；返回每一条是不是都得到了账本的答复。调用方先确认账本可用。
 
     收下、带 ``reason`` 的拒收（关着、重复、过期、到了上限）和载荷写错的 ``error`` 都是答复：同样的载荷
-    再递一次也是同样的结果。补递期间账本暂退时返回 False。账本在、
-    这次超时或出错时 ``offer_material`` 返回 None，这一条没答复；重递时收下过的账本回 ``duplicate``，
-    不会多出一条。出错只记日志、算没答复，推送照常。
+    再递一次也是同样的结果。这次超时或出错时 ``offer_material`` 返回 None，这一条没答复；重递时收下过的
+    账本回 ``duplicate``，不会多出一条。出错只记日志、算没答复，推送照常。
     """
 
-    if not has_companion(context):
-        return False
     try:
         scopes   = await _offer_scopes(context)
         knn_path = load_plugin_config().get("model", {}).get("knn_path", "best_model_knn")
-        picks    = await run_sync(_pick_papers, Path(context.data_dir), papers, scopes, knn_path)
+        picks    = await run_sync(_pick_papers, context.data_dir, papers, scopes, knn_path)
         keywords = _offer_keywords(context)
         now      = time.time()
         answers  = [
@@ -485,15 +473,13 @@ async def _offer_papers(
 # ============================================================
 
 
-async def _check_arxiv_update(
-    context: PluginContextProtocol, is_final_check: bool = False
-) -> Segments:
+async def _check_arxiv_update(context: PluginContextProtocol, is_final_check: bool) -> Segments:
     """按配置时区检查。列表交由回执确认，待补递的素材只读取当日快照。"""
     principal   = context.principal
     offers_only = principal.kind == "scheduled_system" and not principal.delivery_targets
     if offers_only and not await _offer_scopes(context):
         return []
-    data_dir = Path(context.data_dir)
+    data_dir = context.data_dir
     today    = now_in_configured_timezone(context).date().isoformat()
     # 占用的业务日（占用时刻）：正在检查，或列表已交出去还在等送达回执，超过 1 小时的占用视为遗留。
     # 同一天只让一个检查者进入发送路径；先占用再读状态，占用和检查之间没有 await。
@@ -551,6 +537,30 @@ async def _check_arxiv_update(
             claimed_days.pop(today, None)
 
 
+async def _enqueue_codex_summary(
+    context: PluginContextProtocol,
+    service: Callable[..., Awaitable[Any]],
+    date: str,
+    links: list[str],
+) -> None:
+    """后台任务：提交 Codex 摘要，出错只记日志。"""
+
+    try:
+        log.info(
+            LogEvent(
+                "codex_summary.enqueue",
+                date    = date,
+                links   = len(links),
+                targets = len(context.principal.delivery_targets),
+            )
+        )
+        # 返回值是给用户看的中文结果；新任务的任务号由 codex 插件的 summary.queued 记录。
+        await service({"date": date, "links": links})
+        log.info(LogEvent("codex_summary.enqueued"))
+    except Exception as exc:
+        log_public_error(context, exc, component="arxiv_filter.codex_enqueue")
+
+
 def schedule_codex_summary(context: PluginContextProtocol, *, date: str, links: list[str]) -> None:
     """在后台把当天的论文交给 Codex 写摘要；Core 没有发出这项能力时不交。"""
 
@@ -559,21 +569,5 @@ def schedule_codex_summary(context: PluginContextProtocol, *, date: str, links: 
         log.info(LogEvent("codex_summary.skip", reason_code="capability_unavailable"))
         return
 
-    async def _runner() -> None:
-        try:
-            log.info(
-                LogEvent(
-                    "codex_summary.enqueue",
-                    date    = date,
-                    links   = len(links),
-                    targets = len(context.principal.delivery_targets),
-                )
-            )
-            # 返回值是给用户看的中文结果；新任务的任务号由 codex 插件的 summary.queued 记录。
-            await service({"date": date, "links": links})
-            log.info(LogEvent("codex_summary.enqueued"))
-        except Exception as exc:
-            log_public_error(context, exc, component="arxiv_filter.codex_enqueue")
-
     tasks: BackgroundTasks = context.state.setdefault("arxiv_background_tasks", BackgroundTasks())
-    tasks.spawn(_runner())
+    tasks.spawn(_enqueue_codex_summary(context, service, date, links))

@@ -28,7 +28,6 @@ def mock_context(tmp_path):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     return settings_context(
-        plugin_dir    = tmp_path,
         data_dir      = data_dir,
         config        = {},
         request_texts = (),
@@ -39,7 +38,6 @@ def mock_context(tmp_path):
         ),
         capabilities        = PluginCapabilities(),
         state               = {},
-        list_plugins        = lambda: ["arxiv_filter", "xiaoqing_companion"],
         get_command_catalog = lambda: tuple(
             spec.catalog for spec in shipped_commands("arxiv_filter", arxiv_filter.handle)
         ),
