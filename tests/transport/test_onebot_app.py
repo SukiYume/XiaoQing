@@ -141,7 +141,6 @@ async def test_an_inbound_message_logs_with_one_id_in_the_dispatcher_and_the_plu
         app, "probe", source, commands=[command_declaration("probe")], concurrency=concurrency
     )
 
-    app.channel_manager.accepting = True
     await app.channel_manager.receive(message_event({"user_id": 12345, "message": "/probe"}))
 
     (context_request_id,) = PROBE.log("request_ids")

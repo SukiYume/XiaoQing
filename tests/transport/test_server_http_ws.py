@@ -111,7 +111,7 @@ async def test_actions_mode_returns_the_split_reply_and_keeps_other_segments(
     ("broken", "outcome"), [(None, True), ("prepare", False), ("write_eof", None)]
 )
 async def test_actions_mode_settles_the_receipt_by_how_far_the_response_got(
-    temp_app_root, unused_tcp_port, monkeypatch, logged_lines: LoggedLines, broken, outcome
+    temp_app_root, unused_tcp_port, monkeypatch, broken, outcome
 ):
     """响应写完才算送达；开始写之前失败算没送到，写到一半断开时结果未知。
 
@@ -127,7 +127,6 @@ async def test_actions_mode_settles_the_receipt_by_how_far_the_response_got(
     original = web.Response.write_eof
 
     async def process(event):
-        probe_log.info(LogEvent("probe.handled"))
         return message_action("reply", user_id=event.user_id, receipt=receipt)
 
     async def write_eof(self, *args, **kwargs):
@@ -176,12 +175,11 @@ async def test_standard_report_is_answered_after_the_reply_is_delivered(
 
 
 async def test_websocket_skips_broken_frames_and_answers_on_the_same_socket(
-    temp_app_root, unused_tcp_port, logged_lines: LoggedLines
+    temp_app_root, unused_tcp_port
 ):
     settled: list[bool | None] = []
 
     async def process(event):
-        probe_log.info(LogEvent("probe.handled"))
         receipt = recorded_receipt(settled)
         return message_action(event.raw_text, user_id=event.user_id, receipt=receipt)
 
