@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from enum import Enum, IntEnum
 
 from core.shared.log import LogEvent
-from core.shared.text import has_control_characters
 
 log = logging.getLogger(__name__)
 
@@ -82,14 +81,10 @@ class RconPacket:
     payload    : str
 
     def encode(self) -> bytes:
-        """编码一个完整包，并拒绝会破坏双 NUL 边界的载荷。"""
+        """编码一个完整包；载荷的 NUL 与长度由 ``RconClient.command`` 和配置校验先行拒绝。"""
 
-        if "\0" in self.payload:
-            raise RconProtocolError("RCON payload contains an embedded NUL")
         payload_bytes = self.payload.encode("utf-8")
         length        = 10 + len(payload_bytes)
-        if length > RCON_MAX_PACKET_BODY_BYTES:
-            raise RconProtocolError("RCON packet exceeds the safety limit")
         return (
             struct.pack("<iii", length, self.request_id, self.packet_type)
             + payload_bytes
@@ -111,36 +106,6 @@ class RconPacket:
         except UnicodeDecodeError as exc:
             raise RconProtocolError("RCON packet payload is not valid UTF-8") from exc
         return cls(request_id, packet_type, payload)
-
-
-def is_valid_rcon_host(host: object) -> bool:
-    """主机名或地址：非空、无首尾空白、无空白与控制字符、不超过 253 字符。"""
-
-    return (
-        isinstance(host, str)
-        and bool(host)
-        and host == host.strip()
-        and len(host) <= 253
-        and not any(char.isspace() for char in host)
-        and not has_control_characters(host)
-    )
-
-
-def is_valid_rcon_port(port: object) -> bool:
-    """端口必须是 1 至 65535 的整数（布尔值不算）。"""
-
-    return isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535
-
-
-def is_valid_rcon_password(password: object) -> bool:
-    """密码非空、不含 NUL，且 UTF-8 字节数不超过单个出站载荷上限。"""
-
-    return (
-        isinstance(password, str)
-        and bool(password)
-        and "\0" not in password
-        and len(password.encode("utf-8")) <= RCON_MAX_OUTBOUND_PAYLOAD_BYTES
-    )
 
 
 class RconClient:

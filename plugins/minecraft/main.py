@@ -11,7 +11,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from core.sdk.address import format_owner_id
 from core.sdk.delivery import (
@@ -26,16 +26,10 @@ from core.sdk.plugin_base import Segments, run_sync, segments
 from core.sdk.router import resolve_context_subcommand
 from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent
-from core.shared.text import bounded_external_text
+from core.shared.text import bounded_external_text, has_control_characters
 
 from .log_monitor import PLAYER_NAME_PATTERN, LogBatch, LogMonitor, PlayerEvent, PlayerEventType
-from .rcon import (
-    RCON_MAX_OUTBOUND_PAYLOAD_BYTES,
-    RconClient,
-    is_valid_rcon_host,
-    is_valid_rcon_password,
-    is_valid_rcon_port,
-)
+from .rcon import RCON_MAX_OUTBOUND_PAYLOAD_BYTES, RconClient
 
 log = logging.getLogger(__name__)
 
@@ -172,11 +166,23 @@ def _validate_server_config(server: Mapping[str, Any], password: object) -> _Ser
         raise _MinecraftConfigError(
             "服务器 password 必须写入 config/secrets.json 的 plugins.minecraft.<配置名>"
         )
-    if not is_valid_rcon_host(host):
+    # 主机名或地址：非空、不超过 253 字符、不含空白与控制字符
+    if (
+        not isinstance(host, str)
+        or not host
+        or len(host) > 253
+        or any(char.isspace() for char in host)
+        or has_control_characters(host)
+    ):
         raise _MinecraftConfigError("服务器 host 无效")
-    if not is_valid_rcon_port(port):
+    if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
         raise _MinecraftConfigError("服务器 port 必须是 1 至 65535 的整数")
-    if not is_valid_rcon_password(password):
+    if (
+        not isinstance(password, str)
+        or not password
+        or "\0" in password
+        or len(password.encode("utf-8")) > RCON_MAX_OUTBOUND_PAYLOAD_BYTES
+    ):
         raise _MinecraftConfigError(
             f"服务器 password 为空、含 NUL 或超过 {RCON_MAX_OUTBOUND_PAYLOAD_BYTES} 字节"
         )
@@ -187,8 +193,7 @@ def _validate_server_config(server: Mapping[str, Any], password: object) -> _Ser
         or log_file != log_file.strip()
     ):
         raise _MinecraftConfigError("服务器 log_file 无效")
-    # 上面三个判定函数已保证类型：host、password 为 str，port 为 int。
-    return _ServerConfig(cast(str, host), cast(int, port), cast(str, password), log_file)
+    return _ServerConfig(host, port, password, log_file)
 
 
 def _load_server_config(context: PluginContextProtocol, profile: str) -> _ServerConfig:

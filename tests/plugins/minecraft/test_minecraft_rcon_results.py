@@ -171,12 +171,6 @@ class TestRconPacket:
         with pytest.raises(RconProtocolError, match="embedded NUL"):
             RconPacket.decode(_packet_body(7, PacketType.RESPONSE, b"a\x00b"))
 
-    def test_encode_rejects_embedded_nul_and_oversized_payload(self):
-        with pytest.raises(RconProtocolError, match="embedded NUL"):
-            RconPacket(1, PacketType.COMMAND, "a\0b").encode()
-        with pytest.raises(RconProtocolError, match="safety limit"):
-            RconPacket(1, PacketType.COMMAND, "x" * RCON_MAX_PACKET_BODY_BYTES).encode()
-
 
 class TestRconConnection:
     async def test_concurrent_connect_opens_and_authenticates_once(self, start_rcon):
@@ -246,6 +240,17 @@ class TestRconCommand:
         assert result.response == ""
         assert result.error_kind is RconErrorKind.PROTOCOL
         await asyncio.wait_for(server.peer_closed.wait(), 1.0)
+
+    @pytest.mark.parametrize("command", ["say a\0b", "x" * 4097], ids=["nul", "oversized"])
+    async def test_nul_or_oversized_command_is_rejected_before_connecting(
+        self, start_rcon, command
+    ):
+        server, client = await start_rcon(_replying("ok"))
+
+        result = await client.command(command)
+
+        assert result.error_kind is RconErrorKind.INPUT
+        assert server.connections == 0
 
     async def test_cumulative_response_limit_is_typed_and_disconnects(self, start_rcon):
         chunks = RconClient.MAX_RESPONSE_BYTES // len(CHUNK) + 1
