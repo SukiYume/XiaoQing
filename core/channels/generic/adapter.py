@@ -72,7 +72,7 @@ class Adapter:
         self.token = required_secret(secrets, "inbound_token")
         self.action_url = config.get("action_url", "")
         self.outbound_token = required_secret(secrets, "outbound_token") if self.action_url else ""
-        self.ack_timeout = float(config.get("ack_timeout_seconds", 10))
+        self.ack_timeout = config.get("ack_timeout_seconds", 10)
         self.runner: web.AppRunner | None = None
         self.socket: web.WebSocketResponse | None = None
         self.pending: dict[str, asyncio.Future[dict[str, Any]]] = {}

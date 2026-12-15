@@ -457,8 +457,6 @@ class Adapter:
             return await self._send_part(
                 action, "sendDocument", {**params, "document": action.file_path}, "document"
             )
-        if action.kind != "send_message":
-            return False
         media   = ""
         content = ""
         text    = ""

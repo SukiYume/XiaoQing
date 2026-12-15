@@ -66,8 +66,8 @@ class ChannelConfig(BaseModel):
             peer_text(group)
         return value
 
-    @classmethod
-    def listener(cls, value: str, transport: InboundTransport, trusted: bool) -> str:
+    @staticmethod
+    def listener(value: str, transport: InboundTransport, trusted: bool) -> str:
         if not value or any(char.isspace() or ord(char) < 32 for char in value):
             raise ValueError("listener URL requires an absolute address without whitespace")
         check_inbound_listener(value, transport, trusted_tls_proxy=trusted)
