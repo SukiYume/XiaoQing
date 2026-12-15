@@ -33,7 +33,7 @@ EXTENDED_WHITELIST = {"whitelist": [" Custom-Tool ", "CD", None], "whitelist_mod
 def _audit_statuses(caplog: pytest.LogCaptureFixture) -> list[str]:
     """/shell 写下的审计日志里的状态，按先后顺序。"""
 
-    return [str(event.fields["status"]) for event in logged_events(caplog, "execute")]
+    return [str(event.fields["status"]) for event in logged_events(caplog, "command.run")]
 
 
 @pytest.fixture
@@ -267,7 +267,7 @@ async def test_shell_command_is_executed_but_only_fingerprinted_in_logs(monkeypa
         )
 
     logged = caplog.text
-    events = logged_events(caplog, "execute")
+    events = logged_events(caplog, "command.run")
     argv   = run.await_args.args[0]
     assert argv[0] == "python"
     assert f"--token={SHELL_COMMAND_CANARY}" in argv

@@ -465,7 +465,7 @@ async def test_jupyter_code_is_executed_but_only_fingerprinted_in_logs(
         response = await jupyter.handle(PluginRequest(command="jupyter", args=code), context)
 
     logged = caplog.text
-    events = logged_events(caplog, "execute")
+    events = logged_events(caplog, "code.run")
     assert kernel_backend.kernels[0].client().executed[-1] == code
     assert "ok" in text_segments_text(response)
     assert code not in logged

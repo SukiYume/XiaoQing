@@ -629,7 +629,7 @@ except ImportError:
         try:
             await asyncio.to_thread(self.interrupt_kernel)
         except Exception as exc:
-            log.error(LogEvent("interrupt", status="error", job_id=audit_id, error=exc))
+            log.error(LogEvent("kernel.interrupt", status="error", job_id=audit_id, error=exc))
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
             try:

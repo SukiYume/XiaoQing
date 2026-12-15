@@ -549,7 +549,7 @@ async def _handle_connected_session(
 
     # 日志只含长度与指纹；原始命令仍完整交给可信管理员和 SSH 后端。
     job_id = uuid.uuid4().hex
-    log.info(LogEvent("command", status="started", job_id=job_id, payload=actual_command))
+    log.info(LogEvent("command.run", status="started", job_id=job_id, payload=actual_command))
 
     # 这里仍处于父会话事务中；子任务的第一次
     # update_session 会等待该事务提交，然后核验这个 job_id。
@@ -641,7 +641,7 @@ async def _run_background_command(
         log.log(
             logging.WARNING if summary.delivery_errors else logging.INFO,
             LogEvent(
-                "command",
+                "command.run",
                 status             = "completed",
                 payload            = command,
                 job_id             = job_id,
@@ -653,10 +653,12 @@ async def _run_background_command(
             ),
         )
     except asyncio.CancelledError:
-        log.info(LogEvent("command", status="cancelled", job_id=job_id, payload=command))
+        log.info(LogEvent("command.run", status="cancelled", job_id=job_id, payload=command))
         raise
     except Exception as exc:
-        log.error(LogEvent("command", status="failed", job_id=job_id, payload=command, error=exc))
+        log.error(
+            LogEvent("command.run", status="failed", job_id=job_id, payload=command, error=exc)
+        )
         if relay is not None:
             try:
                 await relay.finish(

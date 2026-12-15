@@ -173,7 +173,7 @@ async def init(context: PluginContextProtocol) -> None:
     available          = await to_thread_owned(_dependencies_available)
     log.log(
         logging.INFO if available else logging.WARNING,
-        LogEvent("init", status="available" if available else "unavailable"),
+        LogEvent("dependency.probe", status="available" if available else "unavailable"),
     )
 
 
@@ -245,7 +245,7 @@ async def _handle_execute(args: str, context: PluginContextProtocol) -> Segments
         return command_result(
             "请输入要执行的代码\n用法: /py print('hello')\n输入 /py help 查看帮助", "error"
         )
-    result = await _audited_execute(context, "execute", code, timeout)
+    result = await _audited_execute(context, "code.run", code, timeout)
     if isinstance(result, str):
         return command_result(result, "unknown")
     return _build_result_segments(result)
@@ -349,7 +349,7 @@ async def _execute_repl_buffer(
     if not code.strip():
         return segments("⚠️ 缓冲区为空，请先输入代码")
 
-    result = await _audited_execute(context, "repl.execute", code, DEFAULT_TIMEOUT)
+    result = await _audited_execute(context, "repl.run", code, DEFAULT_TIMEOUT)
     if isinstance(result, str):
         return segments(f"{result}\n缓冲区已保留")
     if result.success:

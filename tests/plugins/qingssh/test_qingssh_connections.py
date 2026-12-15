@@ -401,6 +401,8 @@ async def test_qingssh_command_and_response_stay_admin_visible_but_not_in_logs(t
     )
     for secret in (COMMAND_CANARY, OUTPUT_CANARY, HOST_CANARY):
         assert secret not in caplog.text
-    [completed] = [e for e in logged_events(caplog, "command") if e.fields["status"] == "completed"]
+    [completed] = [
+        e for e in logged_events(caplog, "command.run") if e.fields["status"] == "completed"
+    ]
     assert completed.fields["payload"] == redacted_field(manager.calls[0])
     assert all(record.exc_info is None for record in caplog.records)

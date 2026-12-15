@@ -354,7 +354,7 @@ async def _handle_connect(
         return command_result(f"❌ {exc}", "error")
 
     target_payload = "\0".join((server.host, str(server.port), server.log_file))
-    log.info(LogEvent("connect", status="started", payload=target_payload))
+    log.info(LogEvent("rcon.connect", status="started", payload=target_payload))
 
     client         = RconClient(server.host, server.port, server.password)
     connect_result = await client.connect()
@@ -362,7 +362,7 @@ async def _handle_connect(
         error_kind = connect_result.error_kind
         log.warning(
             LogEvent(
-                "connect",
+                "rcon.connect",
                 status     = "failed",
                 payload    = target_payload,
                 error_kind = error_kind.value if error_kind else "unknown",
@@ -376,7 +376,7 @@ async def _handle_connect(
     _connections[target] = McConnection(server.host, server.port, target, client, monitor)
     if previous is not None:
         await previous.rcon_client.disconnect()
-    log.info(LogEvent("connect", status="success", payload=target_payload))
+    log.info(LogEvent("rcon.connect", status="success", payload=target_payload))
 
     if monitor is not None:
         log_status = "✅ 已启用"
@@ -406,7 +406,7 @@ async def _handle_disconnect(target: DeliveryTarget) -> Segments:
     if conn is None:
         return command_result("❌ 当前无连接", "error")
     await conn.rcon_client.disconnect()
-    log.info(LogEvent("disconnect", status="success"))
+    log.info(LogEvent("rcon.disconnect", status="success"))
     return command_result("✅ 已断开连接")
 
 
@@ -421,7 +421,7 @@ async def _handle_mc_command(
     if not result.success:
         log.warning(
             LogEvent(
-                "command",
+                "rcon.command",
                 status     = "failed",
                 payload    = command,
                 error_kind = result.error_kind.value if result.error_kind else "unknown",
@@ -429,7 +429,7 @@ async def _handle_mc_command(
         )
         return command_result(f"❌ {result.error_message}", "unknown")
 
-    log.info(LogEvent("command", status="success", payload=command, response=result.response))
+    log.info(LogEvent("rcon.command", status="success", payload=command, response=result.response))
     if not result.response:
         return command_result(empty_reply)
     truncation_warning = "\n⚠️ 响应可能不完整（续包等待超时）" if result.truncated else ""
@@ -448,7 +448,7 @@ def _handle_status_command(target: DeliveryTarget) -> Segments:
     if conn is None:
         return segments("❌ 未连接到任何服务器")
     log_status = "✅ 正常" if conn.log_monitor is not None else "未启用"
-    log.debug(LogEvent("status", status="success"))
+    log.debug(LogEvent("rcon.status", status="success"))
     return segments(f"📊 连接状态\n服务器: {conn.host}:{conn.port}\n日志监控: {log_status}")
 
 

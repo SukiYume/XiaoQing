@@ -528,7 +528,7 @@ async def test_minecraft_command_response_and_host_stay_out_of_logs(tmp_path, ca
     assert OUTPUT_CANARY in str(response)
     for secret in (COMMAND_CANARY, OUTPUT_CANARY, HOST_CANARY, PATH_CANARY, "RCON_PASSWORD_SECRET"):
         assert secret not in caplog.text
-    [done] = logged_events(caplog, "command")
+    [done] = logged_events(caplog, "rcon.command")
     assert done.fields["status"] == "success"
     assert done.fields["payload"] == redacted_field(COMMAND_CANARY)
     assert done.fields["response"] == redacted_field(OUTPUT_CANARY)

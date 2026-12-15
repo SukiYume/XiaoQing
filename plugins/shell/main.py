@@ -357,12 +357,12 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     if execution_args is None:
         return command_result(_terminal_error_message(terminal_error or "未知配置错误"), "error")
 
-    log.info(LogEvent("execute", status="started", payload=cmd_line))
+    log.info(LogEvent("command.run", status="started", payload=cmd_line))
     timeout = _get_timeout(context)
     try:
         code, stdout, stderr = await _execute_command(execution_args, timeout)
     except FileNotFoundError:
-        log.warning(LogEvent("execute", status="unavailable", payload=cmd_line))
+        log.warning(LogEvent("command.run", status="unavailable", payload=cmd_line))
         if terminal.backend == _TERMINAL_GIT_BASH:
             return command_result(
                 _terminal_error_message("配置的 Git Bash 可执行文件已不可用"), "unknown"
@@ -386,7 +386,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     header = f"{status} 返回码: {code}\n"
     log.info(
         LogEvent(
-            "execute",
+            "command.run",
             status      = "succeeded" if code == 0 else "failed",
             return_code = code,
             payload     = cmd_line,
