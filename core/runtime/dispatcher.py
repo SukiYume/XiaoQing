@@ -558,8 +558,6 @@ class Dispatcher:
         close = functools.partial(self._close_plugin_session, plugin, ctx, context)
 
         async def handle_active_session(session: Session) -> list[dict[str, Any]] | None:
-            """先取得插件执行配额，再获取单会话锁。"""
-
             if (
                 session.session_id != observed.session_id
                 or session.plugin_name != observed.plugin_name
@@ -587,6 +585,7 @@ class Dispatcher:
                 ctx.user_id, ctx.group_id, handle_active_session
             )
 
+        # 先取得插件执行配额，再获取单会话锁：和命令执行的顺序一致，两边不会互相等待。
         try:
             result = await invoke_loaded_plugin(plugin, run_transaction)
         except _SessionGenerationChanged:
