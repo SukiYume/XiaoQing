@@ -158,6 +158,17 @@ def import_jupyter() -> None:
     KernelManager = imported_manager
 
 
+def _attempt(errors: list[str], stage: str, step: Callable[[], Any]) -> bool:
+    """执行一步内核清理，返回是否成功；失败时把“步骤:异常类型”记进 errors，继续后面的步骤。"""
+
+    try:
+        step()
+    except Exception as exc:
+        errors.append(f"{stage}:{type(exc).__name__}")
+        return False
+    return True
+
+
 class JupyterKernelManager:
     _instances            : ClassVar[dict[str, JupyterKernelManager]] = {}
     _quarantined_instances: ClassVar[set[JupyterKernelManager]]       = set()
@@ -239,27 +250,19 @@ class JupyterKernelManager:
         """关通道、关内核、清资源，没退出再强杀；确认退出返回空串，否则返回各步的错误类型。"""
 
         errors: list[str] = []
-
-        def attempt(stage: str, step: Callable[[], Any]) -> bool:
-            try:
-                step()
-            except Exception as exc:
-                errors.append(f"{stage}:{type(exc).__name__}")
-                return False
-            return True
-
         if kc is not None:
-            attempt("stop_channels", kc.stop_channels)
+            _attempt(errors, "stop_channels", kc.stop_channels)
         if km is None:
             return ""
-        requested = attempt("shutdown_kernel", lambda: km.shutdown_kernel(now=True))
-        attempt("cleanup_resources", lambda: km.cleanup_resources(restart=False))
+        requested = _attempt(errors, "shutdown_kernel", lambda: km.shutdown_kernel(now=True))
+        _attempt(errors, "cleanup_resources", lambda: km.cleanup_resources(restart=False))
         alive = cls._alive(km)
         if alive is False or (alive is None and requested):
             return ""
 
         # 清理都在工作线程里运行，provisioner 的协程接口就地限时跑完。
-        attempt(
+        _attempt(
+            errors,
             "provisioner.kill",
             lambda: asyncio.run(asyncio.wait_for(km.provisioner.kill(restart=False), 5)),
         )
