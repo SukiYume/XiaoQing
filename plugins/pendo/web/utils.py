@@ -76,6 +76,17 @@ def normalize_item_type_query(value: str | None) -> str | None:
         raise HTTPException(status_code=422, detail=f"Invalid type: {value}") from exc
 
 
+def currency_query(value: str | None) -> str | None:
+    """请求里的币种写成大写三字母代码；空白视为未提供，其他写法返回 422。"""
+
+    code = (value or "").strip().upper()
+    if not code:
+        return None
+    if len(code) != 3 or not code.isascii() or not code.isalpha():
+        raise HTTPException(status_code=422, detail="currency 必须为三个字母的币种代码")
+    return code
+
+
 def normalize_choice_query(
     value: str | None, allowed: frozenset[str], field_name: str
 ) -> str | None:

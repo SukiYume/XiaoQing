@@ -18,6 +18,7 @@ from ..deps import get_current_user, get_db
 from ..utils import (
     category_column,
     clean_optional_text,
+    currency_query,
     day_bounds,
     infer_item_query_type,
     item_to_dict,
@@ -178,17 +179,6 @@ class ItemUpdate(_ItemPayload):
     version: int | None = None
 
 
-def _normalize_currency_query(value: str | None) -> str | None:
-    """规范币种查询值为大写三字母代码；空白视为未提供，其他写法返回 422。"""
-
-    code = (value or "").strip().upper()
-    if not code:
-        return None
-    if len(code) != 3 or not code.isascii() or not code.isalpha():
-        raise HTTPException(status_code=422, detail="currency 必须为三个字母的币种代码")
-    return code
-
-
 def _resolve_date_filters(
     item_type: str | None,
     date_field: str | None,
@@ -244,7 +234,7 @@ def aggregate_items(
     amount_max: float | None         = None,
     owner_id: str                    = Depends(get_current_user),
     db: Database                     = Depends(get_db),
-    currency: str                    = "CNY",
+    currency: str | None             = None,
 ) -> dict[str, object]:
     """按完整过滤结果汇总账目收入、支出、转账和条目数。"""
 
@@ -262,7 +252,7 @@ def aggregate_items(
     zone = TimezoneHelper.get_user_timezone(owner_id, db)
     filters.update(_resolve_date_filters(item_type, date_field, start_date, end_date, zone))
 
-    currency    = _normalize_currency_query(currency) or "CNY"
+    currency    = currency_query(currency) or "CNY"
     by_currency = db.aggregate_ledger_by_currency(owner_id, filters)
     empty       = dict.fromkeys(("income", "expense", "transfer", "balance", "count"), 0)
     totals      = by_currency.get(currency, empty)
@@ -330,7 +320,7 @@ def list_ledger_accounts(
 @router.get("/items/date-bounds")
 def item_date_bounds(
     type: str,
-    currency: Annotated[str | None, Query(pattern="^[A-Za-z]{3}$")] = None,
+    currency: str | None         = None,
     category: str | None         = None,
     tags: str | None             = None,
     keyword: str | None          = None,
@@ -349,7 +339,9 @@ def item_date_bounds(
             filters[key] = value
     if category := clean_optional_text(category):
         filters[category_column(item_type)] = category
-    bounds = db.get_item_date_bounds(owner_id, item_type, currency=currency, filters=filters)
+    bounds = db.get_item_date_bounds(
+        owner_id, item_type, currency=currency_query(currency), filters=filters
+    )
     return {"ok": True, "data": bounds, "message": ""}
 
 
@@ -380,7 +372,7 @@ def list_items(
 ) -> dict[str, object]:
     """按同一过滤契约返回当前页条目和完整匹配总数。"""
 
-    currency = _normalize_currency_query(currency)
+    currency = currency_query(currency)
     status   = normalize_choice_query(status, TASK_STATUSES, "status")
     if priority is not None and not 1 <= priority <= 5:
         raise HTTPException(status_code=422, detail="priority must be between 1 and 5")

@@ -8,7 +8,6 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...services.db import Database
-from ...utils.currency import currency_code
 from ...utils.time_utils import TimezoneHelper, month_bounds
 from ..analytics.dashboard_overview import build_dashboard_overview
 from ..analytics.diary_overview import build_diary_overview
@@ -17,7 +16,7 @@ from ..analytics.notes_overview import build_notes_overview
 from ..analytics.stats_overview import build_stats_overview
 from ..analytics.task_overview import build_task_overview
 from ..deps import get_current_user, get_db
-from ..utils import clean_optional_text, parse_day_range
+from ..utils import clean_optional_text, currency_query, parse_day_range
 
 router     = APIRouter()
 JsonObject = dict[str, Any]
@@ -60,9 +59,9 @@ def stats_overview(
     range_str: StatsRange = None,
     start_date: DateQuery = None,
     end_date: DateQuery   = None,
-    currency: Annotated[str, Query(pattern="^[A-Za-z]{3}$")] = "CNY",
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    currency: str | None  = None,
+    owner_id: str         = Depends(get_current_user),
+    db: Database          = Depends(get_db),
 ) -> JsonObject:
     """返回统计页的整组数据：各模块的走势、分布和排行，全年活动，近几个月的收支对比。"""
 
@@ -71,7 +70,9 @@ def stats_overview(
     start, end = _resolve_stats_range(
         range_str, start_date, end_date, today=today, db=db, owner_id=owner_id
     )
-    data = build_stats_overview(db, owner_id, start, end, today, zone, currency_code(currency))
+    data = build_stats_overview(
+        db, owner_id, start, end, today, zone, currency_query(currency) or "CNY"
+    )
     return {"ok": True, "data": data, "message": ""}
 
 
@@ -85,9 +86,9 @@ def ledger_visual_insights(
     amount_min: Annotated[float | None, Query(ge=0)] = None,
     amount_max: Annotated[float | None, Query(ge=0)] = None,
     compare_mode: CompareMode = "previous_period",
-    currency: Annotated[str, Query(pattern="^[A-Za-z]{3}$")] = "CNY",
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    currency: str | None      = None,
+    owner_id: str             = Depends(get_current_user),
+    db: Database              = Depends(get_db),
 ) -> JsonObject:
     """返回账本页视觉卡片所需的紧凑洞察。"""
 
@@ -113,7 +114,7 @@ def ledger_visual_insights(
             amount_min       = amount_min,
             amount_max       = amount_max,
             compare_mode     = compare_mode,
-            currency         = currency_code(currency),
+            currency         = currency_query(currency) or "CNY",
         ),
         "message": "",
     }
