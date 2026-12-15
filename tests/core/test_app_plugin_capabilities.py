@@ -505,12 +505,9 @@ def test_inbound_backlog_capability_is_scoped_to_the_current_sender(temp_app_roo
         event = message_event({"user_id": user_id, "group_id": group_id, "message_id": message_id})
         app.inbound_backlog.arrived(event.plugin_event())
 
+    sender  = user_principal(app, 12345, 777)
     context = plugin_context_for(
-        app,
-        "xiaoqing_chat",
-        user_id               = 12345,
-        group_id              = 777,
-        manifest_capabilities = frozenset({"inbound_backlog"}),
+        app, "xiaoqing_chat", principal=sender, manifest_capabilities=frozenset({"inbound_backlog"})
     )
     backlog = context.capabilities.inbound_backlog
     assert backlog is not None
@@ -518,7 +515,7 @@ def test_inbound_backlog_capability_is_scoped_to_the_current_sender(temp_app_roo
     assert [item["message_id"] for item in backlog()] == [1]
 
     # 没在 Manifest 里声明的插件拿不到这项能力。
-    undeclared = plugin_context_for(app, "xiaoqing_chat", user_id=12345, group_id=777)
+    undeclared = plugin_context_for(app, "xiaoqing_chat", principal=sender)
     assert undeclared.capabilities.inbound_backlog is None
 
 

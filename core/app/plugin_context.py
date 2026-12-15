@@ -129,14 +129,10 @@ class PluginContextFactory:
         declared_capabilities: frozenset[str] = frozenset(),
         uses_services: frozenset[str]         = frozenset(),
     ) -> Any:
-        """构建插件上下文"""
+        """构建插件上下文。没给 ``principal`` 时签发生命周期主体，``user_id``、``group_id`` 只决定回复发往哪里。"""
+
         if principal is None:
-            if user_id is not None:
-                principal = self.app.identity_service.issue_user_principal(
-                    {}, user_id=user_id, group_id=group_id, is_private=group_id is None
-                )
-            else:
-                principal = self.app.identity_service.issue(kind="lifecycle", group_id=group_id)
+            principal = self.app.identity_service.issue(kind="lifecycle")
         elif not self.app.identity_service.owns(principal):
             raise PermissionError("plugin context principal was not issued by this application")
         if principal.kind == "user":

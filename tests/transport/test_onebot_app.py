@@ -23,6 +23,7 @@ from tests.helpers.app_test_support import (
     identity_service,
     load_test_plugin,
     plugin_context_for,
+    user_principal,
 )
 from tests.helpers.assertions import message_action, message_event, text_segments_text
 from tests.helpers.plugin_manager_test_support import PROBE, CatalogFixture, load_production_catalog
@@ -45,7 +46,10 @@ async def test_media_capability_returns_onebot_data_or_nothing(app):
     )
     adapter.ws_client = SimpleNamespace(request=request)
     media = plugin_context_for(
-        app, "xiaoqing_chat", user_id=42, manifest_capabilities=frozenset({"channel_media"})
+        app,
+        "xiaoqing_chat",
+        principal             = user_principal(app, 42),
+        manifest_capabilities = frozenset({"channel_media"}),
     ).capabilities.channel_media
 
     message = await media.get_message(7)
