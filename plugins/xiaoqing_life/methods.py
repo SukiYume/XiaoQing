@@ -15,10 +15,6 @@ TEXT_CHARS    = 40
 APPLIES_CHARS = 20
 
 
-def active(methods: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [m for m in methods if m["status"] == "active"]
-
-
 def action_rows(thread: dict[str, Any]) -> list[dict[str, Any]]:
     """睡前整理输入里的行动记录：下标、行动、参数、是否有用。"""
 
@@ -44,8 +40,8 @@ def apply_extracted(
 ) -> None:
     """当天 done 的小课题可以写一条查法（全天 ≤1 条）。
 
-    核对：小课题这次确实 done；下标都存在且至少一个 ``useful``；文字不命中屏蔽词；与已有 active 方法
-    相似时不新建。
+    核对：小课题这次确实 done；下标都存在且至少一个 ``useful``；文字不命中屏蔽词；与已有的查法相似时
+    不新建。
     """
 
     if not isinstance(raw, list) or done_today(state, "method", day):
@@ -67,7 +63,7 @@ def apply_extracted(
         if not text or is_blocked(f"{text} {applies}", blocked):
             continue
         mark_done(state, "method", day)
-        twin = next((m for m in active(methods) if similar(text, m["text"])), None)
+        twin = next((m for m in methods if similar(text, m["text"])), None)
         if twin is not None:
             return
         methods.append(
@@ -76,16 +72,7 @@ def apply_extracted(
                 "text"      : text,
                 "applies_to": applies or thread["topic"][:APPLIES_CHARS],
                 "created_at": now,
-                "status"    : "active",
             }
         )
-        _trim(methods)
+        del methods[:-MAX_METHODS]
         return
-
-
-def _trim(methods: list[dict[str, Any]]) -> None:
-    """总量 ≤30：先丢最旧的退役方法，再丢最旧的。"""
-
-    while len(methods) > MAX_METHODS:
-        pool = [m for m in methods if m["status"] == "retired"] or methods
-        methods.remove(min(pool, key=lambda m: m["created_at"]))

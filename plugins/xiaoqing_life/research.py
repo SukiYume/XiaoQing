@@ -64,8 +64,8 @@ def build_messages(
     persona: str,
     thread: dict[str, Any],
     items: list[SourceItem],
-    moment: datetime | None = None,
-    activity: str           = "",
+    moment: datetime,
+    activity: str,
 ) -> list[dict[str, str]]:
     data = {
         "question": {

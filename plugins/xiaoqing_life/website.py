@@ -23,6 +23,7 @@ from core.sdk.persona import PersonaCard
 from core.sdk.web import public_site
 from core.shared.constants import DEFAULT_CONFIG_TIMEZONE
 
+from . import persona_bridge
 from .config import SESSION_MINUTES, parse_life_config
 from .lifecycle import is_experience
 from .stats import day_key, life_date
@@ -57,10 +58,10 @@ def live_status(root: Path, moment: datetime | None = None) -> dict:
     if persona_file := (config.get("persona_file") or "").strip():
         config["persona_file"] = str(root / "config" / persona_file)
     card     = PersonaCard.configured(config)
-    slot     = card.slot_at(now)
-    activity = slot.activity if slot else "自由时间"
+    presence = persona_bridge.presence(card, cfg, now)
+    activity = presence.activity or "自由时间"
     scene    = "desk"
-    if slot and slot.availability == "asleep":
+    if presence.availability == "asleep":
         scene = "rest"
     elif any(word in activity for word in ("吃饭", "午饭", "晚饭", "早饭", "食堂")):
         scene = "meal"
@@ -76,13 +77,8 @@ def live_status(root: Path, moment: datetime | None = None) -> dict:
         scene = "game"
     elif "图书馆" in activity:
         scene = "library"
-    elif slot and (slot.availability == "busy" or "上课" in activity):
+    elif presence.availability == "busy" or "上课" in activity:
         scene = "classroom"
-    elif not card.slots:
-        start, end = cfg.quiet_window()
-        minute = now.hour * 60 + now.minute
-        if start <= minute < end if start <= end else minute >= start or minute < end:
-            scene, activity = "rest", "睡觉"
     state    = read_collection(life_data_directory(root, config) / "state.json", dict)
     current  = state.get("current", {})
     recorded = cfg.enabled and current.get("start", 0) <= now.timestamp() < current.get("end", 0)

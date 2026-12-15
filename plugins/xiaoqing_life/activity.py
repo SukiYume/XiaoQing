@@ -184,13 +184,7 @@ def learn(
     for expr in result.expressions:
         upsert_expression(
             store.expressions,
-            {
-                "situation": expr.situation,
-                "pattern"  : expr.pattern,
-                "kind"     : expr.kind,
-                "example"  : expr.example,
-                "who"      : expr.who,
-            },
+            {"situation": expr.situation, "pattern": expr.pattern, "example": expr.example},
             expr.item_id,
             now,
         )
@@ -232,15 +226,7 @@ def remember_activity(state: dict[str, Any], decision: Decision, start: float, e
     state["activity_log"][:] = [
         s for s in state["activity_log"] if s["end"] >= end - ACTIVITY_KEEP_SEC
     ]
-    state["recent"].append(
-        {
-            "choice"   : decision.choice,
-            "thread_id": decision.params.get("thread_id", ""),
-            "query"    : decision.params.get("query", ""),
-            "explored" : bool(decision.params.get("explored")),
-            "at"       : end,
-        }
-    )
+    state["recent"].append({"choice": decision.choice, "at": end})
     del state["recent"][:-MAX_RECENT]
 
 

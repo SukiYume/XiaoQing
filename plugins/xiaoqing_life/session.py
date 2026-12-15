@@ -87,7 +87,7 @@ def worth_opening(proposal: digest_mod.DigestThread, episodes: list[dict[str, An
     ):
         return False
     return any(
-        e["item_id"] == proposal.item_id and liked_episode(e) and not e.get("chat_topic")
+        e["item_id"] == proposal.item_id and liked_episode(e) and not e["chat_topic"]
         for e in episodes
     )
 
@@ -314,11 +314,7 @@ async def run_session(
         outcome = await _browse(store, cfg, decision, span, day, deps)
     else:  # REQUESTED
         outcome = await watching.run(store, cfg, decision, deps, span, day)
-    await store.mutate(
-        lambda s: stats.record_session(
-            s.state, day, decision.choice, outcome.status, outcome.reason, outcome
-        )
-    )
+    await store.mutate(lambda s: stats.record_session(s.state, day, decision.choice, outcome))
     log.log(
         logging.WARNING if outcome.status == "failed" else logging.INFO,
         LogEvent(

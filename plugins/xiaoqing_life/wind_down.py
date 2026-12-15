@@ -232,7 +232,7 @@ def _learning(
     return {
         "id"         : new_id("l"),
         "topic"      : thread["title"][:20],
-        "cues"       : list(thread.get("cues", [])),
+        "cues"       : list(thread["cues"]),
         "text"       : text.strip()[:80],
         "thread_id"  : thread["id"],
         "episode_ids": episode_ids,

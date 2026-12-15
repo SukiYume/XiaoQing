@@ -161,7 +161,7 @@ flowchart TD
 `online.py` 的契约：
 
 - 请求不包含用户 ID 和群号。没有能力、功能关闭、超时、异常或返回格式错误时，都当作空结果。
-- 群里会附上统一记忆提供的话题词。普通回复只用最近两三天的几项；主动开口取这个群仍记着的内容，最多 20 项。`xiaoqing_life` 用它判断某件事是不是这个群以前聊过，并写入 `heard_here`。
+- 群里会附上统一记忆提供的话题词。普通回复只用最近两三天的几项；主动开口取这个群仍记着的内容，最多 20 项。`xiaoqing_life` 用它认出哪些经历是听这个群聊到才去搜的，并在候选那一行里写明。
 - 请求还会附上 `explained_terms`：本群已经确认，并在这一轮解释过的黑话。网上生活不再解释相同的词；还没确认的不算。
 - `reply_plan` 先取网上内容，再把 `life_lines`（与当前话题有关的经历）和 `heart_notes`（每轮都使用的心得）分别加进 `life_block`。`shown_keys` 标出已经有细节的内容，用来去掉自我页里只引用它们的行。`slang_notes` 加到 `jargon_explanation`；没有群内表达时，才使用 `expression_hint`。
 - `sync_life_memes` 按 `life/life_memes_cursor.json` 的位置，分页读取 `life.export_memes`。再用 `emoji_library.import_external_emoji` / `remove_external_emoji` 增加或删除梗图，只修改来源以 `life:` 开头的内容。

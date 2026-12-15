@@ -11,6 +11,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
+from PIL import Image, ImageOps
+
 from core.sdk.interfaces import PluginContextProtocol
 from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent
@@ -121,8 +123,6 @@ def publish(
         and all(caption.strip() for _, caption in photos)
     ):
         raise ValueError("每站需要国家或地区、城市或地点，以及一至两张附有手记的图。")
-
-    from PIL import Image, ImageOps
 
     folder.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=folder, prefix=".publish-") as temp:

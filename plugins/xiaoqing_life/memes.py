@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
+
 from core.sdk.delivery import CommandOutcome
 from core.shared.atomic_store import atomic_write_bytes
 from core.shared.bounded_http import SafeHttpError, fetch_public_bytes
@@ -64,13 +66,11 @@ safe_for_group：真人照片、可识别的个人隐私、二维码、广告或
 class MemeVerdict:
     label       : str
     description : str
-    visible_text: str
     emotion_tags: tuple[str, ...]
-    usage       : str
 
 
 def parse_verdict(raw: dict[str, Any], blocked: Iterable[str]) -> MemeVerdict | None:
-    """严格核对视觉判定：两个布尔必须严格为 true；文字字段过屏蔽词与脏话。"""
+    """严格核对视觉判定：两个布尔必须严格为 true；文字字段（含图上的字和用法，只核对不留）过屏蔽词与脏话。"""
 
     if raw.get("is_reaction_meme") is not True or raw.get("safe_for_group") is not True:
         return None
@@ -87,15 +87,13 @@ def parse_verdict(raw: dict[str, Any], blocked: Iterable[str]) -> MemeVerdict | 
     combined = " ".join((label, description, visible, usage, *tags))
     if is_blocked(combined, blocked) or is_profane(combined):
         return None
-    return MemeVerdict(label, description, visible, tags, usage)
+    return MemeVerdict(label, description, tags)
 
 
 def _first_frame_png(payload: bytes) -> tuple[bytes, str]:
     """给视觉模型的图：动图取第一帧转 PNG；转换失败就用原图。"""
 
     try:
-        from PIL import Image
-
         with Image.open(io.BytesIO(payload)) as image:
             if getattr(image, "is_animated", False):
                 image.seek(0)
@@ -346,12 +344,9 @@ async def _collect_one(
             "ext"          : ext,
             "label"        : verdict.label,
             "description"  : verdict.description,
-            "visible_text" : verdict.visible_text,
             "emotion_tags" : list(verdict.emotion_tags),
-            "usage"        : verdict.usage,
             "status"       : "ready" if ready else "pending",
             "created_at"   : stamp,
-            "approved_at"  : stamp if ready else 0.0,
             "export_cursor": cursor,
             "last_exported": 0.0,
         }
@@ -413,15 +408,10 @@ async def export_page(store: LifeStore, payload: dict[str, Any], now: float) -> 
         record["last_exported"] = now
         memes.append(
             {
-                "sha256"      : record["sha256"],
                 "label"       : record["label"],
-                "description" : record["description"],
-                "visible_text": record["visible_text"],
                 "emotion_tags": list(record["emotion_tags"]),
-                "usage"       : record["usage"],
                 "mime"        : _MIME.get(record["ext"], "image/png"),
                 "data_b64"    : base64.b64encode(data).decode("ascii"),
-                "approved_at" : record["approved_at"],
             }
         )
     return {
@@ -440,7 +430,6 @@ async def set_enabled(store: LifeStore, short: str, on: bool, now: float) -> Com
         if on:
             record["export_cursor"] = _next_cursor(s, now)
             record["status"]        = "ready"
-            record["approved_at"]   = now
             record.pop("revoked_at", None)
             return CommandOutcome("completed", result_text="已开启。")
         if record["status"] == "ready":

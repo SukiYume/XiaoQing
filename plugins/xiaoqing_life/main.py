@@ -333,7 +333,7 @@ async def turn_context(
 async def export_memes(
     payload: dict[str, Any], context: PluginContextProtocol
 ) -> dict[str, Any] | None:
-    """梗图分页导出：只导出 ready，按 approved_at 升序；revoked 是此后被关掉或淘汰的。"""
+    """梗图分页导出：从游标 ``since`` 起按变化先后给出上架的（``memes``）和被关掉或淘汰的（``revoked``）。"""
 
     try:
         if not load_life_config(context).enabled:
@@ -406,7 +406,7 @@ async def _login_command(
     context: Any, runtime: LifeRuntime, rest: str, user_id: int | str | None
 ) -> CommandOutcome:
     sub = rest.strip().lower()
-    if sub in ("", "start", "开始"):
+    if not sub:
         return await runtime.login.start(context, user_id)
     if sub in ("status", "状态"):
         fetcher = BoundedFetcher(context.http_session, runtime.credential)

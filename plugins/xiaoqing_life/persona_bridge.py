@@ -105,9 +105,14 @@ def upcoming_plans(context: Any, moment: datetime) -> list[str]:
     return [f"{s.start // 60:02d}:{s.start % 60:02d} {s.activity}" for s in ahead[:3]]
 
 
-def availability(context: Any, cfg: LifeConfig, moment: datetime) -> Presence:
-    """此刻是空闲、在忙还是睡着，以及离睡觉还有多久；读不到作息时只看 ``quiet_hours``。"""
+def presence(card: PersonaCard | None, cfg: LifeConfig, moment: datetime) -> Presence:
+    """此刻是空闲、在忙还是睡着，以及离睡觉还有多久；没有人设卡或卡里没写〔作息〕时只看 ``quiet_hours``。"""
 
-    card     = persona_card(context)
-    presence = _routine_presence(card, moment) if card is not None else None
-    return presence or _quiet_presence(cfg, moment)
+    routine = _routine_presence(card, moment) if card is not None else None
+    return routine or _quiet_presence(cfg, moment)
+
+
+def availability(context: Any, cfg: LifeConfig, moment: datetime) -> Presence:
+    """按部署配置的人设卡判断此刻的 ``presence``；人设卡读不到时只看 ``quiet_hours``。"""
+
+    return presence(persona_card(context), cfg, moment)

@@ -73,9 +73,9 @@ flowchart TD
 | `video_commands.py` | `/life watch` 的后台任务、逐段摘要和保存、读完后的整理、发送结果和查询状态；重置时取消并清除对应会话的任务和记录，`WatchJob.forgotten` 防止收尾时写回 |
 | `watch_requests.py` | 登记朋友请她看的视频，避免重复；管理排队数量、过期、开始、看完和失败，以及给聊天的回复和确认。状态保存在 `state["watch_requests"]` |
 | `watching.py` | 执行 `requested_watch` 活动：取得资料，选择时间段，读取、整理和保存。`digest_watch` 和 `commit` 也供 `/life watch` 使用 |
-| `watch_digest.py` | 看完一个视频后的提示词和检查。整理感受、原话、触动、视频人物的说话方式（`voice` 类表达）、词条和表达 |
+| `watch_digest.py` | 看完一个视频后的提示词和检查。整理感受、原话、触动、视频人物的说话方式（和学到的表达存在一起）、词条和表达 |
 | `resonance.py` | 保存触动（`resonances`）和心得（`growth`）。睡前留下的内容如果和之前的是同一个意思，就更新原记录。`times` 是在几个不同日期留下过，达到 2 天成为心得，只有 1 天仍是念头。心得至多 3 条、念头至多 10 条，分别限制；30 天没有再次留下就淡忘 |
-| `persona_bridge.py` | 读取人设卡事实和〔作息〕，判断现在在做什么、离睡觉或醒来多久。读不到时使用 `quiet_hours` |
+| `persona_bridge.py` | 读取人设卡事实和〔作息〕；`presence` 判断现在在做什么、离睡觉还有多久，没有〔作息〕时使用 `quiet_hours`。`availability` 用部署配置的人设卡调用它，观测站直接用读到的人设卡调用它 |
 | `planner.py` | `gate` 检查能否上网，`choose` 根据待办、配额和可用来源选择活动，`decide` 把两者串起来；`Decision` 记录选择、原因和参数 |
 | `session.py` | 从 `run_session` 开始执行活动，包括浏览、查词、保存内容，以及检查模型建议的课题是否够资格 |
 | `fetching.py` | 读取热榜、搜索 B 站，以及获取视频详情、弹幕、热评和深读内容；根据兴趣先选内容，并记录来源是否成功 |
@@ -149,13 +149,13 @@ flowchart TD
 ### 证据和词条
 
 - 词条和表达只能来自外部材料。收下、查百科和变成 known 的条件见 README 的[经历和新说法](README.md#经历和新说法)。同一个 `item_id` 不能算作两个来源；“几处使用”由 `digest.voices` 统计不同评论或楼中楼，重复出现的弹幕也算。
-- 兴趣证据只来自小青自己点开的内容，哪些不算见 README 的[兴趣和选择](README.md#兴趣和选择)。研究带来的内容里，只有小课题自己的话题每天记一次证据。`seen` 中已经看过的内容不再交给模型整理。
+- 兴趣证据来自小青看过的内容，哪些算、哪些不算见 README 的[兴趣和选择](README.md#兴趣和选择)。研究带来的内容里，只有小课题自己的话题每天记一次证据。`seen` 中已经看过的内容不再交给模型整理。
 
 ### 经历和 `cues`
 
 `thread_id` 表示一条经历是研究资料，`lifecycle.is_experience` 会返回假。它仍然留下，供课题笔记引用和判断来源，但不用于近况、日记、主动分享、统一记忆或观测站足迹。
 
-每条经历最多有 6 个 `cues`，记录朋友聊到什么时会让小青想起它，包括人、作品、概念、场景和平时的叫法。浏览、研究和专门整理视频时，在同一次模型调用中写下。小课题的 `cues` 在开题时写下。触动使用对应经历的 `cues`，查明白的事和还在查的小课题使用课题的 `cues`。
+每条经历最多有 6 个 `cues`，记录朋友聊到什么时会让小青想起它，包括人、作品、概念、场景和平时的叫法。浏览、研究和专门整理视频时，在同一次模型调用中写下。小课题的 `cues` 在开题时写下。查明白的事和还在查的小课题使用课题的 `cues`。
 
 `cues` 只帮助 `turn_context` 匹配话题，不会：
 
@@ -215,7 +215,7 @@ flowchart TD
 
 ### 与聊天交换的数据
 
-梗图同步用数值游标依次读取上架和撤销记录。同一时刻的变化也各有独立位置。一页最多含 10 张图和 100 条撤销，`has_more` 表示还有待同步的记录。缺失的本地图片占一个分页位置，仅成功读取的图片计入最近导出时间。
+梗图同步用数值游标依次读取上架和撤销记录。同一时刻的变化也各有独立位置。一页最多含 10 张图和 100 条撤销：上架的图在 `memes` 里，每张有 `label`、`emotion_tags`、`mime` 和 `data_b64`；撤销的在 `revoked` 里，是图片的 sha256。`next_since` 是下一页的游标，`has_more` 表示还有待同步的记录。缺失的本地图片占一个分页位置，仅成功读取的图片计入最近导出时间。
 
 `plugin.json` 声明 `life.turn_context` 和 `life.export_memes` 两项服务，只给 `xiaoqing_chat` 调用。两个插件约定以下字段。
 
@@ -223,10 +223,10 @@ flowchart TD
 |---|---|
 | 聊天 → life（`mode=reply`） | `text`、`recent`、`bot_recent`、`is_private`；`unknown_terms` 是本群没确认的黑话；`explained_terms` 是黑话块这一轮已经解释过的说法；`topics` 只在群聊提供；`video_links` 来自私聊或明确对她说的消息，最多 1 个，`followup` 表示看完后聊天会回复；`watch_ids` 是这个会话请她看、还没说完的视频编号 |
 | life → 聊天 | `life_lines` 是相关内容，没有时为空；`shown_keys` 是这次给出细节的经历、查明白的事和日记的键，与提交给统一记忆时相同；`heart_notes` 是已成立的心得，只要有就每轮提供，聊天单独加进生活内容。还返回 `slang_notes`、`expression_hint`、`episode_ids` 和 `term_keys`。`verified_terms` 是百科查实的说法，由聊天写回黑话库；`watch` 是这次链接的结果 `{id, status}`，`status` 可能是 `now`、休息原因、`pending`、`full` 或 `watched`；`watch_told` 是对方刚问起、这一轮当场回答的视频编号 |
-| 聊天 → life（`mode=followups`） | 取回看完或没有看成、还没有告诉对方的视频。返回 `followups`，每项有 `id`、`status` 和用于回复的 `line`。交出去后，如果 30 分钟没有确认，就再次提供，最多三次 |
+| 聊天 → life（`mode=followups`） | 取回看完或没有看成、还没有告诉对方的视频。返回 `followups`，每项有 `id` 和用于回复的 `line`。交出去后，如果 30 分钟没有确认，就再次提供，最多三次 |
 | 聊天 → life（`mode=told`） | `told_ids` 表示回复已经发出，或对方先问时已经当场回答，之后不再提供 |
 | 聊天 → life（`mode=proactive`） | `exclude_ids` 是已经说过的内容。群聊还提供 `is_private=false` 和 `topics`，只用来认出哪些经历是因为本群才去看的，不再记成“听到” |
-| life → 聊天（`mode=proactive`） | `share_candidates`，每项有 `episode_id`（经历 ID、`learning:<ID>` 或 `work:<ID>:<日期>`）、`line`、`topics` 和 `heard_here` |
+| life → 聊天（`mode=proactive`） | `share_candidates`，每项有 `episode_id`（经历 ID、`learning:<ID>` 或 `work:<ID>:<日期>`）、`line` 和 `topics`；这个群聊到才去搜的经历，`line` 里写明是听群里在聊才去搜的 |
 | `mode=probe` | 返回 `{"online_life":true}`。插件关闭或没有安装时返回 `None`。`xiaoqing_chat` 据此在生成每日小事时加上一条：网上看过的具体视频和帖子已有真实记录，不再编写 |
 
 ### 旅行服务

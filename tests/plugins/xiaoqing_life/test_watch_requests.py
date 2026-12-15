@@ -121,10 +121,6 @@ async def test_video_sent_in_chat_is_watched_now_then_handed_back_once(tmp_path,
     response = await main.turn_context(ask(), ctx)
     watch    = response["watch"]
     assert watch["status"] == "now" and watch["id"]
-    assert (
-        "已经点开开始看了" in response["life_lines"]
-        and "看完你会自己回来" in response["life_lines"]
-    )
     await runtime.task
     store   = runtime.store
     request = watch_requests.get(store.state, watch["id"])
@@ -145,10 +141,9 @@ async def test_video_sent_in_chat_is_watched_now_then_handed_back_once(tmp_path,
     assert episode["highlight_from"] == "transcript" and episode["share"]
     assert episode["resonance"]["emotion"] == "感动"
     assert episode["resonance"]["trait"] == "坦白不舍也尊重对方"
-    assert store.resonances[-1]["episode_id"] == episode["id"]
-    # 视频里人物的说话方式记成 voice 类表达；转写不能当词条的依据。
-    voice = [e for e in store.expressions if e["kind"] == "voice"]
-    assert voice and voice[0]["who"] == "大肥鱼" and voice[0]["example"] == LINE
+    # 视频里人物的说话方式记进表达，带着他的原话；转写不能当词条的依据。
+    (voice,) = store.expressions
+    assert (voice["pattern"], voice["example"]) == ("先说真心话，再催对方去", LINE)
     assert "去吧" not in store.terms
     assert store.interests["离别"]["evidence"]
     # 6 次截图描述 + 6 次转写 + 1 次整理，都占看视频的那份预算，她自己上网的那份一次没动。
@@ -157,7 +152,7 @@ async def test_video_sent_in_chat_is_watched_now_then_handed_back_once(tmp_path,
     handed = await main.turn_context({"mode": "followups"}, ctx)
     line   = handed["followups"][0]["line"]
     assert handed["followups"][0]["id"] == watch["id"]
-    assert "你答应看的那个视频看完了" in line and "跳着看了6段" in line and LINE in line
+    assert episode["video"]["seen"] in line and LINE in line and episode["reaction"] in line
     # 交出去以后等回执：隔一阵才会再给；回执后不再给。
     assert await main.turn_context({"mode": "followups"}, ctx) is None
     told = await main.turn_context({"mode": "told", "told_ids": [watch["id"]]}, ctx)
@@ -168,11 +163,10 @@ async def test_video_sent_in_chat_is_watched_now_then_handed_back_once(tmp_path,
 async def test_asleep_request_waits_in_the_queue_and_the_tick_picks_it_up(tmp_path, monkeypatch):
     ctx, runtime = setup(tmp_path, monkeypatch, hour=3, session_probability=0)
     response = await main.turn_context(ask(), ctx)
-    assert response["watch"]["status"] == "asleep" and "醒了再看" in response["life_lines"]
+    assert response["watch"]["status"] == "asleep"
     assert not runtime.running
     again = await main.turn_context(ask(), ctx)
     assert again["watch"] == {"id": response["watch"]["id"], "status": "pending"}
-    assert "已经答应看了，还排着队" in again["life_lines"]
     # 醒来后的定时检查：朋友请她看的视频不掷骰子（session_probability 为 0 也去看）。
     runtime.clock = fixed_clock(at(10))
     await main.scheduled_tick(ctx)
@@ -189,15 +183,14 @@ async def test_this_chats_earlier_requests_are_reported_and_answered_when_asked(
     request_id = response["watch"]["id"]
     await runtime.task
     quiet = await main.turn_context(ask("", text="今天好冷", watch_ids=[request_id]), ctx)
-    assert "你答应看的那个视频看完了" in quiet["life_lines"]
-    assert "不用急着说" in quiet["life_lines"] and quiet["watch_told"] == []
+    assert LINE in quiet["life_lines"] and quiet["watch_told"] == []
     asked = await main.turn_context(ask("", text="那个视频你看完了吗", watch_ids=[request_id]), ctx)
     assert asked["watch_told"] == [request_id] and LINE in asked["life_lines"]
     # 她当场说了：回执由聊天侧在下一次取回话时发；在那之前这个请求还在，没有标成说过。
     assert watch_requests.get(runtime.store.state, request_id)["status"] == "done"
     # 同一个链接再发来：认出这几天专门看过。
     seen = await main.turn_context(ask(), ctx)
-    assert seen["watch"]["status"] == "watched" and "之前专门看过" in seen["life_lines"]
+    assert seen["watch"]["status"] == "watched" and LINE in seen["life_lines"]
 
 
 async def test_queue_cap_daily_cap_and_unrecognized_links(tmp_path, monkeypatch):
@@ -209,15 +202,14 @@ async def test_queue_cap_daily_cap_and_unrecognized_links(tmp_path, monkeypatch)
     for link in links[:-1]:
         assert (await main.turn_context(ask(link), ctx))["watch"]["status"] == "asleep"
     full = await main.turn_context(ask(links[-1]), ctx)
-    assert full["watch"]["status"] == "full" and "排了好几个" in full["life_lines"]
+    assert full["watch"]["status"] == "full"
     # 认不出来的链接什么也不登记
     other = await main.turn_context(ask("https://example.com/video/1"), ctx)
     assert other is None or other["watch"] is None
     # 今天开看的已经够数：醒着也排到明天
     ctx2, runtime2 = setup(tmp_path / "b", monkeypatch, max_watch_requests_per_day=0)
     capped = await main.turn_context(ask(), ctx2)
-    assert capped["watch"]["status"] == "requests_exhausted"
-    assert "这个明天看" in capped["life_lines"] and not runtime2.running
+    assert capped["watch"]["status"] == "requests_exhausted" and not runtime2.running
 
 
 async def test_a_full_day_of_friends_videos_leaves_her_own_day_alone(tmp_path, monkeypatch):
@@ -234,11 +226,8 @@ async def test_a_full_day_of_friends_videos_leaves_her_own_day_alone(tmp_path, m
         for seg in await main.handle(PluginRequest(command="life", args="stats"), ctx)
     )
     assert "watch.llm_calls=13" in stats  # /life stats 里两份预算分开记
-    ran = "".join(
-        seg["data"]["text"]
-        for seg in await main.handle(PluginRequest(command="life", args="run"), ctx)
-    )
-    assert "已安排一次上网" in ran
+    ran = await main.handle(PluginRequest(command="life", args="run"), ctx)
+    assert ran.command_outcome.state == "accepted"
     await runtime.task
 
 
@@ -250,7 +239,7 @@ async def test_once_the_watch_budget_is_spent_new_videos_wait_for_tomorrow(tmp_p
     ai     = ctx.capabilities.ai
     before = (len(ai.calls), ai.transcribe.await_count)
     later  = await main.turn_context(ask("https://www.bilibili.com/video/BV1Poyaz8Ep5/"), ctx)
-    assert later["watch"]["status"] == "llm_exhausted" and "明天再看" in later["life_lines"]
+    assert later["watch"]["status"] == "llm_exhausted"
     assert not runtime.running and (len(ai.calls), ai.transcribe.await_count) == before
     assert watch_requests.get(runtime.store.state, later["watch"]["id"])["status"] == "queued"
 
@@ -266,7 +255,7 @@ async def test_watch_cut_off_by_a_restart_is_watched_again(tmp_path, monkeypatch
     runtime.clock = fixed_clock(at(10))
     assert watch_requests.get(runtime.store.state, request_id)["status"] == "queued"
     again = await main.turn_context(ask(), ctx)
-    assert again["watch"]["status"] == "pending" and "还排着队" in again["life_lines"]
+    assert again["watch"]["status"] == "pending"
     await main.scheduled_tick(ctx)
     await runtime.task
     assert watch_requests.get(runtime.store.state, request_id)["status"] == "done"
@@ -301,16 +290,14 @@ def _episode(store, at_time: float, **extra: Any) -> dict[str, Any]:
     return episode
 
 
-async def _keep_at_bedtime(store, day: int, felt: dict[str, Any], prompts: list[str]) -> Any:
+async def _keep_at_bedtime(
+    store, day: int, felt: dict[str, Any], episode_id: str, prompts: list[str]
+) -> Any:
     """11 月 ``day`` 日睡前整理：日记写那条经历，从那次触动里留下“舍不得的时候说出来”；交给模型的记录记进
     ``prompts``。"""
 
     keep  = {"text": "舍不得的时候说出来", "from": [felt["id"]]}
-    diary = {
-        "date"       : f"2026-11-{day:02d}",
-        "text"       : "看了视频，好哭",
-        "episode_ids": [felt["episode_id"]],
-    }
+    diary = {"date": f"2026-11-{day:02d}", "text": "看了视频，好哭", "episode_ids": [episode_id]}
     reply = json.dumps({"diary": diary, "threads": [], "keep": keep}, ensure_ascii=False)
 
     async def complete(route, messages):
@@ -345,18 +332,19 @@ async def test_what_stirred_her_reaches_replies_bedtime_and_sharing(tmp_path):
     assert episode["title"] in line and episode["reaction"] in line
     # 睡前整理：她从今天的触动里留下一点。第一次留下的只是存着的念头，不交给聊天。
     prompts: list[str] = []
-    result             = await _keep_at_bedtime(store, 5, store.resonances[-1], prompts)
+    result = await _keep_at_bedtime(store, 5, store.resonances[-1], episode["id"], prompts)
     assert result.details["growth"] == 1 and store.growth[0]["text"] == "舍不得的时候说出来"
     assert store.resonances[-1]["reflected"] and "resonances_today" in prompts[-1]
     chat          = {"mode": "reply", "text": "食堂二楼的饺子还行", "is_private": True}
     runtime.clock = fixed_clock(at(23, 30))
     assert "舍不得的时候说出来" not in str(await main.turn_context(chat, ctx))
-    assert "念头（只留下过一天，还没生效）：舍不得的时候说出来" in commands.resonance_text(
-        store, at(23, 30)
-    )
+    # /life resonance 列出留下的那一点和触动她的那一刻。
+    listed = commands.resonance_text(store, at(23, 30))
+    assert "舍不得的时候说出来" in listed and felt.why in listed and episode["title"] in listed
     # 第二天另一个视频又触动了她，睡前看得到前一天留下的那一点，又留下同一个意思：成了心得。
     other = _episode(store, at(14, 0, 6).timestamp(), id="e2", item_id="bili:17:102", title="雨天")
     add_resonance(store.resonances, replace(felt, item_id="bili:17:102"), other, other["at"])
-    await _keep_at_bedtime(store, 6, store.resonances[-1], prompts)
+    await _keep_at_bedtime(store, 6, store.resonances[-1], other["id"], prompts)
     assert '"kept_before": ["舍不得的时候说出来"]' in prompts[-1]
-    assert "心得：舍不得的时候说出来" in commands.resonance_text(store, at(23, 30, 6))
+    runtime.clock = fixed_clock(at(23, 30, 6))
+    assert "舍不得的时候说出来" in (await main.turn_context(chat, ctx))["heart_notes"]

@@ -414,7 +414,7 @@ class BiliLogin:
         await self.store.mutate(lambda s: s.state.__setitem__("bili_login", {}))
         return "已删除本地 B站 登录凭证。" if existed else "本来就没有登录。"
 
-    async def status(self, fetcher: Any, tz: Any = None) -> str:
+    async def status(self, fetcher: Any, tz: Any) -> str:
         """有凭证时用 ``nav`` 实时确认一次（带 Cookie 的 -101 会让凭证标记失效）。"""
 
         if not self.credential.exists():

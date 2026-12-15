@@ -77,7 +77,7 @@ FORCED      = ""
 CALL_STATS = {OWN_CALLS: "llm_calls", WATCH_CALLS: "watch.llm_calls", FORCED: "watch.forced_calls"}
 
 
-def new_id(prefix: str = "") -> str:
+def new_id(prefix: str) -> str:
     return f"{prefix}{uuid.uuid4().hex[:8]}"
 
 
@@ -230,7 +230,7 @@ def record_lookup_misses(state: dict[str, Any], terms: list[str], now: float) ->
 def queue_for_lookup(state: dict[str, Any], term: str, now: float) -> bool:
     """说法进待查队列让百科判断是不是真的流行语：有界、去重，30 天内查过没查到的不排。返回是否排进去了。"""
 
-    queue: list[str] = state.setdefault("lookup_queue", [])
+    queue: list[str] = state["lookup_queue"]
     if term in queue or len(queue) >= MAX_LOOKUP_QUEUE or lookup_missed(state, term, now):
         return False
     queue.append(term)
@@ -246,9 +246,9 @@ def mark_done(state: dict[str, Any], name: str, day: str) -> None:
 
 
 def roll_day(state: dict[str, Any], day: str) -> None:
-    """跨日（她的一天，凌晨 5 点分界，见 ``days.py``）重置当天计数；活动日志不清，滚动窗口还要用。"""
+    """跨日（她的一天，凌晨 5 点分界，见 ``stats.day_key``）重置当天计数；活动日志不清，滚动窗口还要用。"""
 
-    if state.get("day") != day:
+    if state["day"] != day:
         state["day"]            = day
         state["sessions_today"] = 0
         state[OWN_CALLS]        = 0

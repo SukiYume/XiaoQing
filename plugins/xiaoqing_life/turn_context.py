@@ -373,7 +373,7 @@ def matching_thread(store: LifeStore, req: dict[str, Any]) -> dict[str, Any] | N
             row
             for row in active
             if asked
-            or _relevance(req["context"], row["title"], [row["topic"], *row.get("cues", [])])
+            or _relevance(req["context"], row["title"], [row["topic"], *row["cues"]])
             >= _MIN_OVERLAP
         ),
         None,
@@ -404,7 +404,6 @@ _READY = {
 }
 # 没看成的原因（``watching`` 记的原因码）的说法；没列出的统称出了点状况。
 _FAIL_WHY = {
-    "media_unavailable": "视频打不开",
     "bad_link"         : "链接打不开",
     "short_link_failed": "链接打不开",
     "part_not_found"   : "链接打不开",
@@ -528,7 +527,7 @@ def followups(store: LifeStore, moment: datetime, cfg: LifeConfig) -> list[dict[
     found = []
     for row in rows:
         line = "\n".join(followup_lines(store, row, moment, cfg))
-        found.append({"id": row["id"], "status": row["status"], "line": line})
+        found.append({"id": row["id"], "line": line})
     watch_requests.hand(rows, moment.timestamp())
     return found
 
@@ -539,7 +538,7 @@ def build_life_lines(
     moment: datetime,
     cfg: LifeConfig,
     watch: WatchTurn,
-    routine_slots: list[str] | None,
+    routine_slots: list[str],
 ) -> tuple[str, list[str], list[str]]:
     """材料按来源顺序拼接为一段；只有实际交出的正文才带上相应的键。"""
     now                                          = moment.timestamp()
@@ -596,14 +595,11 @@ def share_candidates(
     candidates = []
     work       = works_mod.share_candidate(store.works, moment)
     if work and work["episode_id"] not in req["exclude"]:
-        candidates.append({**work, "heard_here": False})
+        candidates.append(work)
     for row in _recent_learnings(store, now):
         key = f"learning:{row['id']}"
         if key not in req["exclude"] and now - row["created_at"] <= SHARE_LEARNING_DAYS * DAY:
-            topics = [row["topic"]]
-            candidates.append(
-                {"episode_id": key, "line": _learned(row), "topics": topics, "heard_here": False}
-            )
+            candidates.append({"episode_id": key, "line": _learned(row), "topics": [row["topic"]]})
             break
     for episode in recent_episodes(store, now, SHARE_WINDOW_HOURS * 3600):
         key   = episode["id"]
@@ -616,7 +612,6 @@ def share_candidates(
             {
                 "episode_id": key,
                 "topics"    : episode["topics"],
-                "heard_here": here,
                 "line"      : line.removeprefix("- "),
             }
         )
@@ -746,10 +741,10 @@ def turn_context(
     payload: dict[str, Any],
     moment: datetime,
     rng: random.Random,
-    routine_slots: list[str] | None = None,
+    routine_slots: list[str],
     *,
-    ready: str    = "",
-    activity: str = "",
+    ready: str,
+    activity: str,
 ) -> tuple[dict[str, Any] | None, bool]:
     """从内存取本轮材料，并通知调用方是否需要保存状态。"""
 
@@ -772,21 +767,9 @@ def turn_context(
     )
     if req["unknown"]:
         dirty = enqueue_unknown(store, req["unknown"], cfg, moment) or dirty
-    result: dict[str, Any] = {
-        "life_lines"      : "",
-        "slang_notes"     : "",
-        "expression_hint" : "",
-        "episode_ids"     : [],
-        "shown_keys"      : [],
-        "term_keys"       : [],
-        "share_candidates": [],
-    }
     if req["mode"] == "proactive":
         candidates = share_candidates(store, req, moment, cfg)
-        result.update(
-            share_candidates=candidates, episode_ids=[row["episode_id"] for row in candidates]
-        )
-        return (result if candidates else None), dirty
+        return ({"share_candidates": candidates} if candidates else None), dirty
     now   = moment.timestamp()
     watch = watch_lines(store, req, moment, cfg, ready, activity)
     life_lines, episode_ids, shown_keys = build_life_lines(
@@ -819,16 +802,15 @@ def turn_context(
     )
     if not (life_lines or hearts or slang or hint or verified or watch.reply or watch.told):
         return None, dirty
-    result.update(
-        life_lines      = life_lines,
-        heart_notes     = hearts,
-        slang_notes     = slang,
-        expression_hint = hint,
-        episode_ids     = episode_ids,
-        shown_keys      = shown_keys,
-        term_keys       = term_keys,
-        verified_terms  = verified,
-        watch           = watch.reply,
-        watch_told      = watch.told,
-    )
-    return result, dirty
+    return {
+        "life_lines"     : life_lines,
+        "heart_notes"    : hearts,
+        "slang_notes"    : slang,
+        "expression_hint": hint,
+        "episode_ids"    : episode_ids,
+        "shown_keys"     : shown_keys,
+        "term_keys"      : term_keys,
+        "verified_terms" : verified,
+        "watch"          : watch.reply,
+        "watch_told"     : watch.told,
+    }, dirty

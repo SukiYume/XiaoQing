@@ -172,7 +172,7 @@ CHECK_RETRY_DAYS = 7
 MAX_CHECK_TRIES  = 2
 
 
-def todo_check(work: Mapping[str, Any], now: float = 0.0) -> dict[str, Any] | None:
+def todo_check(work: Mapping[str, Any], now: float) -> dict[str, Any] | None:
     """最早的、现在可以去查的带 ``check`` 词的 todo。
 
     查过一次没核实的歇 7 天再查；查了两次都没结果就不再查（todo 留着，仍是“待核实”）。
@@ -208,7 +208,7 @@ def work_on_score(
     todo  = todo_check(work, now) is not None
     if fresh == 0 and not todo:
         return None
-    recent = state.get("recent", [])[-3:]
+    recent = state["recent"][-3:]
     streak = sum(1 for r in recent if r["choice"] == WORK_ON) >= 2
     cool   = now - state.get("last_work_on_at", 0.0) < COOL_SECONDS
     return (
@@ -227,7 +227,9 @@ def best_candidate(
     episodes: list[dict[str, Any]],
     threads: list[dict[str, Any]],
     now: float,
-) -> tuple[dict[str, Any], float] | None:
+) -> dict[str, Any] | None:
+    """分数最高的在写作品；没有可整理的就是 None。"""
+
     if cfg.max_active_works <= 0:
         return None
     best: tuple[dict[str, Any], float] | None = None
@@ -235,7 +237,7 @@ def best_candidate(
         score = work_on_score(work, state, episodes, threads, now)
         if score is not None and (best is None or score > best[1]):
             best = (work, score)
-    return best
+    return best[0] if best else None
 
 
 # ───────────────────────────── 开始 ─────────────────────────────

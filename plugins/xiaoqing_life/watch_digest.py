@@ -2,7 +2,7 @@
 
 和浏览消化（``digest``）同一套编号与核对：她的感受、想讲给朋友的那句原文、触动她的一刻、词条和表达。
 这里另有 ``summary``（按她看到的部分说视频讲了什么）和 ``styles``（视频里某个人有辨识度的说话路子，
-引用他自己的台词，记成 ``voice`` 类表达）。外部文本只在 user 消息的 JSON 里。
+引用他自己的台词，和学到的表达记在一起）。外部文本只在 user 消息的 JSON 里。
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ def build_messages(
     *,
     persona: str,
     item: SourceItem,
-    moment: datetime | None,
+    moment: datetime,
     activity: str,
     known_terms: Iterable[str],
     previous: str = "",
@@ -132,10 +132,8 @@ def _validate_styles(
             DigestExpression(
                 situation = situation,
                 pattern   = pattern,
-                kind      = "voice",
                 item_id   = item.item_id,
                 example   = clean_text(quote, digest.MAX_EXAMPLE_CHARS),
-                who       = who,
             )
         )
         if len(result) >= MAX_STYLES:

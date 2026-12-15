@@ -58,12 +58,13 @@ def upsert_term(
             "first_seen"    : now,
             "last_seen"     : now,
             "last_suggested": 0.0,
+            "voices"        : 0,
         }
         terms[key] = entry
     _add_source(entry, item_id)
     entry["last_seen"] = max(entry["last_seen"], now)
     entry["verified"]  = entry["verified"] or verified
-    entry["voices"]    = max(entry.get("voices", 0), fields.get("voices", 0))
+    entry["voices"]    = max(entry["voices"], fields.get("voices", 0))
 
 
 KNOWN_VOICES = 3
@@ -76,7 +77,7 @@ def is_known(entry: dict[str, Any]) -> bool:
     群友在聊天里用到她收着的说法也算一个地方（``CHAT_SOURCE``）；她自己说的不算。
     """
 
-    return entry["verified"] or len(entry["sources"]) >= 2 or entry.get("voices", 0) >= KNOWN_VOICES
+    return entry["verified"] or len(entry["sources"]) >= 2 or entry["voices"] >= KNOWN_VOICES
 
 
 def heard_in_chat(entry: dict[str, Any], now: float) -> None:
@@ -137,8 +138,6 @@ def upsert_expression(
         "situation"     : fields["situation"][:60],
         "pattern"       : fields["pattern"][:100],
         "example"       : example,
-        "kind"          : fields["kind"] if fields["kind"] in ("move", "voice") else "phrase",
-        "who"           : fields["who"][:12],
         "sources"       : [item_id],
         "first_seen"    : now,
         "last_seen"     : now,
@@ -156,8 +155,6 @@ def expression_status(entry: dict[str, Any], now: float, cfg: LifeConfig) -> str
 
 def refresh_expressions(expressions: list[dict[str, Any]], now: float, cfg: LifeConfig) -> None:
     expressions[:] = [e for e in expressions if now - e["last_seen"] <= cfg.term_forget_days * DAY]
-    for entry in expressions:
-        entry["status"] = expression_status(entry, now, cfg)
     if len(expressions) > MAX_EXPRESSIONS:
         expressions.sort(key=lambda e: e["last_seen"], reverse=True)
         del expressions[MAX_EXPRESSIONS:]

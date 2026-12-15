@@ -154,7 +154,7 @@ def add_correction(
 ) -> None:
     """小课题上记一条更正（原来的说法 → 现在的说法，依据的经历），只留最近 ``MAX_CORRECTIONS`` 条。"""
 
-    corrections: list[dict[str, Any]] = thread.setdefault("corrections", [])
+    corrections: list[dict[str, Any]] = thread["corrections"]
     corrections.append(
         {
             "id"        : new_id("c"),
@@ -205,7 +205,7 @@ def finish(thread: dict[str, Any], takeaway: str, episode_ids: list[str], now: f
     return True
 
 
-def drop(thread: dict[str, Any], now: float, reason: str = "") -> None:
+def drop(thread: dict[str, Any], now: float, reason: str) -> None:
     thread["status"]      = "dropped"
     thread["updated_at"]  = now
     thread["drop_reason"] = reason.strip()[:30]
@@ -236,7 +236,7 @@ def park(
     thread["park_count"] += 1
     thread["updated_at"] = now
     # 搁置的最多同时 2 个，多出的最旧的放弃
-    parked = sorted(parked_threads(threads), key=lambda t: t.get("parked_at", 0.0))
+    parked = sorted(parked_threads(threads), key=lambda t: t["parked_at"])
     for old in parked[:-MAX_PARKED]:
         drop(old, now, "放不下了")
 
@@ -254,7 +254,7 @@ def expire_parked(threads: list[dict[str, Any]], now: float) -> None:
     """搁置超过 30 天没再拿起：放弃（“放太久了”）。"""
 
     for thread in parked_threads(threads):
-        if now - thread.get("parked_at", thread["updated_at"]) > PARK_LIMIT_DAYS * DAY:
+        if now - thread["parked_at"] > PARK_LIMIT_DAYS * DAY:
             drop(thread, now, "放太久了")
 
 

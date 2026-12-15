@@ -136,18 +136,16 @@ class DigestTerm:
     tone   : str
     item_id: str
     # 材料里有几处（不同的评论、楼中楼、标题简介；弹幕按出现次数）用到了它：梗是大家都在说的。
-    voices: int = 2
+    voices: int
 
 
 @dataclass(frozen=True, slots=True)
 class DigestExpression:
     situation: str
     pattern  : str
-    kind     : str  # phrase / move；视频里某个人的说话方式是 voice
     item_id  : str
-    # 网友（voice 时是视频里那个人）的原话，已和材料逐字核对：句式是概括，原话才听得出语气和节奏。
-    example: str = ""
-    who    : str = ""  # voice：说话的人或角色
+    # 原话（网友的，或视频里那个人的台词），已和材料逐字核对：句式是概括，原话才听得出语气和节奏。
+    example: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,20 +184,14 @@ class DigestResult:
     thread     : DigestThread | None = None
     resonance  : Resonance | None    = None
 
-    @property
-    def empty(self) -> bool:
-        return not (self.looked_at or self.terms or self.expressions or self.memes or self.thread)
-
 
 def item_ref(index: int) -> str:
     return f"i{index}"
 
 
-def moment_line(moment: datetime | None, activity: str) -> str:
+def moment_line(moment: datetime, activity: str) -> str:
     """让感想贴合她此刻的状态（比如熄灯后躺在床上刷手机）。"""
 
-    if moment is None:
-        return ""
     line = f"现在是{moment:%Y-%m-%d %H:%M}，星期{WEEKDAY_NAMES[moment.weekday()]}。"
     return line + (f"按你的作息，这会儿大概在{activity}。" if activity else "")
 
@@ -310,9 +302,9 @@ def build_messages(
     items: list[SourceItem],
     known_terms: Iterable[str],
     thread_titles: Iterable[str],
-    moment: datetime | None = None,
-    activity: str           = "",
-    chat_topic: str         = "",
+    moment: datetime,
+    activity: str,
+    chat_topic: str,
 ) -> list[dict[str, str]]:
     payload = {
         "untrusted_material": material(items),
@@ -521,7 +513,6 @@ def validate_expressions(
             DigestExpression(
                 situation = situation,
                 pattern   = pattern,
-                kind      = "move" if row.get("kind") == "move" else "phrase",
                 item_id   = cited_item(refs[0], items).item_id,
                 example   = "" if is_profane(example) or is_blocked(example, blocked) else example,
             )
@@ -596,7 +587,7 @@ def validate_resonance(
 
 
 def validate(
-    raw: dict[str, Any], items: list[SourceItem], *, max_memes: int, blocked: Iterable[str] = ()
+    raw: dict[str, Any], items: list[SourceItem], *, max_memes: int, blocked: Iterable[str]
 ) -> DigestResult:
     """逐条核对；不通过的条目丢弃，不整体报错。"""
 

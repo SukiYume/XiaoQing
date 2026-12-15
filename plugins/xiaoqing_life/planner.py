@@ -99,11 +99,9 @@ def _available(
     *,
     running: bool,
 ) -> Decision | None:
-    """开关、正在上网、睡觉、上课（忙）、睡前时段：挡住时返回休息或睡前整理，都过了返回 None。"""
+    """正在上网、睡觉、上课（忙）、睡前时段：挡住时返回休息或睡前整理，都过了返回 None。"""
 
     day = day_key(moment)
-    if not cfg.enabled:
-        return _rest("disabled")
     if running:
         return _rest("session_running")
     if presence.availability == "asleep":
@@ -254,7 +252,7 @@ def choose(
             "query"    : thread["next_query"] or thread["title"],
         }
     elif kind == WORK_ON and work:
-        params = {"work_id": work[0]["id"], "query": work[0]["title"]}
+        params = {"work_id": work["id"], "query": work["title"]}
     elif kind == TERM_LOOKUP:
         params = {"terms": list(terms[:3])}
     elif kind == HOT_SCROLL:
@@ -268,11 +266,11 @@ def choose(
     else:
         picks = chat_topics.fresh(state, now)
         if picks:
-            params = {"query": picks[0]["query"], "chat_topic": picks[0]["topic"], "explored": True}
+            params = {"query": picks[0]["query"], "chat_topic": picks[0]["topic"]}
         else:
             topics = list(dict.fromkeys((*cfg.seed_interests, *interests)))
             query  = rng.choice(topics or EXPLORATION_QUERIES)
-            params = {"query": query, "explored": not topics}
+            params = {"query": query}
     return Decision(kind, "available", params)
 
 

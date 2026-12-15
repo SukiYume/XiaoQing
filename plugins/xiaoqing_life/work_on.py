@@ -62,10 +62,9 @@ def build_messages(
     record_episodes: list[dict[str, Any]],
     record_notes: list[dict[str, Any]],
     items: list[SourceItem],
-    moment: datetime | None = None,
-    activity: str           = "",
+    moment: datetime,
+    activity: str,
 ) -> list[dict[str, str]]:
-    tz                      = moment.tzinfo if moment is not None else None
     payload: dict[str, Any] = {
         "work": {
             "title"  : work["title"],
@@ -88,7 +87,7 @@ def build_messages(
             "episodes": [
                 {
                     "id"      : e["id"],
-                    "day"     : episode_day(e, tz),
+                    "day"     : episode_day(e, moment.tzinfo),
                     "title"   : e["title"],
                     "gist"    : e["gist"],
                     "reaction": e["reaction"],

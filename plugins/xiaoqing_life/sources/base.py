@@ -178,7 +178,7 @@ def allowed_subtitle_url(url: str) -> bool:
 class BoundedFetcher:
     """基于 ``context.http_session`` 的有界 GET；只有 ``api.bilibili.com`` 可能带登录 Cookie。"""
 
-    def __init__(self, session: Any, credential: CookieSource | None = None) -> None:
+    def __init__(self, session: Any, credential: CookieSource) -> None:
         self._session    = session
         self._credential = credential
 
@@ -242,9 +242,7 @@ class BoundedFetcher:
         if referer:
             headers["Referer"] = referer
         # Cookie 只给 ``api.bilibili.com``；其他主机（图床、字幕 CDN、百科、维基、知乎）永远不带。
-        cookie = (
-            self._credential.cookie_header() if host == BILI_API_HOST and self._credential else ""
-        )
+        cookie = self._credential.cookie_header() if host == BILI_API_HOST else ""
         if cookie:
             headers["Cookie"] = cookie
         payload = await self._get(
@@ -258,7 +256,6 @@ class BoundedFetcher:
         )
         # 带了 Cookie 的响应说“未登录”：凭证已失效，之后不再附 Cookie。
         if cookie and isinstance(payload, dict) and payload.get("code") == -101:
-            assert self._credential is not None
             self._credential.mark_invalid()
         return payload
 

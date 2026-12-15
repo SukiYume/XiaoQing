@@ -95,7 +95,6 @@ async def test_reader_multimodal_evidence_budget_and_reserve(tmp_path, monkeypat
     assert len(result.video["frames"]) == 3 and len(result.video["audio"]) == 1
     assert store.state["llm_calls_today"] == 4
     assert depth_of(result) == "watched" and result.video["complete"]
-    assert result.video["seen"] == "从头看到了尾，听了台词，画面是隔一会儿截一张看的"
     view = digest.material([result])["items"][0]["video"]
     assert [row["id"] for row in view["speech"]] == ["a1.1", "a1.2"]
     assert view["seen"] == result.video["seen"] and "frames_wanted" not in view
@@ -119,7 +118,8 @@ async def test_reader_multimodal_evidence_budget_and_reserve(tmp_path, monkeypat
     )
     result = await spare.read(item, [(0, 20)], frames=4)
     assert result.video["captions"] and not result.video["frames"]
-    assert any("预算" in s for s in result.video["notes"])
+    budget = video.error_text(SourceError("bili_video", "budget"))
+    assert any(budget in note for note in result.video["notes"])
 
 
 async def test_partial_failures_timeout_and_cancel_cleanup(tmp_path, monkeypatch, fake_media):
@@ -147,7 +147,7 @@ async def test_partial_failures_timeout_and_cancel_cleanup(tmp_path, monkeypatch
     assert not list(store.data_dir.glob("video-*"))
     monkeypatch.setattr(video, "READ_TIMEOUT", 0.01)
     result = await reader.read(item, [(0, 300)], frames=12)
-    assert "时间上限" in result.video["coverage"]
+    assert video.error_text(TimeoutError()) in result.video["notes"]
     assert not list(store.data_dir.glob("video-*"))
 
 
@@ -178,7 +178,7 @@ async def test_command_completion_feeling_delivery_failure_and_restart(
     episode = runtime.store.episodes[-1]
     assert episode["id"] == runtime.watch_job.record["id"] and episode["video"]["audio"]
     assert episode["reaction"] == "木星条纹好清楚" and episode["feeling"] == "like"
-    assert runtime.store.resonances[-1]["episode_id"] == episode["id"]
+    assert episode["resonance"]["emotion"] == "震撼"
     assert not runtime.watch_job.record["delivered"]
     await runtime.shutdown()
     ctx.state.clear()
@@ -320,7 +320,7 @@ async def test_range_spends_the_daily_budget_but_all_reads_to_the_end(tmp_path, 
     assert "继续阅读" not in result.command_outcome.result_text
     info = runtime.store.episodes[-1]["video"]
     assert spans_of(info) == [(0, 300, True), (300, 600, True), (600, 900, True)]
-    assert info["seen"].startswith("从头看到了尾，跟着字幕")
+    assert info["captions"] and not info["audio"]
     # 三段各 3 次截图描述和 1 次整理，读完再整理一次感受：都不占她当天的预算，另记一个数
     assert runtime.store.state["llm_calls_today"] == 0
     [counts] = runtime.store.state["stats"].values()

@@ -1,7 +1,7 @@
 """每天的运行计数：上了几次网、各活动的结果、研究、小课题、查词，以及交给聊天的内容。
 
 排查时不用再挨个翻 JSON：跨日时记一条 ``daily_summary`` 日志事件，``/life stats`` 看留着的全部日子。
-只记数，不记内容；日子按 ``days.day_key``。留 14 天，够两周一次的复查（DESIGN 第 3 节）。
+只记数，不记内容；日子按 ``day_key``（她的一天，凌晨 5 点分界）。留 14 天，够两周一次的复查。
 """
 
 from __future__ import annotations
@@ -13,12 +13,10 @@ from typing import Any
 KEEP_DAYS = 14
 
 # 研究 / 查词 / 浏览在 ``SessionOutcome.details`` 里报的数，原样计进当天。
-_DETAIL_KEYS = ("rounds", "findings", "answered", "parked", "memes", "hits", "misses")
+_DETAIL_KEYS = ("rounds", "findings", "memes", "hits", "misses")
 
 
 def bump(state: dict[str, Any], day: str, counts: Mapping[str, float]) -> None:
-    if not day:
-        return
     days: dict[str, dict[str, float]] = state.setdefault("stats", {})
     row                               = days.setdefault(day, {})
     for key, value in counts.items():
@@ -27,22 +25,17 @@ def bump(state: dict[str, Any], day: str, counts: Mapping[str, float]) -> None:
         del days[old]
 
 
-def record_session(
-    state: dict[str, Any], day: str, choice: str, status: str, reason: str, outcome: Any
-) -> None:
+def record_session(state: dict[str, Any], day: str, choice: str, outcome: Any) -> None:
     counts: dict[str, float] = {
-        f"session.{choice}"          : 1,
-        f"outcome.{reason or status}": 1,
-        "episodes"                   : outcome.episodes,
-        "terms_seen"                 : outcome.terms,
+        f"session.{choice}"                          : 1,
+        f"outcome.{outcome.reason or outcome.status}": 1,
+        "episodes"                                   : outcome.episodes,
+        "terms_seen"                                 : outcome.terms,
     }
-    prior = state.get("stats", {}).get(day, {})
     for key in _DETAIL_KEYS:
         value = outcome.details.get(key)
         if choice == "thread_continue" and key in ("rounds", "findings"):
-            # 当天已有缺少明细的研究时，整天的总量仍然未知。
-            if prior.get("session.thread_continue") and f"{choice}.{key}" not in prior:
-                continue
+            # 研究没走到模型那一步时也记 0：观测站把缺这两个数的日子显示成未知。
             value = outcome.details.get(key, 0)
         if value is not None:
             counts[f"{choice}.{key}"] = float(value)
@@ -106,7 +99,7 @@ UNRELIABLE_FACTOR  = 0.2
 def record_source(state: dict[str, Any], source: str, ok: bool, now: float) -> None:
     """同一来源连续失败 ≥2 次：6 小时内权重 ×0.2，之后自动恢复。不重试、不绕过风控。"""
 
-    health = state.setdefault("source_health", {}).setdefault(source, {"fails": 0, "until": 0.0})
+    health = state["source_health"].setdefault(source, {"fails": 0, "until": 0.0})
     if ok:
         health["fails"] = 0
         return
@@ -118,7 +111,7 @@ def record_source(state: dict[str, Any], source: str, ok: bool, now: float) -> N
 
 
 def health_factor(state: dict[str, Any], source: str, now: float) -> float:
-    health = state.get("source_health", {}).get(source)
+    health = state["source_health"].get(source)
     if health and now < health["until"]:
         return UNRELIABLE_FACTOR
     return 1.0

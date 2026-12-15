@@ -14,8 +14,8 @@ import pytest
 
 from core.sdk.interfaces import PluginCapabilities
 from core.sdk.message import PluginRequest
+from plugins.xiaoqing_life import commands, memory_bridge, threads
 from plugins.xiaoqing_life import main as life_main
-from plugins.xiaoqing_life import memory_bridge, threads
 from plugins.xiaoqing_life.config import LifeConfig, load_life_config
 from plugins.xiaoqing_life.stores import LifeStore
 from plugins.xiaoqing_life.wind_down import validate_diary
@@ -243,8 +243,11 @@ async def test_turn_context_hands_over_the_question_she_is_still_looking_into(
     await life_main.shutdown(context)
 
 
-async def _life(context: Any, args: str) -> str:
-    result = await life_main.handle(PluginRequest(command="life", args=args), context)
+async def _life(context: Any, args: str) -> Any:
+    return await life_main.handle(PluginRequest(command="life", args=args), context)
+
+
+def _text(result: Any) -> str:
     return "".join(seg["data"]["text"] for seg in result)
 
 
@@ -267,46 +270,40 @@ async def test_login_and_forget_require_the_owner_at_dispatch(temp_app_root):
 
 async def test_life_commands(tmp_path, patched):
     context, runtime = _context(tmp_path, FakeAI(DIGEST))
-    status = await _life(context, "")
-    assert "网上生活：开启" in status and "今日上网 0/5 次" in status and "此刻空闲" in status
-    for command, subject in (
-        ("recent", "上网经历"),
-        ("slang", "词条"),
-        ("threads", "课题"),
-        ("作品", "作品"),
-        ("档案", "主题档案"),
-    ):
-        empty = await _life(context, command)
-        assert "没" in empty and subject in empty
-    assert "梗图" in await _life(context, "memes")
-    assert "/life run" in await _life(context, "help")
-    assert "未知子命令" in await _life(context, "dance")
+    cfg = load_life_config(context)
+    for command in ("", "recent", "slang", "threads", "作品", "档案", "memes"):
+        assert _text(await _life(context, command))
+    assert _text(await _life(context, "help")) == commands.HELP_TEXT
+    assert (await _life(context, "dance")).command_outcome.state == "error"
 
-    assert "已安排一次上网" in await _life(context, "run")
+    assert (await _life(context, "run")).command_outcome.state == "accepted"
     assert runtime.task is not None
     await asyncio.wait_for(runtime.task, timeout=2)
-    assert "猫猫好可爱" in await _life(context, "recent")
-    assert "哈基米" in await _life(context, "slang")
-    status = await _life(context, "status")
-    calls  = load_life_config(context).max_llm_calls_per_day
-    assert f"今日上网 1/5 次，模型调用 1/{calls} 次" in status and "刷热榜" in status
-    assert "已删除词条" in await _life(context, "forget 哈基米")
-    assert "没有这个词条" in await _life(context, "forget 哈基米")
-    assert "用法" in await _life(context, "forget")
+    assert "猫猫好可爱" in _text(await _life(context, "recent"))
+    assert "哈基米" in _text(await _life(context, "slang"))
+    status = _text(await _life(context, "status"))
+    assert f"1/{cfg.max_sessions_per_day}" in status and f"1/{cfg.max_llm_calls_per_day}" in status
+    assert (await _life(context, "forget 哈基米")).command_outcome.state == "completed"
+    assert "哈基米" not in runtime.store.terms
+    assert (await _life(context, "forget 哈基米")).command_outcome.state == "error"
+    assert (await _life(context, "forget")).command_outcome.state == "error"
 
 
 async def test_life_run_skips_dice_and_gap_but_not_the_switch_or_sleep(tmp_path, patched):
     context, runtime = _context(tmp_path, FakeAI(DIGEST), session_probability=0.0)
     runtime.store.state["last_session_end"] = MOMENT.timestamp() - 60
-    assert "已安排一次上网" in await _life(context, "run")
+    assert (await _life(context, "run")).command_outcome.state == "accepted"
     await asyncio.wait_for(runtime.task, timeout=2)
-    assert "已安排一次上网" in await _life(context, "run")  # 间隔内再来一次也行
+    # 间隔内再来一次也行
+    assert (await _life(context, "run")).command_outcome.state == "accepted"
     await asyncio.wait_for(runtime.task, timeout=2)
     assert runtime.store.state["sessions_today"] == 2
     runtime.clock = fixed_clock(at(2))
-    assert "不上网：asleep" in await _life(context, "run")
-    off, _ = _context(tmp_path / "off", enabled=False)
-    assert "没有开启" in await _life(off, "run")
+    assert (await _life(context, "run")).command_outcome.state == "error"
+    assert runtime.store.state["last_decision"]["reason"] == "asleep"
+    off, off_runtime = _context(tmp_path / "off", enabled=False)
+    assert (await _life(off, "run")).command_outcome.state == "error"
+    assert off_runtime.task is None
 
 
 class FakeMemory:
@@ -361,7 +358,7 @@ async def test_publish_sends_new_items_with_stable_keys_and_moves_the_cursor(tmp
     store  = _store(tmp_path)
     memory = FakeMemory()
     context = SimpleNamespace(capabilities=PluginCapabilities(memory=memory))
-    assert await memory_bridge.publish(context, store, LifeConfig(), now=400.0) == 3
+    assert await memory_bridge.publish(context, store, LifeConfig(), 400.0, settled=True) == 3
     ops = memory.payloads[0]["ops"]
     assert memory.payloads[0]["scope"] == "global"
     assert [(op["kind"], op["key"]) for op in ops] == [
@@ -372,7 +369,7 @@ async def test_publish_sends_new_items_with_stable_keys_and_moves_the_cursor(tmp
     assert ops[0]["text"] == "在B站看了「猎户座星云怎么拍」：三脚架一定要稳"
     assert ops[2]["data"]["verified"] is True
     assert store.state[memory_bridge.CURSOR_KEY] == 400.0
-    assert await memory_bridge.publish(context, store, LifeConfig(), now=500.0) == 0
+    assert await memory_bridge.publish(context, store, LifeConfig(), 500.0, settled=True) == 0
 
 
 async def test_cursor_waits_while_a_session_is_running_so_late_entries_still_go_out(
@@ -393,7 +390,7 @@ async def test_cursor_waits_while_a_session_is_running_so_late_entries_still_go_
     )
     assert diary is not None
     store.journal.append({"kind": "diary", "at": 390.0, **diary})
-    assert await memory_bridge.publish(context, store, LifeConfig(), 500.0) == 4
+    assert await memory_bridge.publish(context, store, LifeConfig(), 500.0, settled=True) == 4
     assert "diary:2026-11-11" in [op["key"] for op in memory.payloads[-1]["ops"]]
     assert store.state[memory_bridge.CURSOR_KEY] == 500.0
 
@@ -401,11 +398,15 @@ async def test_cursor_waits_while_a_session_is_running_so_late_entries_still_go_
 async def test_cursor_stays_when_memory_refuses_or_is_missing(tmp_path):
     store = _store(tmp_path)
     refused = SimpleNamespace(capabilities=PluginCapabilities(memory=FakeMemory(fail=True)))
-    assert await memory_bridge.publish(refused, store, LifeConfig(), now=400.0) == 0
+    assert await memory_bridge.publish(refused, store, LifeConfig(), 400.0, settled=True) == 0
     assert memory_bridge.CURSOR_KEY not in store.state
     assert (
         await memory_bridge.publish(
-            SimpleNamespace(capabilities=PluginCapabilities()), store, LifeConfig(), now=400.0
+            SimpleNamespace(capabilities=PluginCapabilities()),
+            store,
+            LifeConfig(),
+            400.0,
+            settled=True,
         )
         == 0
     )

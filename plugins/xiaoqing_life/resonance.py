@@ -31,8 +31,8 @@ MAX_GROWTH_CHARS    = 40
 
 def add(
     resonances: list[dict[str, Any]], resonance: Resonance, episode: dict[str, Any], now: float
-) -> dict[str, Any]:
-    """记一次触动，连同那条经历的标题、UP 主、链接、话题和 ``cues``；同一条内容之前的那次被替换。
+) -> None:
+    """记一次触动，连同那条经历的标题；同一条内容之前的那次被替换。
 
     经历上也记一份（``episode["resonance"]``）：聊天说起这条经历、统一记忆写这条经历时不用再查触动。
     """
@@ -45,22 +45,16 @@ def add(
         "carry"  : resonance.carry,
     }
     row = {
-        "id"        : new_id("r"),
-        "at"        : now,
-        "episode_id": episode["id"],
-        "item_id"   : resonance.item_id,
-        "title"     : episode["title"],
-        "uploader"  : episode["uploader"],
-        "url"       : episode["url"],
+        "id"     : new_id("r"),
+        "at"     : now,
+        "item_id": resonance.item_id,
+        "title"  : episode["title"],
         **episode["resonance"],
         "share"    : resonance.share,
-        "topics"   : list(episode["topics"]),
-        "cues"     : list(episode["cues"]),
         "reflected": False,
     }
     resonances[:] = [r for r in resonances if r["item_id"] != resonance.item_id] + [row]
     del resonances[:-MAX_RESONANCES]
-    return row
 
 
 def prune(resonances: list[dict[str, Any]], now: float) -> None:

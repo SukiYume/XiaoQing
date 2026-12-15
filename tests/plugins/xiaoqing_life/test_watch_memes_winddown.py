@@ -69,7 +69,8 @@ async def test_session_watches_clicked_videos_and_tells_her_the_dense_moment(sto
     )
     episode = store.episodes[0]
     assert episode["uploader"] == "UP主甲"
-    assert "1:00 前后弹幕最密" in str(ai.calls)
+    material = json.loads(ai.calls[0][1][1]["content"])["untrusted_material"]["items"]
+    assert "1:00" in material[0]["dense_moment"]  # 弹幕挤在 65–69 秒
     assert sum("web-interface/view" in c[0] for c in fetch.calls) == 2  # 最多看两个
 
 
@@ -152,7 +153,7 @@ async def test_collect_accepts_stores_dedupes_and_skips_unsafe(store):
     )
     assert added == 1 and env.vision_calls == 3 and len(store.memes) == 1
     [record] = store.memes.values()
-    assert record["status"] == "ready" and record["approved_at"] == NOW and record["ext"] == ".png"
+    assert record["status"] == "ready" and record["ext"] == ".png"
     assert (store.data_dir / "memes" / f"{record['sha256']}.png").read_bytes() == a
     assert store.state["llm_calls_today"] == 3  # 每次视觉调用都先计预算
     # 同一张图再来：不再调视觉
@@ -163,6 +164,7 @@ async def test_collect_accepts_stores_dedupes_and_skips_unsafe(store):
 
 
 async def test_export_pagination_revocation_and_switches(store):
+    shas = []
     for n in range(3):
         payload = _png(40 + n)
         sha     = hashlib.sha256(payload).hexdigest()
@@ -173,31 +175,19 @@ async def test_export_pagination_revocation_and_switches(store):
             "ext"          : ".png",
             "label"        : f"名字{n}",
             "description"  : "描述",
-            "visible_text" : "",
             "emotion_tags" : ["开心"],
-            "usage"        : "用法",
             "status"       : "ready",
             "created_at"   : NOW,
-            "approved_at"  : NOW + n,
             "export_cursor": NOW + n,
             "last_exported": 0.0,
         }
+        shas.append(sha)
     first = await memes.export_page(store, {"since": 0, "limit": 2}, NOW + 100)
     assert first["has_more"] is True
     assert [m["label"] for m in first["memes"]] == ["名字0", "名字1"] and first[
         "next_since"
     ] == NOW + 1
-    assert {
-        "sha256",
-        "label",
-        "description",
-        "visible_text",
-        "emotion_tags",
-        "usage",
-        "mime",
-        "data_b64",
-        "approved_at",
-    } == set(first["memes"][0])
+    assert {"label", "emotion_tags", "mime", "data_b64"} == set(first["memes"][0])
     assert first["memes"][0]["mime"] == "image/png" and first["revoked"] == []
     second = await memes.export_page(store, {"since": first["next_since"], "limit": 2}, NOW + 100)
     assert second["has_more"] is False
@@ -206,14 +196,14 @@ async def test_export_pagination_revocation_and_switches(store):
         "memes"
     ] == []
 
-    sha = first["memes"][0]["sha256"]
+    sha = shas[0]  # 名字0
     assert (await memes.set_enabled(store, sha[:6], False, NOW + 200)).state == "completed"
     after = await memes.export_page(store, {"since": NOW + 150, "limit": 10}, NOW + 300)
     assert after["revoked"] == [sha] and after["next_since"] == NOW + 200 and after["memes"] == []
     assert sha[:6] in memes.list_text(store) and "off" in memes.list_text(store)
     assert (await memes.set_enabled(store, sha[:6], True, NOW + 400)).state == "completed"
     back = await memes.export_page(store, {"since": NOW + 300}, NOW + 500)
-    assert [m["sha256"] for m in back["memes"]] == [sha]  # 重新开启后会被再次导出
+    assert [m["label"] for m in back["memes"]] == ["名字0"]  # 重新开启后会被再次导出
     assert (await memes.set_enabled(store, "zzzzzz", True, NOW)).state == "error"
     assert (await memes.export_page(store, {"since": "x", "limit": 99}, NOW))[
         "memes"
@@ -347,7 +337,7 @@ async def test_weekly_cites_only_supplied_diaries_on_its_dates(
     sunday = at(23, day=8)
     now   = sunday.timestamp()
     store = new_store(tmp_path)
-    store.episodes.append({**_episode(5), "at": now - 600, "day": "2026-11-08"})
+    store.episodes.append({**_episode(5), "at": now - 600})
     for offset, date, ref in [
         (60, "2026-09-09", "old"),
         (2, "2026-11-06", "e1"),

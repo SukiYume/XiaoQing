@@ -207,9 +207,7 @@ def threads_text(store: LifeStore) -> str:
 def methods_text(store: LifeStore) -> str:
     if not store.methods:
         return "还没有自己摸索出的查法。"
-    return "\n".join(
-        f"[{m['status']}] {m['text']}（适用：{m['applies_to']}）" for m in store.methods
-    )
+    return "\n".join(f"{m['text']}（适用：{m['applies_to']}）" for m in store.methods)
 
 
 async def forget_term(store: LifeStore, word: str) -> CommandOutcome:

@@ -48,7 +48,7 @@ declare_route_defaults(
 )
 
 # 核心兴趣（``seed_interests`` 的默认值）：按兴趣上网时一半按它们去搜。代码不读人设卡，这里要和
-# xiaoqing_chat 人设卡“喜好与口味”里的爱好保持一致，改人设卡的爱好时同步改这一项。
+# 人设卡（默认 ``core/persona.md``）“喜好与口味”里的爱好保持一致，改人设卡的爱好时同步改这一项。
 DEFAULT_SEED_INTERESTS = (
     # 天文
     "天文观测",

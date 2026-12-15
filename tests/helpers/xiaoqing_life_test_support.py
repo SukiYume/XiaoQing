@@ -50,6 +50,7 @@ def episode_row(**fields: Any) -> dict[str, Any]:
         "activity"        : "hot_scroll",
         "auto"            : False,
         "chat_topic"      : "",
+        "cues"            : [],
         "depth"           : "skim",
         "feeling"         : "meh",
         "gist"            : "",
@@ -67,6 +68,7 @@ def episode_row(**fields: Any) -> dict[str, Any]:
         "topics"          : [],
         "uploader"        : "",
         "url"             : "",
+        "video"           : {},
         **fields,
     }
 

@@ -21,13 +21,13 @@ from .knowledge import VERIFIED
 from .lifecycle import is_experience
 from .stores import LifeStore
 from .turn_context import diary_key
+from .wind_down import JOURNAL_KEEP_DAYS
 
 log = logging.getLogger(__name__)
 
 CURSOR_KEY     = "memory_cursor"
 _CHUNK         = 40
 _TIMEOUT       = 5.0
-_DIARY_KEEP    = 56
 _SOURCE_LABELS = {"bili": "B站", "zhihu": "知乎", "weibo": "微博", "wiki": "维基", "baike": "百科"}
 
 
@@ -49,7 +49,7 @@ def episode_op(episode: dict[str, Any], cfg: LifeConfig) -> dict[str, Any] | Non
     if video:
         # 真的看了视频时说清看完了还是只看了一部分，自我页里“看了那个视频”才不会说过头。
         watched  = sum(w["end"] - w["start"] for w in video["windows"])
-        complete = watched >= float(video["duration"]) - 1 and video.get("complete") is not False
+        complete = watched >= float(video["duration"]) - 1 and video["complete"]
         verb     = "看完了" if complete else "看了一部分"
     text = f"在{where}{verb}「{title}」" if where else f"{verb}「{title}」"
     if reaction:
@@ -79,7 +79,7 @@ def diary_op(entry: dict[str, Any]) -> dict[str, Any]:
         "key"        : diary_key(entry),
         "text"       : entry["text"][:300],
         "observed_at": entry["at"],
-        "keep_days"  : _DIARY_KEEP,
+        "keep_days"  : JOURNAL_KEEP_DAYS,
         "data"       : {
             "day"     : entry["day"],
             "episodes": entry["episode_ids"][:8],
@@ -121,7 +121,7 @@ async def publish(
     cfg: LifeConfig,
     now: float,
     *,
-    settled: bool = True,
+    settled: bool,
 ) -> int:
     """发布游标之后的新条目；全部写成功才把游标移到 ``now``。返回发布的条数。
 
