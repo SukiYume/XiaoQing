@@ -358,6 +358,7 @@ async def test_verify_retracts_unsupported_line(store):
         {"purpose": "reply", "speaker": {"user_id": ALI}, "text": "猫"},
         caller = "xiaoqing_chat",
         scope  = GROUP,
+        zone   = ZONE,
         now    = T0 + 3600,
     )
     assert "猫" not in out["blocks"]["speaker"]

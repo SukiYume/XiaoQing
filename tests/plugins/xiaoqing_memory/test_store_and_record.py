@@ -246,7 +246,7 @@ def test_promise_keeps_a_due_moment_only_within_its_lifetime(store):
 
 
 @pytest.mark.unit
-def test_loops_require_the_speaker_and_merge_reschedules(store):
+def test_loops_require_the_speaker_and_move_when_the_time_changes(store):
     caller = chat_user(GROUP)
     record(
         store,
@@ -293,6 +293,27 @@ def test_loops_require_the_speaker_and_merge_reschedules(store):
     assert moved["ids"][0] != loop_id
     assert store.note(GROUP, loop_id).data["due_at"] == due
     assert store.note(GROUP, moved["ids"][0]).data["due_at"] == due + 86400
+    # 说明是同一件事改了时间：这一条跟着新时间走，保留期限和问起的进度从头算；时间不合理时不改。
+    asked = {"loop": "asked", "asked_at": T0}
+    record(store, caller, GROUP, ops=[{"op": "update", "id": loop_id, "data": asked}])
+    later = due + 3 * 86400
+    record(
+        store,
+        caller,
+        GROUP,
+        ops=[{"op": "update", "id": loop_id, "text": "改期的面试", "data": {"due_at": later}}],
+    )
+    note = store.note(GROUP, loop_id)
+    assert (note.text, note.data["due_at"], note.data["loop"]) == ("改期的面试", later, "open")
+    assert note.expires_at == later + 7 * 86400
+    too_far = record(
+        store,
+        caller,
+        GROUP,
+        ops=[{"op": "update", "id": loop_id, "data": {"due_at": T0 + 90 * 86400}}],
+    )
+    assert too_far["rejected"][0]["reason"] == "loop_fields"
+    assert store.note(GROUP, loop_id).data["due_at"] == later
     closed = record(store, caller, GROUP, ops=[{"op": "close", "id": loop_id, "status": "done"}])
     assert closed["ids"] == [loop_id] and store.note(GROUP, loop_id).status == "done"
     # 别的群不能结束这个群的话头。

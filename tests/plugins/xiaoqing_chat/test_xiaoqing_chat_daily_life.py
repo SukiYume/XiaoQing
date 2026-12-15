@@ -133,12 +133,10 @@ def _state(tmp_path):
     return state, MemoryHarness(tmp_path), tmp_path
 
 
-async def _extract(setup, chat_id: str, reply: str, model) -> bool:
+async def _extract(setup, chat_id: str, reply: str, model, said: str = "在干嘛") -> bool:
     state, memory, data_dir = setup
     now     = time.time()
-    history = put_history(
-        state, chat_id, [user_message("在干嘛", now - 5), bot_message(reply, now)]
-    )
+    history = put_history(state, chat_id, [user_message(said, now - 5), bot_message(reply, now)])
     services = SimpleNamespace(memory=memory.service(chat_id))
     return await life_extract.extract_life_records(
         context=SimpleNamespace(data_dir=data_dir, capabilities=services),
@@ -177,6 +175,42 @@ async def test_what_she_says_in_private_stays_there_and_group_words_are_shared(t
         == await self_texts(memory, group_scope(2))
         == ["在食堂排队"]
     )
+
+
+async def test_a_friends_event_moves_with_its_new_time_and_is_asked_about_only_after_it(tmp_path):
+    """群友改了一件事的时间：原来那条话头跟着改，不另记一条；日子没到时聊到它不算问过，到时候照样问。
+    他在群里提过的事私聊里也看得到，但只在群里改。"""
+
+    setup  = _state(tmp_path)
+    memory = setup[1]
+    group  = group_scope(1)
+    due    = time.time() + 2 * 86400
+
+    def loops(**extra) -> ScriptedChatModel:
+        return ScriptedChatModel(reasoning=json.dumps(extra, ensure_ascii=False))
+
+    def due_text(ts: float) -> str:
+        return datetime.fromtimestamp(ts, ZONE).strftime("%Y-%m-%dT%H:%M")
+
+    first = {"user_id": 7, "user_name": "阿梨", "title": "后天的体检", "due": due_text(due)}
+    assert await _extract(setup, group, "体检别紧张", loops(loops=[first]), said="后天体检好慌")
+    (loop_id,) = [n.id for n in memory.store.notes(group).values() if n.kind == "person.loop"]
+    moved = {**first, "id": loop_id, "title": "改到周末的体检", "due": due_text(due + 3 * 86400)}
+    assert await _extract(
+        setup,
+        group,
+        "改到周末也好，准备得充分点",
+        loops(loops=[moved], asked_loops=[loop_id]),
+        said="体检改到周末了",
+    )
+    (loop,) = [n for n in memory.store.notes(group).values() if n.kind == "person.loop"]
+    assert loop.id == loop_id and loop.text == "改到周末的体检" and loop.data["loop"] == "open"
+    assert abs(loop.data["due_at"] - (due + 3 * 86400)) < 60
+    # 私聊里也看得到他在群里提过的这件事，只拿来对照：在私聊里结束不了群里记的话头。
+    private = loops(resolved_loops=[loop_id])
+    assert await _extract(setup, private_scope(7), "周末加油", private, said="周末那个体检好烦")
+    assert "改到周末的体检" in str(private.calls_of("reasoning")[0].messages)
+    assert memory.store.note(group, loop_id).status == "active"
 
 
 # ---------------------------------------------------------------- 气泡之间真的停顿

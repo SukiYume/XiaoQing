@@ -22,7 +22,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from core.sdk.address import is_private_scope
+from core.sdk.address import is_private_scope, scoped_owner
 from core.sdk.ai import AIError
 
 from ..constants import ALL_FALLBACK_TEXTS
@@ -31,7 +31,7 @@ from ..memory import client as memory_client
 from ..message_parts import render_stored_message
 from ..store_base import get_profile_generation
 from .open_loops import OpenLoop, same_topic
-from .schedule import describe_now, local_datetime
+from .schedule import describe_now, format_local, local_datetime
 from .self_timeline import STORY, SelfEntry, new_op
 
 if TYPE_CHECKING:
@@ -87,26 +87,31 @@ _SYSTEM = """你在帮一个聊天角色整理两份记录，只输出一个 JSO
 - user_id 必须是对话行里尖括号里的完整用户标识（原样照填，如数字或带通道前缀的标识）；转述别人的事不记，角色自己的事不记。
 - due 是这件事发生或截止的当地时间，格式 YYYY-MM-DDTHH:MM，按“现在”换算“明天”“下周三”；只知道日期时用当天 18:00。
 - title 不超过 20 字，如“周五的面试”。日常小事和没有时间点的事不记。
+- 说的是已有未完话头里的那件事、只是时间变了（改期、更正）时，id 填那条的 id，due 写新的时间；新的事 id 留空。
 
 四、resolved_loops：已有未完话头里，对方已经说了结果、取消了或不想再提的 id。
 
 五、asked_loops：已有未完话头里，角色在“本次发言”中问起或关心了的 id（换了说法也算）。
 
 没有内容的字段输出空数组。格式：
-{{"self":[{{"kind":"state","text":"...","hours":2,"counterpart":"","due":""}}],"resolved_self":[{{"id":"...","status":"done"}}],"loops":[{{"user_id":123,"user_name":"...","title":"...","due":"2026-01-01T09:00"}}],"resolved_loops":["..."],"asked_loops":["..."]}}
+{{"self":[{{"kind":"state","text":"...","hours":2,"counterpart":"","due":""}}],"resolved_self":[{{"id":"...","status":"done"}}],"loops":[{{"id":"","user_id":123,"user_name":"...","title":"...","due":"2026-01-01T09:00"}}],"resolved_loops":["..."],"asked_loops":["..."]}}
 """
 
 
 def _dialogue_lines(
     history: Sequence[Any], bot_name: str
-) -> tuple[list[str], str, dict[int | str, str]]:
-    """把本次发言之前的几条对话写成行，返回（对话行，本次发言，可信说话人）。"""
+) -> tuple[list[str], str, dict[int | str, str], set[str]]:
+    """把本次发言之前的几条对话写成行，返回（对话行，本次发言，可信说话人，说话人的主账号标识）。
+
+    对话行里写各通道的原始标识；统一记忆里的话头按人记，用主账号标识对上。
+    """
 
     if history[-1].role != "assistant":
-        return [], "", {}
+        return [], "", {}, set()
     current                        = render_stored_message(history[-1]).strip()[: _LINE_CHARS * 3]
     lines   : list[str]            = []
     speakers: dict[int | str, str] = {}
+    people  : set[str]             = set()
     for message in history[-1 - _DIALOGUE_ITEMS : -1]:
         text = render_stored_message(message).strip()[:_LINE_CHARS]
         if not text:
@@ -114,10 +119,11 @@ def _dialogue_lines(
         if message.role == "user" and message.user_id:
             name                      = (message.name or "用户").strip() or "用户"
             speakers[message.user_id] = name
+            people.add(message.person_id or scoped_owner(message.channel_id, message.user_id))
             lines.append(f"{name}<{message.user_id}>：{text}")
         elif message.role == "assistant":
             lines.append(f"{bot_name}：{text}")
-    return lines, current, speakers
+    return lines, current, speakers, people
 
 
 def worth_extracting(
@@ -164,7 +170,13 @@ def build_messages(
 
     known_self  = [{"id": e.entry_id, "kind": e.kind, "text": e.text} for e in open_self]
     known_loops = [
-        {"id": loop.loop_id, "user_id": loop.user_id, "title": loop.title} for loop in open_loops
+        {
+            "id"     : loop.loop_id,
+            "user_id": loop.user_id,
+            "title"  : loop.title,
+            "due"    : format_local("%Y-%m-%dT%H:%M", loop.due_at),
+        }
+        for loop in open_loops
     ]
     user = "\n".join(
         [
@@ -220,7 +232,9 @@ def parse_result(
     speakers: dict[int | str, str],
     now: float,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, str]], list[dict[str, Any]], set[str], set[str]]:
-    """校验模型输出：（新自我记录的 ``add`` 操作，结束的自我记录，新话头，结束的话头 ID，问过的话头 ID）。"""
+    """校验模型输出：（新自我记录的 ``add`` 操作，结束的自我记录，新话头和改了时间的话头，结束的话头 ID，
+    问过的话头 ID）。改了时间的话头带着原来的 ``id``；问过只认时间已经过了的话头。
+    """
 
     data = parse_first_json_object(raw) or {}
     # 群里说的近况、打算和往事各会话共用；私聊里说的只留在这个私聊，那里的话常带着对方的事
@@ -254,25 +268,33 @@ def parse_result(
             status = str(item.get("status") or "done")
             resolved_self.append((str(item.get("id")), status if status == "dropped" else "done"))
 
+    # 别的会话记下的话头（私聊里看到的他在群里提过的事）只给模型对照，这里不改
+    known_loops = {loop.loop_id: loop for loop in open_loops if loop.scope == chat_id}
     loops: list[dict[str, Any]] = []
     for item in _list(data, "loops")[:_MAX_NEW_LOOPS]:
         if not isinstance(item, dict):
             continue
+        due   = _parse_due(item.get("due"), now)
+        title = " ".join(str(item.get("title") or "").split())
+        if due is None or not title:
+            continue
+        if str(item.get("id")) in known_loops:
+            loops.append({"id": str(item["id"]), "title": title, "due_at": due})
+            continue
         user_id = next(
             (actor for actor in speakers if str(actor) == str(item.get("user_id"))), None
         )
-        due   = _parse_due(item.get("due"), now)
-        title = " ".join(str(item.get("title") or "").split())
-        if user_id not in speakers or due is None or not title:
-            continue
-        loops.append(
-            {"user_id": user_id, "user_name": speakers[user_id], "title": title, "due_at": due}
-        )
+        if user_id is not None:
+            loops.append(
+                {"user_id": user_id, "user_name": speakers[user_id], "title": title, "due_at": due}
+            )
 
-    known_loop_ids = {loop.loop_id for loop in open_loops}
-    closed = {str(item) for item in _list(data, "resolved_loops") if str(item) in known_loop_ids}
+    closed = {str(item) for item in _list(data, "resolved_loops") if str(item) in known_loops}
+    # 问起结果是时间过了以后的事；之前聊到它（祝考试顺利）不算问过，到时候照样顺口问
     asked = {
-        str(item) for item in _list(data, "asked_loops") if str(item) in known_loop_ids
+        str(item)
+        for item in _list(data, "asked_loops")
+        if str(item) in known_loops and known_loops[str(item)].due_at <= now
     } - closed
     return added, resolved_self, loops, closed, asked
 
@@ -292,6 +314,16 @@ def _ops(
     ops: list[dict[str, Any]] = [{**op, "sources": [{"key": source_key}]} for op in added]
     ops.extend({"op": "close", "id": entry_id, "status": status} for entry_id, status in resolved)
     for loop in loops:
+        if "id" in loop:
+            ops.append(
+                {
+                    "op"  : "update",
+                    "id"  : loop["id"],
+                    "text": loop["title"],
+                    "data": {"due_at": loop["due_at"]},
+                }
+            )
+            continue
         ops.append(
             {
                 "op"  : "add",
@@ -338,7 +370,7 @@ async def extract_life_records(
         return False
     if memory_client.capability(context) is None:
         return False
-    dialogue, reply, speakers = _dialogue_lines(history, bot_name)
+    dialogue, reply, speakers, people = _dialogue_lines(history, bot_name)
     if not reply or reply in ALL_FALLBACK_TEXTS:
         # 兜底句不是她真想说的话，不能当成近况记下来。
         return False
@@ -350,7 +382,7 @@ async def extract_life_records(
         known_self, known_loops = await memory_client.self_records(context, chat_id)
         open_self  = known_self if self_enabled else []
         open_loops = (
-            [loop for loop in known_loops if loop.user_id in speakers and loop.status != "closed"]
+            [loop for loop in known_loops if loop.user_id in people and loop.status != "closed"]
             if loops_enabled
             else []
         )

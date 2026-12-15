@@ -202,6 +202,12 @@ def _self_note(
     )
 
 
+def _loop_due(due_at: Any, now: float) -> bool:
+    """话头的时间点要在两天前到 60 天后之间。"""
+
+    return isinstance(due_at, (int, float)) and now - 2 * DAY <= due_at <= now + 60 * DAY
+
+
 def _loop_note(
     store: MemoryStore, scope: str, op: Mapping[str, Any], now: float
 ) -> tuple[Note | None, str]:
@@ -209,7 +215,7 @@ def _loop_note(
     user_id  = actor_id(scope, data_raw.get("user_id"))
     due_at   = data_raw.get("due_at") or 0
     title    = squash(op.get("text"))[:24]
-    if not user_id or not title or not now - 2 * DAY <= due_at <= now + 60 * DAY:
+    if not user_id or not title or not _loop_due(due_at, now):
         return None, "loop_fields"
     spoken = _last_said(store, scope, user_id)
     if spoken is None:
@@ -223,7 +229,7 @@ def _loop_note(
             and abs(float(note.data["due_at"]) - due_at) < 12 * 3600
             and similarity(note.text, title) >= _SAME_LOOP
         ):
-            # 同一件事再次提到：改时间点（比如改期）。
+            # 同一件事再次提到（时间相差不到半天）：用新的说法和时间点。
             return (
                 note.with_changes(
                     text        = title,
@@ -368,6 +374,14 @@ def _change(
         data = {**note.data, **plain_fields(op.get("data") or {})}
         text = squash(op.get("text"))[: text_limit(note.kind)] or note.text
         changed = note.with_changes(text=text, data=data, observed_at=now)
+        if note.kind == "person.loop" and data["due_at"] != note.data["due_at"]:
+            # 改了时间：保留期限跟着新时间走，问起的进度从头算
+            if not _loop_due(data["due_at"], now):
+                return "loop_fields"
+            changed = changed.with_changes(
+                data       = {**data, "loop": "open", "asked_at": 0.0, "surfaced": 0},
+                expires_at = data["due_at"] + LOOP_KEEP_SECONDS,
+            )
     store.put_notes(note.scope, [changed])
     return ""
 

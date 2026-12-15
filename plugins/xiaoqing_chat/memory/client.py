@@ -315,6 +315,7 @@ def open_loop(raw: Mapping[str, Any]) -> OpenLoop:
         status   = raw["status"],
         surfaced = raw["surfaced"],
         promise  = raw["promise"],
+        scope    = raw["scope"],
     )
 
 

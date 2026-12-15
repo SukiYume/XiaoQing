@@ -40,8 +40,8 @@ NOTE_WRITERS: dict[str, frozenset[str]] = {
 }
 # 这几类关于她自己的笔记在群里说时可以记在 ``global``，各处都记得；私聊里说的留在这个私聊。
 SHAREABLE_SELF = frozenset({"self.state", "self.plan", "self.story"})
-# 在群里说、可以带进和本人私聊的笔记：本人原话产生的人物笔记。
-_PUBLIC_TO_PRIVATE_KINDS = frozenset({"person.fact", "person.pref", "person.work"})
+# 在群里说、可以带进和本人私聊的笔记：本人原话产生的人物笔记和他提过的有时间点的事。
+_PUBLIC_TO_PRIVATE_KINDS = frozenset({"person.fact", "person.pref", "person.work", "person.loop"})
 _OWN_WORDS               = frozenset({"stated", "verified"})
 
 

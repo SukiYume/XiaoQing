@@ -1,22 +1,22 @@
 """``memory.recall``：取这一轮的常驻块。纯内存，不调模型。
 
-- ``reply``：聊天回复。她自己的页面和近况、说话人的页面（含“在做的事”）、群页、与这句话字面相关的
-  旧事、可以顺口接的到期的事（对方提过的话头，私聊里还有她答应对方、说好时间到了的事）；群聊里另给
-  这两三天的话题词（只有词，chat 转交 xiaoqing_life 当上网的方向）。
+- ``reply``：聊天回复。她自己的页面和近况、说话人的页面（含“在做的事”）和他说过、日子还没到的事、
+  群页、与这句话字面相关的旧事、可以顺口接的到期的事（对方提过的话头，私聊里还有她答应对方、说好时间
+  到了的事）；群聊里另给这两三天的话题词（只有词，chat 转交 xiaoqing_life 当上网的方向）。
   自我页另按行给出（``self_lines``），每行带上它引用的网上生活条目的键：xiaoqing_life 这一轮已经
   把其中某一条的细节交给了聊天，聊天这一轮就不放这一行（只引用网上生活的行；一句话简介总是保留）。
 - 页面没引用的笔记，只有页面上次重写之后才记下的才列为“刚记下”；重写时就有的是写页面时判断
   重复或不值得写的。时间一律按原话说出的时间（``observed_at``），迁移和夜间整理晚写入的不算新。
-- ``task``：agent 开新办事会话。发起人的页面里办事偏好、在做的事、稳定的事和别主动提的事，以及在
-  这里答应过他的事；群里办事时还有这个群大家一起在做的事（群页上只依据 ``group.work`` 写的行；和
-  别的事写在同一行的 ``group.work`` 笔记只给原文；以及之后刚记下的）。两种页面都不带简介；来源链里
-  有网页文字的内容一律不给。
+- ``task``：agent 开新办事会话。发起人的页面里办事偏好、在做的事、稳定的事和别主动提的事，他说过、
+  日子还没到的事，以及在这里答应过他的事；群里办事时还有这个群大家一起在做的事（群页上只依据
+  ``group.work`` 写的行；和别的事写在同一行的 ``group.work`` 笔记只给原文；以及之后刚记下的）。两种
+  页面都不带简介；来源链里有网页文字的内容一律不给。
 - ``proactive``：主动开口。她的近况和自我页、群页（群聊时带上这个群常聊的话题词），给了说话人时
-  还有这个人到期的事与页面。
+  还有这个人的页面、日子还没到的事和到期的事。
 - ``self``：只要她自己的近况，交给 agent 的当轮材料用。
 
-每块有字数预算，整行取舍；排序看与这句话的字面重合、最近印证时间和取用次数。她最近几条回复里
-说过的内容不再给。
+每块有字数预算，按顺序整行取舍：说话人一块先是简介和日子还没到的事，再按小节顺序排页面上的行，刚记下的
+按说的时间从新到旧排在最后；群页和相关旧事按与这句话的字面重合排。她最近几条回复里说过的内容不再给。
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from core.sdk.address import is_group_scope, is_private_scope
 
@@ -32,7 +33,7 @@ from . import topics as topics_mod
 from .config import MemoryConfig
 from .consolidate.pages import drop_dead_lines
 from .model import DAY, GLOBAL, SELF_KINDS, Note, Page, actor_id, supported
-from .render import ago, brief_text, echoed, note_line, page_lines, speaker
+from .render import ago, brief_text, day_text, echoed, note_line, page_lines, speaker
 from .scopes import (
     AGENT,
     SELF_SUBJECT,
@@ -45,7 +46,7 @@ from .scopes import (
     web_free,
 )
 from .store import MemoryStore
-from .text import clamped, clip, overlap, squash, tokens
+from .text import clamped, clip, overlap, similarity, squash, tokens
 
 REVIEW_WINDOW_SECONDS = 48 * 3600.0
 MAX_SURFACES          = 3
@@ -54,11 +55,13 @@ _MAX_HISTORY          = 20
 _MIN_HIT_OVERLAP      = 2
 _EVENT_HIT_DAYS       = 30
 _RECENT_WINDOW        = 30
-_PERSON_ORDER         = ("stable", "work", "between_us", "recent", "errands", "avoid")
-_TASK_ORDER           = ("errands", "work", "stable", "between_us", "avoid", "recent")
-_GROUP_ORDER          = ("about", "work", "jokes", "topics", "recent")
-_SELF_ORDER           = ("doing", "interests", "stories")
-_KIND_SHORT           = {kind: kind.split(".", 1)[1] for kind in SELF_KINDS}
+# 两段文字说的是同一件事的相邻两字重合度
+_SAME_THING   = 0.5
+_PERSON_ORDER = ("stable", "work", "between_us", "recent", "errands", "avoid")
+_TASK_ORDER   = ("errands", "work", "stable", "between_us", "avoid", "recent")
+_GROUP_ORDER  = ("about", "work", "jokes", "topics", "recent")
+_SELF_ORDER   = ("doing", "interests", "stories")
+_KIND_SHORT   = {kind: kind.split(".", 1)[1] for kind in SELF_KINDS}
 
 
 @dataclass
@@ -214,6 +217,7 @@ def _person_block(
     notes: Mapping[str, Note],
     now: float,
     task: bool,
+    zone: ZoneInfo,
 ) -> _Picked:
     if not req.speaker_id or cfg.speaker_budget <= 0:
         return _Picked()
@@ -242,8 +246,9 @@ def _person_block(
 
     priority = {name: index for index, name in enumerate(("brief", *order))}
     rows.sort(key=lambda row: priority[row[2].rsplit("#", 1)[-1]])
-    fresh = []
-    kinds = (
+    fresh : list[Note] = []
+    coming: list[Note] = []
+    kinds              = (
         {"person.pref", "person.work"} if task else {"person.fact", "person.pref", "person.work"}
     )
     for note in notes.values():
@@ -257,11 +262,27 @@ def _person_block(
             and unwritten(store, note)
         ):
             fresh.append(note)
+        elif note.kind == "person.loop" and note.is_active(now) and note.data["due_at"] > now:
+            coming.append(note)
     for note in sorted(fresh, key=said_at, reverse=True):
         if not echoed(note.text, req.bot_recent):
             text = note_line(note, now, cfg.stale_days, said_elsewhere(note.scope, req.scope))
             rows.append((f"- [刚记下] {text}", (note.id,), note.id))
-    names = list(
+    # 他说过、日子还没到的事紧跟简介：页面还没写进去或预算不够时也不漏掉；已经列着同一件事的不再列
+    upcoming: list[_PageRow] = []
+    for note in sorted(coming, key=lambda item: item.data["due_at"]):
+        if echoed(note.text, req.bot_recent) or any(
+            similarity(note.text, row[0]) >= _SAME_THING for row in (*rows, *upcoming)
+        ):
+            continue
+        where = said_elsewhere(note.scope, req.scope)
+        text  = (
+            f"{day_text(note.data['due_at'], zone)} {note_line(note, now, cfg.stale_days, where)}"
+        )
+        upcoming.append((f"- [接下来] {text}", (note.id,), f"{note.id}#upcoming"))
+    at          = 1 if rows and rows[0][2].endswith("#brief") else 0
+    rows[at:at] = upcoming
+    names       = list(
         dict.fromkeys(
             name.strip() for name in aliases if name.strip() and name.strip() != req.speaker_name
         )
@@ -476,6 +497,7 @@ def loop_entry(note: Note) -> dict[str, Any]:
         "asked_at"  : note.data.get("asked_at", 0.0),
         "surfaced"  : note.data.get("surfaced", 0),
         "promise"   : promise,
+        "scope"     : note.scope,
     }
 
 
@@ -537,6 +559,7 @@ def recall(
     *,
     caller: str,
     scope: str,
+    zone: ZoneInfo,
     now: float | None = None,
 ) -> dict[str, Any]:
     moment                     = time.time() if now is None else now
@@ -574,7 +597,7 @@ def recall(
                 else topics_mod.fresh(topics, moment)
             )
 
-    picked["speaker"] = _person_block(store, cfg, req, notes, moment, task)
+    picked["speaker"] = _person_block(store, cfg, req, notes, moment, task, zone)
     picked["group"]   = _group_block(store, cfg, req, notes, moment, task)
     if not task and req.purpose == "reply":
         shown          = {note.id for block in picked.values() for note in block.notes}

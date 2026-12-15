@@ -27,6 +27,8 @@ class OpenLoop:
     surfaced: int
     # 是她答应对方的事（统一记忆里的 self.promise），不是对方提过的事
     promise: bool
+    # 记在哪个会话：私聊里也看得到他在群里提过的事，但只有记在这里的才在这里改
+    scope: str
 
 
 def _bigrams(text: str) -> set[str]:

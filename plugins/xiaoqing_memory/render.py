@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from core.shared.constants import WEEKDAY_NAMES
 
 from .model import DAY as _DAY
 from .model import SECTION_TITLES, Event, Note, Page, PageLine, supported
@@ -23,6 +27,13 @@ def ago(seconds: float) -> str:
     if seconds < 60 * _DAY:
         return f"约{int(seconds // _DAY)}天前"
     return f"约{int(seconds // (30 * _DAY))}个月前"
+
+
+def day_text(ts: float, zone: ZoneInfo) -> str:
+    """某一刻是哪天（配置时区），如“12月21日周一”。"""
+
+    moment = datetime.fromtimestamp(ts, zone)
+    return f"{moment.month}月{moment.day}日周{WEEKDAY_NAMES[moment.weekday()]}"
 
 
 def speaker(event: Event) -> str:

@@ -203,7 +203,9 @@ async def recall(payload: dict[str, Any], context: PluginContextProtocol) -> dic
     async def work(
         runtime: MemoryRuntime, cfg: MemoryConfig, data: Any, caller: Any, scope: str
     ) -> dict[str, Any]:
-        result = recall_blocks(runtime.store, cfg, data, caller=caller.name, scope=scope)
+        result = recall_blocks(
+            runtime.store, cfg, data, caller=caller.name, scope=scope, zone=_zone(context)
+        )
         blocks = result["blocks"]
         if caller.is_user and result["purpose"] in ("reply", "task"):
             items = await _current_items(context, scope)
