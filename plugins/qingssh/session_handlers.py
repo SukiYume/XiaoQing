@@ -443,7 +443,7 @@ async def _handle_connected_session(
         return segments("⚠️ QingSSH 正在关闭，请稍后重试")
 
     server_name   = session.get(SessionKeys.SERVER_NAME)
-    command_count = session.get(SessionKeys.COMMAND_COUNT, 0)
+    command_count = session.get(SessionKeys.COMMAND_COUNT)
     user_id, group_id = context.current_user_id, context.current_group_id
     if not manager.is_connected(user_id, group_id, server_name):
         await context.end_session()

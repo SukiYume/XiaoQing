@@ -629,7 +629,7 @@ class SSHManager:
         return server
 
     def _target_connect_kwargs(self, server: dict[str, Any]) -> dict[str, Any]:
-        """``paramiko`` 的连接参数；没写认证方式时由它自己尝试 SSH Agent 和默认密钥。"""
+        """``paramiko`` 的连接参数；agent 认证不给凭据，由它自己尝试 SSH Agent 和默认密钥。"""
 
         connect_kwargs: dict[str, Any] = {
             "hostname": server["host"],
@@ -637,7 +637,7 @@ class SSHManager:
             "username": server["username"],
             **_DIAL_TIMEOUTS,
         }
-        auth_type = server.get("auth_type", "agent")
+        auth_type = server["auth_type"]
         if auth_type == "key":
             connect_kwargs["key_filename"] = server["key_path"]
         elif auth_type == "password":

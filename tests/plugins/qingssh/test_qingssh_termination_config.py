@@ -113,6 +113,7 @@ async def test_remove_server_disconnects_every_actor_and_deletes_secret(monkeypa
         "host"        : "srv.internal",
         "port"        : 22,
         "username"    : "root",
+        "auth_type"   : "password",
         "proxyjump"   : "jump-host",
         "password_ref": "passwords.ref",
     }

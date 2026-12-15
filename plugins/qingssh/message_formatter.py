@@ -15,9 +15,7 @@ def format_error(message: str) -> str:
 
 def format_server_added(name: str, host: str, port: int, username: str, auth_type: str) -> str:
     """生成包含连接信息和后续用法的添加成功消息。"""
-    auth_display = {"password": "密码", "key": "密钥", "agent": "SSH Agent"}.get(
-        auth_type, auth_type
-    )
+    auth_display = {"password": "密码", "key": "密钥", "agent": "SSH Agent"}[auth_type]
 
     return (
         f"✅ 服务器添加成功！\n"

@@ -341,9 +341,16 @@ _SERVERS = {
         "host"        : "10.0.0.5",
         "port"        : 22,
         "username"    : "astro",
+        "auth_type"   : "password",
         "password_ref": "secret-ref-should-not-leak",
     },
-    "edge": {"host": "edge.example", "port": 2222, "username": "ops", "proxyjump": "bastion"},
+    "edge": {
+        "host"     : "edge.example",
+        "port"     : 2222,
+        "username" : "ops",
+        "auth_type": "agent",
+        "proxyjump": "bastion",
+    },
 }
 
 
@@ -377,9 +384,13 @@ class _FakeRemote:
         return client
 
 
+def _password(_ref: str) -> str:
+    return "lab-password"
+
+
 async def _ready_manager(tmp_path) -> ssh_manager_module.SSHManager:
     (tmp_path / "servers.json").write_text(json.dumps(_SERVERS), encoding="utf-8")
-    manager = ssh_manager_module.SSHManager(tmp_path, settings_context())
+    manager = ssh_manager_module.SSHManager(tmp_path, settings_context(get_secret=_password))
     await manager.initialize()
     return manager
 
@@ -456,7 +467,9 @@ async def test_service_command_cancellation_still_disconnects(monkeypatch, tmp_p
 async def test_agent_command_service_lists_summaries_and_runs(monkeypatch, tmp_path):
     remote = _FakeRemote(monkeypatch, output=b"up")
     manager = await _ready_manager(tmp_path)
-    context = settings_context(state={"ssh_manager": manager}, data_dir=tmp_path)
+    context = settings_context(
+        state={"ssh_manager": manager}, data_dir=tmp_path, get_secret=_password
+    )
 
     servers = await qingssh_main.agent_command_service({"op": "list"}, context)
     assert servers == [

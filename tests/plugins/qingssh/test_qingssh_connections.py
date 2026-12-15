@@ -38,6 +38,9 @@ from tests.helpers.qingssh_test_support import (
 from tests.helpers.qingssh_test_support import isolated_home as isolated_home
 from tests.helpers.settings_snapshot import settings_context, with_settings_reader
 
+# 用 SSH Agent 认证的已保存服务器
+SERVER = {"host": "srv.internal", "port": 22, "username": "root", "auth_type": "agent"}
+
 
 @pytest.mark.parametrize("failure", ["target", "channel"])
 async def test_failed_jump_dial_releases_all_acquired_resources(monkeypatch, tmp_path, failure):
@@ -54,7 +57,7 @@ async def test_failed_jump_dial_releases_all_acquired_resources(monkeypatch, tmp
     monkeypatch.setattr(ssh_manager_module.paramiko, "SSHClient", Mock(side_effect=[target, jump]))
     context = MagicMock(request_id="req-qingssh-connect", secrets={})
     manager = SSHManager(tmp_path, context=context)
-    manager.servers["srv"] = {"host": "srv.internal", "port": 22, "username": "root", **proxy}
+    manager.servers["srv"] = {**SERVER, **proxy}
 
     ok, message = await manager.connect(private_scope(1), group_scope(1), "srv")
 
@@ -78,7 +81,7 @@ async def test_host_missing_from_known_hosts_is_named_in_the_reply(monkeypatch, 
     client.connect.side_effect = dial
     monkeypatch.setattr(ssh_manager_module.paramiko, "SSHClient", Mock(return_value=client))
     manager = SSHManager(tmp_path, context=MagicMock(secrets={}))
-    manager.servers["srv"] = {"host": "srv.internal", "port": 2222, "username": "root"}
+    manager.servers["srv"] = {**SERVER, "port": 2222}
 
     ok, message = await manager.connect(private_scope(1), None, "srv")
 
@@ -124,8 +127,8 @@ async def test_connect_reserves_capacity_across_concurrent_dials(monkeypatch, tm
     manager = ssh_manager_module.SSHManager(tmp_path, context=context)
     manager.servers.update(
         {
-            "first" : {"host": "first.internal", "port": 22, "username": "root"},
-            "second": {"host": "second.internal", "port": 22, "username": "root"},
+            "first" : {**SERVER, "host": "first.internal"},
+            "second": {**SERVER, "host": "second.internal"},
         }
     )
     monkeypatch.setattr(ssh_manager_module.paramiko, "SSHClient", factory)
@@ -157,7 +160,7 @@ async def test_connect_trusts_the_local_known_hosts_and_survives_an_unreadable_f
         )
     context = with_settings_reader(Mock(config={}))
     manager = ssh_manager_module.SSHManager(tmp_path, context=context)
-    manager.servers["srv"] = {"host": "srv.internal", "port": 22, "username": "root"}
+    manager.servers["srv"] = dict(SERVER)
     monkeypatch.setattr(ssh_manager_module.paramiko, "SSHClient", lambda: client)
 
     with caplog.at_level(logging.WARNING):
@@ -183,7 +186,7 @@ async def test_cancelled_connect_closes_client_and_releases_reservation(monkeypa
 
     client.connect.side_effect = dial
     manager                    = ssh_manager_module.SSHManager(tmp_path, settings_context())
-    manager.servers["srv"]     = {"host": "srv.internal", "port": 22, "username": "root"}
+    manager.servers["srv"]     = dict(SERVER)
     monkeypatch.setattr(ssh_manager_module.paramiko, "SSHClient", lambda: client)
 
     task = asyncio.create_task(manager.connect(private_scope(1), group_scope(1), "srv"))
@@ -379,7 +382,7 @@ async def test_unsupported_jump_is_rejected_before_dial(monkeypatch, tmp_path, p
     client = Mock(spec=ssh_manager_module.paramiko.SSHClient)
     monkeypatch.setattr(ssh_manager_module.paramiko, "SSHClient", lambda: client)
     manager = SSHManager(tmp_path, context=MagicMock(secrets={}))
-    manager.servers["srv"] = {"host": "srv.internal", "port": 22, "username": "root", **proxy}
+    manager.servers["srv"] = {**SERVER, **proxy}
     ok, _ = await manager.connect(private_scope(1), group_scope(1), "srv")
     assert not ok and not manager.connections
     client.connect.assert_not_called()

@@ -215,13 +215,10 @@ async def handle_ssh_list(
     for name, config in sorted(servers.items()):
         status = "🟢" if manager.is_connected(user_id, group_id, name) else "⚪"
         lines.append(f"{status} {name}")
-        username = config.get("username", "?")
-        host     = config.get("host", "?")
-        port     = config.get("port", "?")
         if has_jump_host(config):
-            lines.append(f"   {username}@{host} (跳板机)")
+            lines.append(f"   {config['username']}@{config['host']} (跳板机)")
         else:
-            lines.append(f"   {username}@{host}:{port}")
+            lines.append(f"   {config['username']}@{config['host']}:{config['port']}")
 
     lines.append(DIVIDER)
     lines.append("使用 /ssh <名称> 连接服务器")
