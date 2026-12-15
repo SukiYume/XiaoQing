@@ -140,7 +140,7 @@ def archive(root: Path, moment: datetime | None = None) -> dict:
     stats = read_collection(directory / "state.json", dict).get("stats", {})
     week  = []
     for days_ago in range(6, -1, -1):
-        day        = (life_date(now) - timedelta(days=days_ago)).isoformat()
+        day = (life_date(now) - timedelta(days=days_ago)).isoformat()
         row        = stats.get(day, {})
         activities = {choice: row.get(f"session.{choice}", 0) for choice in SESSION_MINUTES}
         studied    = activities["thread_continue"]
