@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from core.runtime.plugin_execution import PluginExecutionGate, PluginExecutionPolicy
+from core.sdk.ai import AIConfigError
 from core.sdk.execution import PluginExecutionTimeout
 from core.sdk.message import PluginRequest
 from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
@@ -647,7 +648,13 @@ async def test_summary_feeds_the_resolved_abstract_to_the_core_ai_route(tmp_path
     assert "统一摘要" in text and "arXiv 预印本" in text
 
 
-async def test_summary_without_ai_or_with_failing_ai_shows_the_original_abstract(tmp_path):
+async def test_summary_without_ai_route_or_with_failing_ai_shows_the_original_abstract(tmp_path):
+    class UnconfiguredAI:
+        """Core 总会注入 AI 能力；主配置没给 summary route 时，调用在发请求前就报配置错误。"""
+
+        async def complete(self, _route, _messages):
+            raise AIConfigError("AI route is not configured: ads_paper.summary")
+
     class BrokenAI:
         async def complete(self, _route, _messages):
             raise RuntimeError("model down")
@@ -655,13 +662,15 @@ async def test_summary_without_ai_or_with_failing_ai_shows_the_original_abstract
     paper = {**CLAY, "abstract": "Clays formed in short warm periods."}
 
     plain, _result = await _paper(
-        _context(tmp_path, _search_session(paper)), "summarize 2018NatAs...2..206B"
+        _context(tmp_path, _search_session(paper), ai=UnconfiguredAI()),
+        "summarize 2018NatAs...2..206B",
     )
     failed, _result = await _paper(
         _context(tmp_path, _search_session(paper), ai=BrokenAI()), "summarize 2018NatAs...2..206B"
     )
 
     assert "Clays formed in short warm periods." in plain
+    assert PUBLIC_ERROR_PREFIX not in plain, "没配模型是部署选择，不报错误"
     assert "Clays formed in short warm periods." in failed
     assert PUBLIC_ERROR_PREFIX in failed and "model down" not in failed
 

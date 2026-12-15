@@ -4,7 +4,7 @@ import asyncio
 from datetime import date
 from typing import Any
 
-from core.sdk.ai import declare_route_defaults
+from core.sdk.ai import AIConfigError, declare_route_defaults
 from core.sdk.delivery import command_result
 from core.sdk.plugin_base import PluginContextProtocol, Segments, segments
 from core.sdk.public_errors import public_error_message
@@ -85,19 +85,21 @@ async def cmd_summarize(client: SciXClient, args: str, context: PluginContextPro
 
     original = f"📝 摘要原文（来源：{abstract.source}）:\n{abstract.text}\n"
     ai       = context.capabilities.ai
-    if ai is None:
+    try:
+        if ai is None:
+            raise AIConfigError("ads_paper AI capability is unavailable")
+        result = await ai.complete("summary", _summary_messages(title, abstract.text))
+    except AIConfigError:
+        # 没给 summary route 配模型（或配置不可用）时，ai.complete 在发请求前就抛出这个错
         lines = [f"📄 论文: {title}\n", original, "💡 提示: 配置 AI summary route 后可生成 AI 摘要"]
         return segments("\n".join(lines))
-
-    try:
-        result = await ai.complete("summary", _summary_messages(title, abstract.text))
-        return segments(
-            f"📄 论文: {title}\n\n🤖 AI 摘要（依据 {abstract.source} 的摘要原文）:\n{result.content}"
-        )
     except Exception as exc:
         error_message = public_error_message(context, exc, component="ads_paper.summarize")
         lines = [f"📄 论文: {title}\n", original, f"❌ AI 摘要生成失败\n{error_message}"]
         return segments("\n".join(lines))
+    return segments(
+        f"📄 论文: {title}\n\n🤖 AI 摘要（依据 {abstract.source} 的摘要原文）:\n{result.content}"
+    )
 
 
 async def cmd_daily(
