@@ -240,7 +240,6 @@ packages = [
 asyncio_mode = "auto"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
-python_classes = ["Test*"]
 python_functions = ["test_*"]
 addopts = "-v --strict-markers --tb=short"
 filterwarnings = [
@@ -250,20 +249,14 @@ markers = [
     "unit: 快速、无外部依赖的单元测试",
     "integration: 多组件协作测试",
     "plugin: 插件测试",
-    "core: 核心模块测试",
     "slow: 慢速测试（>1 秒）",
-    "async: 异步测试",
-    "external: 需要外部依赖（已 mock 可运行）",
 ]
 
 [tool.coverage.run]
 branch = true
 source = ["core", "plugins"]
 omit = [
-    "*/test_*.py",
     "*/__init__.py",
-    "*/conftest.py",
-    "*/venv/*",
 ]
 
 [tool.coverage.report]
@@ -272,7 +265,6 @@ show_missing = true
 exclude_lines = [
     "pragma: no cover",
     "def __repr__",
-    "raise NotImplementedError",
     "if TYPE_CHECKING:",
     "@abstractmethod",
     "if __name__ == .__main__.:",
@@ -303,12 +295,6 @@ ignore = [
     "UP042",  # 保留既有 str/Enum 的字符串显示契约，避免格式清理改变公开输出
     "B008",   # 参数默认值里的函数调用：FastAPI 的 Depends() 就这样写
 ]
-exclude = [
-    ".git",
-    "__pycache__",
-    ".venv",
-    "logs",
-]
 
 [tool.ruff.lint.mccabe]
 # 超过该阈值的函数应按职责拆分，避免入口函数同时承担解析、授权和资源回收。
@@ -324,10 +310,6 @@ follow_imports = "skip"
 files = [
     "core",
     "plugins",
-]
-exclude = [
-    "^tests/",
-    "^build/",
 ]
 
 [[tool.mypy.overrides]]
