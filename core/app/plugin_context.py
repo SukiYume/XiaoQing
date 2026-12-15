@@ -196,7 +196,7 @@ class PluginContextFactory:
             list_plugins=self.app.plugin_manager.list_plugins,
             metrics=self.app.metrics,
             session_manager=self.app.session_manager,
-            channel_id=principal.channel_id,
+            current_channel_id=principal.channel_id,
             channel_groups=tuple(channel_settings.get("default_group_ids", ())),
             current_user_id=principal.user_id if principal.kind == "user" else user_id,
             current_group_id=principal.group_id if principal.kind == "user" else group_id,

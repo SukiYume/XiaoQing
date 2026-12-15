@@ -73,9 +73,10 @@ class PluginContext:
     secret_reader  : Callable[[str], Any] = field(repr=False)
     secret_writer  : Callable[[str, Any], None] = field(repr=False)
     secret_deleter : Callable[[str], bool] = field(repr=False)
-    # 这次回调所在的用户和群；没有对应的用户或群时为 None
+    # 这次回调所在的用户、群和通道；没有对应的用户或群时为 None
     current_user_id: PeerId | None  = None
     current_group_id: PeerId | None = None
+    current_channel_id: str = field(default_factory=current_channel.get)
     principal: PluginPrincipal = field(default_factory=lambda: PluginPrincipal(kind="lifecycle"))
     capabilities: PluginCapabilities = field(default_factory=PluginCapabilities)
     request_id: str | None                         = None
@@ -85,14 +86,8 @@ class PluginContext:
     # 代为执行命令时发起人本人的原话（按先后）；只有命令执行器发起的调用才有。
     request_texts: tuple[str, ...] = ()
     state        : dict[str, Any] = field(default_factory=dict)
-
-    channel_id: str = field(default_factory=current_channel.get)
     # 当前通道配置的默认群，普通调用的 default_groups() 用它
     channel_groups: tuple[PeerId, ...] = ()
-
-    @property
-    def current_channel_id(self) -> str:
-        return self.channel_id
 
     @property
     def services(
@@ -160,7 +155,7 @@ class PluginContext:
             plugin_name  = self.plugin_name,
             initial_data = initial_data,
             timeout      = timeout,
-            channel_id   = self.channel_id,
+            channel_id   = self.current_channel_id,
         )
 
     async def get_session(self) -> "Session | None":
@@ -169,7 +164,7 @@ class PluginContext:
             return None
 
         return await self.session_manager.get(
-            self.current_user_id, self.current_group_id, channel_id=self.channel_id
+            self.current_user_id, self.current_group_id, channel_id=self.current_channel_id
         )
 
     async def update_session(self, callback: Callable[["Session"], Any]) -> Any:
@@ -180,7 +175,7 @@ class PluginContext:
             user_id    = self.current_user_id,
             group_id   = self.current_group_id,
             callback   = callback,
-            channel_id = self.channel_id,
+            channel_id = self.current_channel_id,
         )
 
     async def end_session(self) -> bool:
@@ -188,5 +183,5 @@ class PluginContext:
             return False
 
         return await self.session_manager.delete(
-            self.current_user_id, self.current_group_id, channel_id=self.channel_id
+            self.current_user_id, self.current_group_id, channel_id=self.current_channel_id
         )
