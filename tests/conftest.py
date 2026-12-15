@@ -6,18 +6,16 @@ import logging
 import os
 import sys
 import tomllib
+from collections.abc import Iterator
 from types import SimpleNamespace
-
-from tests.helpers.app_test_support import app as app
+from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 # Windows 上 torch 必须在 numpy 等依赖之前加载（DLL 搜索顺序问题）
 try:
     import torch  # noqa: F401
 except ImportError:
     pass
-from collections.abc import Iterator
-from typing import Any
-from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -26,6 +24,7 @@ from core.sdk.address import channel_context
 from core.sdk.router import CommandRouter
 from core.sdk.session import SessionManager
 from tests.helpers import REPOSITORY_ROOT
+from tests.helpers.app_test_support import app as app
 from tests.helpers.app_test_support import identity_service
 from tests.helpers.app_test_support import logged_lines as logged_lines
 from tests.helpers.app_test_support import restore_logging as restore_logging
@@ -33,10 +32,6 @@ from tests.helpers.app_test_support import temp_app_root as temp_app_root
 from tests.helpers.plugin_manager_test_support import (
     _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
-
-# 子进程和当前测试使用同一项目根路径。
-ROOT = REPOSITORY_ROOT
-sys.path.insert(0, str(ROOT))
 
 # 需要详细日志的测试在自身范围内调整级别。
 logging.getLogger().setLevel(logging.WARNING)
@@ -96,7 +91,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         raise RuntimeError("terminal reporter is required for CI skip enforcement")
     reports  = reporter.stats.get("skipped", ())
     platform = "windows" if os.name == "nt" else "posix"
-    with (ROOT / "tests" / "ci_skip_allowlist.toml").open("rb") as stream:
+    with (REPOSITORY_ROOT / "tests" / "ci_skip_allowlist.toml").open("rb") as stream:
         allowances = tomllib.load(stream)["allow"]
     violations = []
     for report in reports:
