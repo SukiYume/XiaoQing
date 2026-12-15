@@ -86,7 +86,7 @@ async def test_command_and_live_session_recheck_access(dispatcher, policy):
     module = await _session(dispatcher, handler)
     assert await _dispatch(dispatcher, "继续") != segments("secret")
     module.close_session.assert_awaited_once()
-    assert not await dispatcher.session_manager.exists(12345, 67890)
+    assert await dispatcher.session_manager.peek(12345, 67890) is None
     handler.assert_not_awaited()
 
     if "permission" in policy:
@@ -153,7 +153,7 @@ async def test_unexpected_error_is_correlated_and_redacted(dispatcher, caplog, s
     assert logged.fields["component"] == f"dispatcher.{component}"
     assert logged.fields["error"] == "RuntimeError"
     assert canary not in text + caplog.text
-    assert not await dispatcher.session_manager.exists(12345, 67890)
+    assert await dispatcher.session_manager.peek(12345, 67890) is None
 
 
 class TestProcessEventLinearFlow:

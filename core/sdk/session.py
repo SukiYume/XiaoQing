@@ -186,12 +186,6 @@ class SessionManager:
         async with self._view(user_id, group_id, channel_id) as (key, store):
             return store.pop(key, None) is not None
 
-    async def exists(
-        self, user_id: PeerId, group_id: PeerId | None, *, channel_id: str | None = None
-    ) -> bool:
-        async with self._view(user_id, group_id, channel_id) as (key, store):
-            return key in store
-
     async def cleanup_expired(self) -> int:
         removed = 0
         for key in tuple(self._sessions):

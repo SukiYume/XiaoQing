@@ -81,7 +81,6 @@ class TestSessionTimeout:
         manager = SessionManager(default_timeout=10)
         created = await manager.create(1, None, "test")
         session_clock.return_value += 8
-        assert await manager.exists(1, None)
         assert (await manager.peek(1, None)).updated_at == created.updated_at
         refreshed = await manager.get(1, None)
         assert refreshed.updated_at == session_clock.return_value
@@ -139,7 +138,7 @@ class TestSessionTimeout:
         release.set()
         await update_task
         assert await cleanup_task == 0
-        assert await manager.exists(1, 1) is True
+        assert await manager.peek(1, 1) is not None
 
     async def test_update_allows_handler_to_end_its_own_session(self):
         manager = SessionManager()
@@ -149,7 +148,7 @@ class TestSessionTimeout:
             return await manager.delete(1, 1)
 
         assert await manager.update(1, 1, end_session) is True
-        assert await manager.exists(1, 1) is False
+        assert await manager.peek(1, 1) is None
 
 
 class TestSessionTransactions:
@@ -221,13 +220,11 @@ class TestSessionTransactions:
             assert visible is not None and visible.data["value"] == 2
             visible.data["value"] = 999
             assert (await manager.peek(1, 2)).data["value"] == 2
-            assert await manager.exists(1, 2) is True
 
             assert await manager.delete(1, 2) is True
             assert await manager.delete(1, 2) is False
             assert await manager.get(1, 2) is None
             assert await manager.peek(1, 2) is None
-            assert await manager.exists(1, 2) is False
 
             replacement = await manager.create("1", "2", "new", {"value": 3})
             staged_ids.append(replacement.session_id)
@@ -251,7 +248,7 @@ class TestSessionTransactions:
 
         async def delete_then_fail(_session):
             assert await manager.delete(1, 2) is True
-            assert await manager.exists(1, 2) is False
+            assert await manager.peek(1, 2) is None
             raise RuntimeError("after delete")
 
         with pytest.raises(RuntimeError, match="after delete"):
