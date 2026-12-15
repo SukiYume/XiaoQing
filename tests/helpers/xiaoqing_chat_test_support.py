@@ -39,7 +39,7 @@ from tests.helpers.http import PNG_BYTES
 from tests.helpers.plugin_manager_test_support import shipped_commands, shipped_manifest
 from tests.helpers.settings_snapshot import plugin_test_context, principal_in, with_settings_reader
 
-MEMORY_METHODS = tuple(item.callback for item in shipped_manifest("xiaoqing_memory").services)
+_MEMORY_METHODS = tuple(item.callback for item in shipped_manifest("xiaoqing_memory").services)
 
 
 class MemoryHarness:
@@ -60,7 +60,7 @@ class MemoryHarness:
     def service(self, scope: str, caller: str = "xiaoqing_chat") -> SimpleNamespace:
         context = replace(self.context, caller=caller, principal=principal_in(scope))
         calls = {
-            name: partial(getattr(memory_main, name), context=context) for name in MEMORY_METHODS
+            name: partial(getattr(memory_main, name), context=context) for name in _MEMORY_METHODS
         }
         return SimpleNamespace(**calls)
 
@@ -567,7 +567,7 @@ def raw_media_response(content: str) -> AICompletionResult:
 
 
 # 识图路由的调用参数：快速超时、不重试，调用方用 ``vision_route`` 逐项覆盖。
-VISION_ROUTE: dict[str, Any] = {
+_VISION_ROUTE: dict[str, Any] = {
     "models"                : ["vision-test"],
     "timeout_seconds"       : 5,
     "max_retry"             : 0,
@@ -581,7 +581,7 @@ VISION_ROUTE: dict[str, Any] = {
 def make_media_runtime(vision_route: dict[str, Any] | None = None, **media_overrides):
     """经配置加载入口造出识图路由和媒体设置：``vision_route`` 覆盖识图调用参数，其余关键字覆盖媒体设置。"""
 
-    route = {**VISION_ROUTE, **(vision_route or {})}
+    route = {**_VISION_ROUTE, **(vision_route or {})}
     cfg   = load_xiaoqing_chat_config(
         context_config = {"plugins": {"xiaoqing_chat": {"ai": {"routes": {"vision": route}}}}},
         plugin_dir     = Path("absent"),
@@ -596,19 +596,16 @@ def make_media_runtime(vision_route: dict[str, Any] | None = None, **media_overr
     return SimpleNamespace(cfg=cfg)
 
 
-def _vision_ai_service() -> SimpleNamespace:
+@pytest.fixture
+def media_context(tmp_path: Path):
     names  = ("glm-4.6v-flash", "glm-4.6v", "glm-4v-flash", "glm-4.1v-thinking-flash")
     models = tuple(AIModelInfo(name, "zhipu", name, ("text", "image")) for name in names)
-    return SimpleNamespace(
+    vision = SimpleNamespace(
         list_models=lambda route, **kwargs: models,
         complete=AsyncMock(side_effect=AIError("test route call not stubbed")),
     )
-
-
-@pytest.fixture
-def media_context(tmp_path: Path):
     context = chat_context(tmp_path)
     context.plugin_dir.mkdir(parents=True)
     context.data_dir.mkdir(parents=True)
-    context.capabilities = PluginCapabilities(ai=_vision_ai_service())
+    context.capabilities = PluginCapabilities(ai=vision)
     return context

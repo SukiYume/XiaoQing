@@ -22,13 +22,12 @@ from plugins.xiaoqing_life.threads import open_thread
 from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.settings_snapshot import FakeAI, plugin_test_context
 
-SHANGHAI = ZoneInfo("Asia/Shanghai")
 # 和生产一样从 plugin.json 发布的 /life 命令目录；/life 按 Core 由它解析到的子命令分发。
-LIFE_ROOT = shipped_commands("xiaoqing_life", None)[0].catalog
+_LIFE_ROOT = shipped_commands("xiaoqing_life", None)[0].catalog
 
 
 def at(hour: int, minute: int = 0, day: int = 5) -> datetime:
-    return datetime(2026, 11, day, hour, minute, tzinfo=SHANGHAI)
+    return datetime(2026, 11, day, hour, minute, tzinfo=ZoneInfo("Asia/Shanghai"))
 
 
 def new_store(tmp_path: Path) -> LifeStore:
@@ -167,7 +166,7 @@ def make_context(tmp_path: Path, *, ai=None, session=None, plain_card=False, **l
         data_dir     = tmp_path / "data",
         http_session = session,
         capabilities=PluginCapabilities(ai=ai or FakeAI()),
-        get_command_catalog = lambda: (LIFE_ROOT,),
+        get_command_catalog = lambda: (_LIFE_ROOT,),
         request_id          = "req-1",
     )
 

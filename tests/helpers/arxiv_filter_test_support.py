@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import datetime
-import importlib
 import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -20,8 +19,6 @@ import numpy as np
 import pytest
 import requests
 from urllib3.response import HTTPResponse
-
-arxiv_filter_utils = importlib.import_module("plugins.arxiv_filter.utils")
 
 _MONTH_NAMES = (
     "January February March April May June July August September October November December".split()
@@ -90,7 +87,7 @@ def write_knn_model(
     np.save(model_dir / "pos_embeddings.npy", np.array([[1.0, 0.0]], dtype=np.float32))
 
 
-def listing_html(list_date: str, titles: Sequence[str]) -> bytes:
+def _listing_html(list_date: str, titles: Sequence[str]) -> bytes:
     """arXiv astro-ph/new 页面：日期标题加每篇论文的标题和摘要；没有论文时不含 <dl>。"""
 
     day     = datetime.date.fromisoformat(list_date)
@@ -117,7 +114,7 @@ def use_plugin_config(
     config_dir.mkdir(exist_ok=True)
     config_path = config_dir / "config.json"
     config_path.write_text(json.dumps(config), encoding="utf-8")
-    monkeypatch.setattr(arxiv_filter_utils, "__file__", str(config_dir / "utils.py"))
+    monkeypatch.setattr("plugins.arxiv_filter.utils.__file__", str(config_dir / "utils.py"))
     return config_path
 
 
@@ -152,5 +149,5 @@ class ArxivWorld:
         if self.request_error is not None:
             raise self.request_error
         return html_response(
-            body=listing_html(self.list_date, self.titles), content_type="text/html; charset=UTF-8"
+            body=_listing_html(self.list_date, self.titles), content_type="text/html; charset=UTF-8"
         )

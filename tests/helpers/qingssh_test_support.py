@@ -48,8 +48,17 @@ def ssh_session(data):
 async def connected_context(manager: Any):
     """用 Core 的真实会话事务驱动 SSH 命令以及后台作业的提交与回滚。"""
     sessions = SessionManager()
-    seed     = connected_session()
-    key      = (seed.user_id, seed.group_id)
+    seed     = ssh_session(
+        {
+            SessionKeys.STATE        : "connected",
+            SessionKeys.SERVER_NAME  : "srv1",
+            SessionKeys.COMMAND_COUNT: 0,
+            SessionKeys.CWD          : "/initial",
+            SessionKeys.ENV_VARS     : {},
+            SessionKeys.HISTORY      : [],
+        }
+    )
+    key = (seed.user_id, seed.group_id)
     await sessions.create(*key, seed.plugin_name, initial_data=seed.data)
     actions = []
 
@@ -134,19 +143,6 @@ class CommandGateManager:
         if self.output:
             await callback(self.output)
         return 0
-
-
-def connected_session() -> Session:
-    return ssh_session(
-        {
-            SessionKeys.STATE        : "connected",
-            SessionKeys.SERVER_NAME  : "srv1",
-            SessionKeys.COMMAND_COUNT: 0,
-            SessionKeys.CWD          : "/initial",
-            SessionKeys.ENV_VARS     : {},
-            SessionKeys.HISTORY      : [],
-        }
-    )
 
 
 def remote_channel(payload=b"", *, finished=False):
