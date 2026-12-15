@@ -233,15 +233,11 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
 
     def insert_item(self, item: Item, *, action: str | None = None) -> None:
         """插入一个已规范化的条目，时间字段须已是 UTC 文本；给出 ``action`` 时记一条操作日志。"""
-        conn   = self.get_connection()
-        cursor = conn.cursor()
-
-        # 连接上下文统一管理提交与回滚，避免和 sqlite3 隐式事务冲突。
-        with conn:
+        with self.transaction() as conn:
             self._insert_item(conn, item.to_dict())
             if action:
                 self._log_operation_with_cursor(
-                    cursor,
+                    conn.cursor(),
                     user_id   = item.owner_id,
                     action    = action,
                     item_type = item.type.value,
@@ -1302,11 +1298,9 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
 
     def delete_item(self, item_id: str, *, owner_id: str, action: str | None = None) -> bool:
         """软删除一个匹配用户的条目；未匹配时不得触碰其附属数据。给出 ``action`` 时记一条可撤销的删除日志。"""
-        conn   = self.get_connection()
-        cursor = conn.cursor()
-
-        with conn:
-            row = cursor.execute(
+        with self.transaction() as conn:
+            cursor = conn.cursor()
+            row    = cursor.execute(
                 "SELECT type FROM items WHERE id = ? AND owner_id = ? AND deleted = 0",
                 (item_id, owner_id),
             ).fetchone()
@@ -1651,7 +1645,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             raise RuntimeError("undo source log state changed during restore")
 
     def _undo_delete_from_log(
-        self, conn: sqlite3.Connection, cursor: sqlite3.Cursor, owner_id: str, log_row: sqlite3.Row
+        self, cursor: sqlite3.Cursor, owner_id: str, log_row: sqlite3.Row
     ) -> dict[str, Any]:
         action  = str(log_row["action"] or "")
         item_id = str(log_row["item_id"] or "")
@@ -1678,7 +1672,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
 
         collection_restored = False
         item                = None
-        with conn:
+        with self.transaction() as conn:
             if collection and item_id:
                 cursor.execute(
                     """UPDATE event_collections SET deleted = 0, deleted_at = NULL, updated_at = ?
@@ -1741,7 +1735,7 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             return None
         if str(row["action"]).startswith("edit_"):
             return self._undo_edit_from_log(cursor, owner_id, row)
-        return self._undo_delete_from_log(conn, cursor, owner_id, row)
+        return self._undo_delete_from_log(cursor, owner_id, row)
 
     def _undo_edit_from_log(
         self, cursor: sqlite3.Cursor, owner_id: str, row: sqlite3.Row

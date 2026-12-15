@@ -75,8 +75,7 @@ class ReminderRepositoryMixin:
 
     def _update_one(self, sql: str, params: tuple[Any, ...]) -> bool:
         """执行一条按租约限定的 UPDATE，恰好改到一行时为真。"""
-        conn = self.get_connection()
-        with conn:
+        with self.transaction() as conn:
             return conn.execute(sql, params).rowcount == 1
 
     def claim_reminder(self, item_id: str, remind_time: str, *, now: datetime) -> str | None:
@@ -153,8 +152,7 @@ class ReminderRepositoryMixin:
         """原子创建或领取一个持久化调度投递记录，成功时返回租约 token。"""
         token, now_text, lease_text = _open_lease(now)
         delivery_key = self.scheduled_delivery_key(task_name, owner_id, period_key)
-        conn         = self.get_connection()
-        with conn:
+        with self.transaction() as conn:
             conn.execute(
                 """
                 INSERT INTO scheduled_delivery_outbox
@@ -208,8 +206,7 @@ class ReminderRepositoryMixin:
     ) -> bool:
         """仅在调用方仍持有租约时把调度投递标为已发送。"""
         current = _utc_text(datetime.now(UTC))
-        conn    = self.get_connection()
-        with conn:
+        with self.transaction() as conn:
             cursor = conn.execute(
                 """
                 UPDATE scheduled_delivery_outbox
@@ -307,10 +304,9 @@ class ReminderRepositoryMixin:
         allow_future: bool      = False,
     ) -> dict[str, Any]:
         """确认指定条目的未确认提醒，并在需要时物化确认记录。"""
-        conn   = self.get_connection()
-        cursor = conn.cursor()
-        now    = utc_now_iso()
-        with conn:
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            cursor = conn.cursor()
             # 构建 UPDATE 条件
             where_clauses     = ["rl.item_id = ?", "rl.confirmed_at IS NULL"]
             params: list[Any] = [item_id]
@@ -593,8 +589,7 @@ class ReminderRepositoryMixin:
         """删除确认时间早于保留期 ``REMINDER_LOG_RETENTION_DAYS`` 的提醒历史。"""
 
         retention = timedelta(days=PendoConfig.REMINDER_LOG_RETENTION_DAYS)
-        conn = self.get_connection()
-        with conn:
+        with self.transaction() as conn:
             conn.execute(
                 "DELETE FROM reminder_logs WHERE confirmed_at IS NOT NULL AND confirmed_at < ?",
                 (_utc_text(datetime.now(UTC) - retention),),

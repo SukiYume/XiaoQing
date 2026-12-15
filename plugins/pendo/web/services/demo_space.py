@@ -73,9 +73,8 @@ def purge_demo_owner(db: Database, owner_id: str) -> None:
     if not _is_demo_owner(owner_id):
         return
 
-    conn   = db.get_connection()
-    cursor = conn.cursor()
-    with conn:
+    with db.transaction() as conn:
+        cursor = conn.cursor()
         # 先按所有者子查询清除无外键约束的条目附属数据，避免动态占位符上限。
         cursor.execute(
             "DELETE FROM reminder_logs WHERE item_id IN (SELECT id FROM items WHERE owner_id = ?)",
