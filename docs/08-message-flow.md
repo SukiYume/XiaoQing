@@ -249,7 +249,7 @@ agent 执行任务时也会调用命令，入口是 `Dispatcher.run_command_text
 
 生成回复前，聊天插件还会读取两类内容。任何一项没有取到，都按没有处理：
 
-- 通过 `memory.recall` 从 `xiaoqing_memory` 读取这一轮需要的记忆：说话人的页面、群页、相关旧事、小青自己的近况和往事，以及适合现在问起的到期话题。这项读取只访问内存。
+- 通过 `memory.recall` 从 `xiaoqing_memory` 读取这一轮需要的记忆：说话人的页面、群页、相关旧事、小青自己的近况和往事，以及适合现在问起的到期话题。私聊里还经 Pendo 的 `pendo.current_items` 附上这个人当前的待办和日程。整理记忆这一步不调用模型。
 - 通过 `life.turn_context` 从 `xiaoqing_life` 读取和当前话题相关的网上经历、用语与表达。这项读取有时间限制。
 
 回复确认发出、聊天记录保存到磁盘后，消息会通过 `memory.record` 写进统一记忆。
@@ -382,7 +382,7 @@ OneBot 适配器依次尝试以下传输。
 
 插件通过 `context.send_action()` 主动发送，或由定时任务发送的私聊、群聊 Action 由统一发送层确认成功后，Core 会调用 `core.observe_outgoing_action` 服务的提供者（当前为 `xiaoqing_chat`）。插件通过返回值发送的当轮回复不会再调用这个服务。
 
-`xiaoqing_chat` 自己的回复已在回执提交时记下，所以这里会跳过。设置了 `CanonicalAction.sensitive` 的 Action 也不通知观察者，例如 Pendo 登录码，它也不进入事件的暂存队列，直接发送。
+`xiaoqing_chat` 自己的回复已在回执提交时记下，所以这里会跳过。设置了 `CanonicalAction.sensitive` 的 Action 也不通知观察者，例如 Pendo 登录码。
 
 ### 回执
 
@@ -398,7 +398,7 @@ OneBot 适配器依次尝试以下传输。
 
 长消息的第一条就被明确拒绝时，整条算发送失败，后面几条不再发。第一条之后有失败或结果不明的，Core 照样发完其余几条，回执记为未知。发送过程中被取消或出现异常时，已经交给传输的按未知结算，否则回滚。
 
-事件处理期间，插件发出的动作先放进这次事件的暂存队列。**放进队列不算发出**，回执要等队列中的动作实际发送后才结算。`send_with_receipt` 发现动作只是暂存时，不会提前确认。插件发送工具与网络发送使用同一份回执，不会把拆分消息的成功次数算两遍。
+事件处理期间，插件发出的动作先放进这次事件的暂存队列；设置了 `sensitive` 或 `bypass_sink` 的动作不进队列，直接发送（字段见 [API 参考的基础类型](05-api-reference.md#基础类型)）。**放进队列不算发出**，回执要等队列中的动作实际发送后才结算。`send_with_receipt` 发现动作只是暂存时，不会提前确认。插件发送工具与网络发送使用同一份回执，不会把拆分消息的成功次数算两遍。
 
 ---
 
@@ -414,13 +414,13 @@ OneBot 适配器依次尝试以下传输。
 - 同一个人在同一个群里的消息按接纳顺序串行。
 - 不同的人和不同的会话（包括同一个群里的不同人）可以同时处理。
 - 顶层 `inbound_workers` 控制同时处理的事件数。`inbound_queue_size` 提供额外的等待名额，所有通道共享总容量。
-- OneBot 的 `inbound_ws_max_workers` 只限制广播时的并发写入。Telegram 轮询遇到准入拒绝会保留该条更新的偏移量，退避后重试。Webhook 过载返回 HTTP 503。
+- OneBot 的 `inbound_ws_max_workers` 只限制广播时的并发写入。Telegram 轮询遇到准入拒绝会保留该条更新的偏移量，等 1 秒后从这条更新重试。Webhook 过载返回 HTTP 503。
 
 所有通道把消息事件放进队列时，会登记到 `InboundBacklog`。事件开始处理时，就移除这项登记。登记按“会话 + 发送者”分开，只用来提供信息，不影响排队顺序。超过 60 秒的登记不再显示为等待中的消息。声明了 `inbound_backlog` capability 的插件（目前是 `xiaoqing_chat`），处理一条消息时可以查看同一个人后面还排着哪些消息。
 
 ### 主动 WebSocket 队列
 
-主动 WebSocket 也使用共享准入。每个私聊用户、每个群和发送者组合另有 `ws_queue_size` 条等待上限，满时移除该队列最早等待的事件，日志里是 `inbound.queue.full`。
+主动 WebSocket 也使用共享准入。每个私聊用户、每个群和发送者组合另有 `ws_queue_size` 条等待上限，满时移除该队列最早等待的事件，日志里是 `inbound.queue.full`。所有通道共用的容量已满时，主动 WebSocket 丢弃新到的这条事件，记 `ws.event.dropped`。
 
 ### 重复消息
 
@@ -463,7 +463,7 @@ request ID 从哪里来，取决于消息入口：
 
 排查时，要注意几种特殊情况：
 
-- `inbound.handler.failed` 表示一条已接纳的事件处理失败，所有通道共用这个名称。`inbound.queue.full` 表示同一会话排队太多，最早的一条被移除。HTTP 入口队列满时，还会记 `inbound.http.rejected`。
+- `inbound.handler.failed` 表示一条已接纳的事件处理失败，所有通道共用这个名称。`inbound.queue.full` 表示主动 WebSocket 的某个会话排队超过 `ws_queue_size`，最早的一条被移除。`ws.event.dropped` 表示共用容量已满，主动 WebSocket 丢掉了新到的事件。`inbound.http.rejected` 表示 HTTP 入口队列满，返回了 503。
 - 入站事件可能在取消后才返回、被丢弃或遇上停机，结果因此没能发出。这时，回执的回滚记在原事件的 ID 下。
 - 代为执行的命令在发起那一轮的 ID 后加 `.command.<操作 ID>`。每次定时任务运行另有一个 ID，不属于任何请求的行是 `-`。
 
@@ -482,7 +482,7 @@ request ID 从哪里来，取决于消息入口：
 6. 插件的执行 gate、排队情况与 handler 是否正常
 7. OneBot Action 与发送回执是否得到预期结果
 
-要查看运行情况，管理员可以发送 `/metrics`，也可以用 Inbound token 请求 `GET /metrics`。结果包含已记录的插件命令调用次数、耗时、慢调用（超过 5 秒）、错误和成功率，还有运行时间、插件数和命令数，以及平均耗时最长的 5 个插件。它不统计收到的消息总数或队列长度。
+要查看运行情况，管理员可以发送 `/metrics`，也可以用 Inbound token 请求 `GET /metrics`。两者都给出运行时间、已记录的插件命令调用次数、成功率、平均耗时、慢调用（超过 5 秒）、错误数和平均耗时最长的 5 个插件；`GET /metrics` 还多出 `plugins_count` 和 `commands_count`，是有调用记录的插件数和命令数。已加载的插件数在 `GET /health` 的 `plugins_loaded` 里。被执行闸门拒绝或超时的命令不计入指标，指标也不统计收到的消息总数或队列长度。
 
 ---
 
@@ -493,6 +493,7 @@ request ID 从哪里来，取决于消息入口：
 | 阶段 | 文件 |
 |---|---|
 | OneBot HTTP/WS | `core/channels/onebot/server.py` |
+| OneBot 报文与标准事件的转换 | `core/channels/onebot/codec.py` |
 | Telegram | `core/channels/telegram/adapter.py` |
 | Generic HTTP/WS | `core/channels/generic/adapter.py` |
 | ChannelManager | `core/channels/registry.py` |
@@ -507,7 +508,7 @@ request ID 从哪里来，取决于消息入口：
 | 排队消息登记 | `core/sdk/message.py` |
 | 插件加载与执行 | `core/runtime/plugin_manager.py`, `core/runtime/plugin_execution.py`, `core/sdk/execution.py` |
 | 出站回执 | `core/sdk/delivery.py`, `core/app/delivery.py` |
-| 配置快照与 revision | `core/app/config.py` |
+| 配置快照与 revision | `core/runtime/config.py`（`ConfigSnapshot`）, `core/app/config.py` |
 | 日志与 request ID 作用域 | `core/shared/log.py` |
 
 ---

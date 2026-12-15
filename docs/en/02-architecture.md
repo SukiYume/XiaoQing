@@ -40,7 +40,7 @@ flowchart TD
     PC -->|"capabilities"| PL
 ```
 
-`core.shared` provides validation and storage helpers. `core.sdk` uses these helpers and owns the message types, address codec and plugin contracts. `core.channels` uses those contracts to adapt each platform's protocol and to manage admission and queueing. `core.runtime` dispatches messages and runs plugins; account linking and principals live in `core.runtime.identity`. `core.app` assembles these components and coordinates startup and shutdown, and `core.app.config` reads and validates channel settings. Plugins use `core.sdk` and `core.shared`.
+`core.shared` provides config validation, snapshot reading and storage helpers. `core.sdk` uses these helpers and owns the message types, address codec and plugin contracts. `core.channels` uses those contracts to adapt each platform's protocol and to manage admission and queueing. `core.runtime` dispatches messages and runs plugins; account linking and principals live in `core.runtime.identity`. `core.app` assembles these components and coordinates startup and shutdown, and `core.app.config` reads and validates channel settings. Plugins depend only on `core.sdk` and `core.shared`.
 
 ### Accounts, scopes and reply targets
 
@@ -137,7 +137,7 @@ After connecting, XiaoQing sends an online notification to the groups in the cha
 
 The Generic channel lets an external program (a bridge) connect to Core. The bridge sends events to `POST /event` or `/ws` on the channel's `listen` address. Core sends actions back over the same WebSocket, or POSTs them to the channel's `action_url`.
 
-The bridge sends `Authorization: Bearer <inbound_token>`, and a wrong token gets 401. An event's `channel_id` must equal this channel's instance name and its `platform` must be `generic`. Otherwise HTTP returns 400 and the WebSocket closes with 1008. HTTP returns `{"accepted": true}` after the event has been processed, and returns 503 when the queue is full or admission has stopped. The WebSocket accepts one connection at a time, and a second one gets 409.
+The bridge sends `Authorization: Bearer <inbound_token>`, and a wrong token gets 401. An event's `channel_id` must equal this channel's instance name and its `platform` must be `generic`. Otherwise HTTP returns 400 and the WebSocket closes with 1008. HTTP returns `{"accepted": true}` after the event has been processed. It returns 503 when the queue is full or admission has stopped, and the bridge can send the event again later. It returns 500 when processing fails; check the result before sending the event again. The WebSocket accepts one connection at a time, and a second one gets 409.
 
 ```json
 {
@@ -420,7 +420,7 @@ Chat, tasks, and XiaoQing's online life use the same services to read and write 
 flowchart LR
     subgraph Write["Write (memory.record)"]
         W1["xiaoqing_chat\nafter store / reply"]
-        W2["xiaoqing_agent\non task end"]
+        W2["xiaoqing_agent\nend of a turn that did an errand"]
         W3["xiaoqing_life\nafter each tick"]
     end
     subgraph Consolidate["Consolidate (xiaoqing_memory.tick)"]
@@ -597,7 +597,7 @@ Before backing up, syncing, or restoring files, use this table to check which pa
 | Multi-step conversations | SessionManager | Process memory |
 | Runtime logs | Logging system | `logs/` |
 
-Keeping these separate lets you sync code without replacing production data, and back up or restore each type independently. Multi-step conversations exist only in memory, so they aren't kept after a restart. `data_root` changes where plugin data is stored. A relative path starts from the runtime directory. Before you use `--root` or a wheel, read the warning in [Start after installing a wheel](01-getting-started.md#start-after-installing-a-wheel).
+Keeping these separate lets you sync code without replacing production data, and back up or restore each type independently. Multi-step conversations exist only in memory, so they aren't kept after a restart. `data_root` changes where everything under `data/` in the table above is stored. A relative path starts from the runtime directory. Before you use `--root` or a wheel, read the warning in [Start after installing a wheel](01-getting-started.md#start-after-installing-a-wheel).
 
 ---
 

@@ -137,7 +137,7 @@ HTTP 与 WebSocket 入口使用同一套 token 检查、会话键、等待队列
 
 Generic 通道让外部程序（Bridge）接入 Core。Bridge 把事件发到通道 `listen` 地址上的 `POST /event` 或 `/ws`，Core 把动作发回同一条 WebSocket，或 POST 到通道的 `action_url`。
 
-Bridge 要带 `Authorization: Bearer <inbound_token>`，token 不对返回 401。事件的 `channel_id` 必须等于这个通道的实例名，`platform` 必须是 `generic`，否则 HTTP 返回 400，WebSocket 以 1008 关闭。HTTP 在事件处理结束后返回 `{"accepted": true}`；队列满或入口停收时返回 503。WebSocket 同一时间只接受一条连接，再连会得到 409。
+Bridge 要带 `Authorization: Bearer <inbound_token>`，token 不对返回 401。事件的 `channel_id` 必须等于这个通道的实例名，`platform` 必须是 `generic`，否则 HTTP 返回 400，WebSocket 以 1008 关闭。HTTP 在事件处理结束后返回 `{"accepted": true}`；队列满或入口停收时返回 503，可以稍后重发；处理出错时返回 500，结果要先核对，不要原样重发。WebSocket 同一时间只接受一条连接，再连会得到 409。
 
 ```json
 {
@@ -420,7 +420,7 @@ Core 每 15 分钟检查一次要不要上网，并按北京时间在每个整�
 flowchart LR
     subgraph Write["写入 (memory.record)"]
         W1["xiaoqing_chat\n消息落盘 / 回复后"]
-        W2["xiaoqing_agent\n办事结束时"]
+        W2["xiaoqing_agent\n真正办了事的一轮结束时"]
         W3["xiaoqing_life\n定时检查后"]
     end
     subgraph Consolidate["整理 (xiaoqing_memory.tick)"]
@@ -597,7 +597,7 @@ flowchart LR
 | 多轮会话 | SessionManager | 进程内状态 |
 | 运行日志 | 日志系统 | `logs/` |
 
-这些数据分开存放，所以同步代码时可以保留生产数据，也可以分别备份和恢复。多轮会话只在内存里，进程重启后不会保留。`data_root` 会改变插件数据的位置，相对路径从运行目录算起。使用 `--root` 或 wheel 前，先看[安装 wheel 后启动](01-getting-started.md#安装-wheel-后启动)里的提醒。
+这些数据分开存放，所以同步代码时可以保留生产数据，也可以分别备份和恢复。多轮会话只在内存里，进程重启后不会保留。`data_root` 会改变上表里所有 `data/` 下内容的位置，相对路径从运行目录算起。使用 `--root` 或 wheel 前，先看[安装 wheel 后启动](01-getting-started.md#安装-wheel-后启动)里的提醒。
 
 ---
 

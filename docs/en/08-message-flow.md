@@ -249,7 +249,7 @@ When someone directly calls XiaoQing, chat and task handling happen at the same 
 
 Before generating a reply, the chat plugin tries to get two kinds of information. If either isn't available, it continues without it:
 
-- It uses `memory.recall` to get memories for this turn from `xiaoqing_memory`: the speaker's page, group page, related events, what XiaoQing has been doing and remembers, and topics due for a follow-up. These come straight from memory.
+- It uses `memory.recall` to get memories for this turn from `xiaoqing_memory`: the speaker's page, group page, related events, what XiaoQing has been doing and remembers, and topics due for a follow-up. In a private chat it also adds the person's current to-dos and events from Pendo's `pendo.current_items`. Putting the memory together needs no model call.
 - It uses `life.turn_context` to get online experiences, words, and expressions related to the topic from `xiaoqing_life`. This request has a time limit.
 
 After the reply is confirmed as sent and the chat history is saved to disk, `memory.record` adds the message to shared memory.
@@ -382,7 +382,7 @@ Other plugins can send notifications as XiaoQing. The chat plugin needs to see t
 
 When a plugin sends a private or group message through `context.send_action()`, or a scheduled task sends one, Core calls the provider of `core.observe_outgoing_action` (currently `xiaoqing_chat`) after the shared delivery layer confirms success. It doesn't call this service for a reply returned directly by a plugin.
 
-`xiaoqing_chat` already records its own replies when their receipts commit, so it skips them here. Actions with `CanonicalAction.sensitive`, such as Pendo login codes, aren't sent to the observer, and they skip the event's staging queue and are sent directly.
+`xiaoqing_chat` already records its own replies when their receipts commit, so it skips them here. Actions with `CanonicalAction.sensitive`, such as Pendo login codes, aren't sent to the observer either.
 
 ### Receipts
 
@@ -398,7 +398,7 @@ Waiting for confirmation before committing state is called commit-after-ack. One
 
 If the first part of a long message is definitely rejected, the whole message counts as failed and the rest isn't sent. If a later part fails or its result is unknown, Core still sends the remaining parts and the receipt records an unknown result. If sending is cancelled or raises an error, a message already handed to the transport settles as unknown, and any other settles as a rollback.
 
-During an event, actions a plugin sends are first held in that event's staging queue. **Being in the queue doesn't mean a reply has been sent.** The receipt settles only after the queued actions are actually sent. If `send_with_receipt` sees that an action has only been stored, it doesn't confirm the receipt. Plugin helpers and network delivery share the same receipt, so a split message isn't counted as successful more than once.
+During an event, actions a plugin sends are first held in that event's staging queue. Actions with `sensitive` or `bypass_sink` skip the queue and are sent directly (see [Basic types in the API reference](05-api-reference.md#basic-types)). **Being in the queue doesn't mean a reply has been sent.** The receipt settles only after the queued actions are actually sent. If `send_with_receipt` sees that an action has only been stored, it doesn't confirm the receipt. Plugin helpers and network delivery share the same receipt, so a split message isn't counted as successful more than once.
 
 ---
 
@@ -414,13 +414,13 @@ All channels share one scheduler:
 - Messages from the same person in the same group are also handled in order.
 - Different people and different conversations, including different people in the same group, can be processed at the same time.
 - Top-level `inbound_workers` limits concurrent event handling. `inbound_queue_size` adds waiting slots. All channels share that capacity.
-- OneBot `inbound_ws_max_workers` limits concurrent broadcast writes. Telegram polling retries the rejected update at its current offset after a delay. An overloaded webhook returns HTTP 503.
+- OneBot `inbound_ws_max_workers` limits concurrent broadcast writes. Telegram polling waits 1 second and retries the rejected update at its current offset. An overloaded webhook returns HTTP 503.
 
 Every channel adds a message event to `InboundBacklog` when it enters the queue and removes it when processing starts. Entries are separated by conversation and sender. They only provide information and don't affect message order. After 60 seconds, an entry no longer counts as waiting. A plugin that declares the `inbound_backlog` capability (currently `xiaoqing_chat`) can check which messages are still queued from the same person while it handles one.
 
 ### Active WebSocket queues
 
-Active WebSocket uses shared admission and limits waiting events to `ws_queue_size` per private sender or group and sender pair. At capacity it drops the oldest waiting event in that queue and logs `inbound.queue.full`.
+Active WebSocket uses shared admission and limits waiting events to `ws_queue_size` per private sender or group and sender pair. At capacity it drops the oldest waiting event in that queue and logs `inbound.queue.full`. When the capacity shared by all channels is full, active WebSocket drops the newly arrived event and logs `ws.event.dropped`.
 
 ### Duplicate messages
 
@@ -463,7 +463,7 @@ Where the request ID is created depends on how the message arrived:
 
 Keep these special cases in mind:
 
-- `inbound.handler.failed` means an accepted event couldn't be processed. Every channel uses this name. `inbound.queue.full` means too many events were waiting in one conversation, so the oldest was removed. When the HTTP queue is full, `inbound.http.rejected` is logged as well.
+- `inbound.handler.failed` means an accepted event couldn't be processed. Every channel uses this name. `inbound.queue.full` means one active WebSocket conversation had more than `ws_queue_size` waiting events, so the oldest was removed. `ws.event.dropped` means the shared capacity was full and active WebSocket dropped the new event. `inbound.http.rejected` means the HTTP queue was full and the request got 503.
 - An inbound result might return after its event was cancelled, be discarded, or be interrupted by shutdown. If it couldn't be sent, its receipt rollback is logged under the original event's ID.
 - When a command runs on someone's behalf, `.command.<operation-id>` is added to the request ID from the turn that started it. Each scheduled task run gets a new ID. Log lines that don't belong to a request show `-`.
 
@@ -482,7 +482,7 @@ To see the DEBUG entries, add `{"core.channels.onebot.adapter": "DEBUG", "core.c
 6. Are the plugin's execution gate, queue, and handler working?
 7. Did the OneBot action and delivery receipt have the expected result?
 
-Administrators can send `/metrics` to see runtime information, or request `GET /metrics` with the inbound token. It shows how many plugin commands were recorded, their duration, slow calls (over 5 seconds), errors and success rate. It also shows uptime, the number of plugins and commands, and the 5 plugins with the longest average duration. It doesn't count all messages received or show queue lengths.
+Administrators can send `/metrics` to see runtime information, or request `GET /metrics` with the inbound token. Both show uptime, how many plugin commands were recorded, the success rate, the average duration, slow calls (over 5 seconds), errors, and the 5 plugins with the longest average duration. `GET /metrics` also has `plugins_count` and `commands_count`, the number of plugins and commands that have recorded calls. The number of loaded plugins is `plugins_loaded` in `GET /health`. Commands refused by the execution gate or timed out are not counted, and the metrics don't count all messages received or show queue lengths.
 
 ---
 
@@ -493,6 +493,7 @@ If you know which stage has the problem, start with these files:
 | Stage | File |
 |---|---|
 | OneBot HTTP/WS | `core/channels/onebot/server.py` |
+| Converting OneBot payloads to standard events | `core/channels/onebot/codec.py` |
 | Telegram | `core/channels/telegram/adapter.py` |
 | Generic HTTP/WS | `core/channels/generic/adapter.py` |
 | ChannelManager | `core/channels/registry.py` |
@@ -507,7 +508,7 @@ If you know which stage has the problem, start with these files:
 | Record of queued messages | `core/sdk/message.py` |
 | Plugin loading and execution | `core/runtime/plugin_manager.py`, `core/runtime/plugin_execution.py`, `core/sdk/execution.py` |
 | Delivery receipts | `core/sdk/delivery.py`, `core/app/delivery.py` |
-| Configuration snapshot and revision | `core/app/config.py` |
+| Configuration snapshot and revision | `core/runtime/config.py` (`ConfigSnapshot`), `core/app/config.py` |
 | Logging and request-ID scope | `core/shared/log.py` |
 
 ---
