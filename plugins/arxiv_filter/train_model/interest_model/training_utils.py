@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Collection, Mapping, Sequence
 from typing import cast
 
 import numpy as np
@@ -48,24 +47,39 @@ def require_finite(name: str, value: object, *, positive: bool = False) -> None:
         )
 
 
-def resolve_columns(
-    frame: pd.DataFrame,
-    candidates_by_field: Mapping[str, Sequence[str]],
-    *,
-    required_fields: Collection[str],
-    error_prefix: str,
-) -> dict[str, str | None]:
-    """Resolve canonical field names from an ordered set of CSV aliases."""
+# 训练 CSV 每个字段认的列名，按优先级排列；比较时列名只留小写字母和数字
+COLUMN_ALIASES = {
+    "id"      : ("arxivid", "id", "paperid", "articleid"),
+    "title"   : ("title", "papertitle"),
+    "abstract": ("abstract", "summary", "description"),
+    "label"   : ("label", "interest", "target", "y"),
+    "date"    : (
+        "date",
+        "created",
+        "createddate",
+        "submitted",
+        "submissiondate",
+        "published",
+        "publisheddate",
+        "updated",
+        "updateddate",
+        "timestamp",
+    ),
+}
+
+
+def resolve_columns(frame: pd.DataFrame) -> dict[str, str | None]:
+    """按 ``COLUMN_ALIASES`` 找出训练 CSV 里每个字段的列名，找不到的是 None；标题和摘要必须找到。"""
 
     normalized = {
         re.sub(r"[^a-z0-9]", "", str(column).strip().lower()): column for column in frame.columns
     }
     resolved: dict[str, str | None] = {}
-    for field, candidates in candidates_by_field.items():
+    for field, candidates in COLUMN_ALIASES.items():
         match = next((normalized[item] for item in candidates if item in normalized), None)
-        if match is None and field in required_fields:
+        if match is None and field in ("title", "abstract"):
             raise ValueError(
-                f"{error_prefix}。现有列：{list(frame.columns)}，候选：{list(candidates)}"
+                f"无法自动识别列名。现有列：{list(frame.columns)}，候选：{list(candidates)}"
             )
         resolved[field] = match
     return resolved
@@ -205,6 +219,7 @@ def split_dataframe(
 
 
 __all__ = [
+    "COLUMN_ALIASES",
     "best_fbeta_threshold",
     "build_paired_texts",
     "build_title_abstract_texts",

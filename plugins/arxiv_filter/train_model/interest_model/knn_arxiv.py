@@ -160,26 +160,6 @@ TOPIC_KEYWORDS: dict[str, list[str]] = {
 
 
 # =============================================================================
-# 工具函数
-# =============================================================================
-
-
-def resolve_columns(df: pd.DataFrame) -> dict[str, str | None]:
-    return _training.resolve_columns(
-        df,
-        {
-            "id"      : ["arxivid", "id", "paperid"],
-            "title"   : ["title", "papertitle"],
-            "abstract": ["abstract", "summary", "description"],
-            "label"   : ["label", "interest", "target", "y"],
-            "date"    : ["date", "created", "submitted", "published", "updated"],
-        },
-        required_fields = {"title", "abstract"},
-        error_prefix    = "找不到列名",
-    )
-
-
-# =============================================================================
 # Embedding 缓存
 # =============================================================================
 
@@ -424,7 +404,7 @@ class KNNInterestModel:
     # ------------------------------------------------------------------
 
     def fit(self, train_df: pd.DataFrame, embeddings: np.ndarray) -> None:
-        self.columns = resolve_columns(train_df)
+        self.columns = _training.resolve_columns(train_df)
         label_col    = self.columns["label"]
         if label_col is None:
             raise ValueError("训练数据必须包含 label 列（0/1）")
@@ -470,7 +450,7 @@ class KNNInterestModel:
     def select_threshold(
         self, val_df: pd.DataFrame, embeddings: np.ndarray, min_threshold: float
     ) -> tuple[float, float]:
-        cols      = resolve_columns(val_df)
+        cols      = _training.resolve_columns(val_df)
         label_col = cols["label"]
         if label_col is None:
             raise ValueError("验证集必须包含 label 列")
@@ -526,7 +506,7 @@ class KNNInterestModel:
     # ------------------------------------------------------------------
 
     def evaluate(self, df: pd.DataFrame, name: str, embeddings: np.ndarray) -> None:
-        cols      = resolve_columns(df)
+        cols      = _training.resolve_columns(df)
         label_col = cols["label"]
         if label_col is None:
             raise ValueError("评估数据必须包含 label 列")
@@ -605,7 +585,7 @@ def main(config: KNNConfig = CONFIG) -> None:
     _log(f"读取数据: {config.input_path}")
     # arXiv ID 含前导零，禁止 pandas 将其推断为浮点数。
     df      = _training.read_training_csv(config.input_path)
-    columns = resolve_columns(df)
+    columns = _training.resolve_columns(df)
     label_col, title_col, abstract_col = (columns["label"], columns["title"], columns["abstract"])
     if label_col is None:
         raise ValueError("训练模式需要 label 列")

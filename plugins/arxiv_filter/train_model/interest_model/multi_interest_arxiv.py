@@ -88,33 +88,6 @@ class TrainingConfig:
 CONFIG = TrainingConfig()
 
 
-def resolve_columns(df: pd.DataFrame) -> dict[str, str | None]:
-    """自动识别列名。"""
-    return _training.resolve_columns(
-        df,
-        {
-            "id"      : ["arxivid", "id", "paperid", "articleid"],
-            "title"   : ["title", "papertitle"],
-            "abstract": ["abstract", "summary", "description"],
-            "label"   : ["label", "interest", "target", "y"],
-            "date"    : [
-                "date",
-                "created",
-                "createddate",
-                "submitted",
-                "submissiondate",
-                "published",
-                "publisheddate",
-                "updated",
-                "updateddate",
-                "timestamp",
-            ],
-        },
-        required_fields = {"title", "abstract"},
-        error_prefix    = "无法自动识别列名",
-    )
-
-
 # =============================================================================
 # 数学/评估工具
 # =============================================================================
@@ -273,7 +246,7 @@ class MultiInterestArxivModel:
     # ------------------------------------------------------------------
 
     def fit(self, train_df: pd.DataFrame, embeddings: np.ndarray) -> None:
-        columns   = resolve_columns(train_df)
+        columns   = _training.resolve_columns(train_df)
         label_col = columns["label"]
         if label_col is None:
             raise ValueError("训练数据必须包含 label 列，且取值为 0/1。")
@@ -357,7 +330,7 @@ class MultiInterestArxivModel:
     ) -> tuple[float, float]:
         if self.artifacts is None:
             raise RuntimeError("模型尚未训练或加载。")
-        columns   = resolve_columns(val_df)
+        columns   = _training.resolve_columns(val_df)
         label_col = columns["label"]
         if label_col is None:
             raise ValueError("验证集必须包含 label 列。")
@@ -402,7 +375,7 @@ class MultiInterestArxivModel:
         )
         proba = a.classifier.predict_proba(X)[:, 1]
 
-        if resolve_columns(df)["id"] is None:
+        if _training.resolve_columns(df)["id"] is None:
             out.insert(0, "paper_id", np.arange(len(out)))
 
         out["interest_prob"]          = proba
@@ -423,7 +396,7 @@ class MultiInterestArxivModel:
     def evaluate(self, df: pd.DataFrame, name: str, embeddings: np.ndarray) -> None:
         if self.artifacts is None:
             raise RuntimeError("模型尚未训练或加载。")
-        columns   = resolve_columns(df)
+        columns   = _training.resolve_columns(df)
         label_col = columns["label"]
         if label_col is None:
             raise ValueError("评估数据必须包含 label 列。")
@@ -512,7 +485,7 @@ def main(config: TrainingConfig = CONFIG) -> None:
 
     # arXiv ID 含前导零，禁止 pandas 将其推断为浮点数。
     df        = _training.read_training_csv(config.input_path)
-    columns   = resolve_columns(df)
+    columns   = _training.resolve_columns(df)
     label_col = columns["label"]
     if label_col is None:
         raise ValueError("训练模式需要 label 列。")

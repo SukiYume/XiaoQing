@@ -360,25 +360,18 @@ def test_inference_rejects_invalid_runtime_values(
 
 
 def test_interest_column_resolution_preserves_alias_order_and_required_errors():
-    frame = pd.DataFrame(columns=["Paper Title", "Summary", "Target", "Article ID"])
-    aliases = {
-        "id"      : ["arxivid", "articleid"],
-        "title"   : ["title", "papertitle"],
-        "abstract": ["abstract", "summary"],
-        "label"   : ["label", "target"],
+    frame = pd.DataFrame(columns=["Paper Title", "Summary", "Target", "Article ID", "ID"])
+
+    assert interest_utils.resolve_columns(frame) == {
+        "id"      : "ID",
+        "title"   : "Paper Title",
+        "abstract": "Summary",
+        "label"   : "Target",
+        "date"    : None,
     }
 
-    assert interest_utils.resolve_columns(
-        frame, aliases, required_fields={"title", "abstract"}, error_prefix="missing columns"
-    ) == {"id": "Article ID", "title": "Paper Title", "abstract": "Summary", "label": "Target"}
-
-    with pytest.raises(ValueError, match=r"missing columns.*候选：\['abstract', 'summary'\]"):
-        interest_utils.resolve_columns(
-            frame.drop(columns=["Summary"]),
-            aliases,
-            required_fields = {"abstract"},
-            error_prefix    = "missing columns",
-        )
+    with pytest.raises(ValueError, match=r"候选：\['abstract', 'summary', 'description'\]"):
+        interest_utils.resolve_columns(frame.drop(columns=["Summary"]))
 
 
 def test_interest_split_supports_deterministic_random_and_time_policies():
