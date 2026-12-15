@@ -248,7 +248,6 @@ def parse_result(
             kind        = item.get("kind"),
             text        = item.get("text"),
             hours       = item.get("hours"),
-            source      = source,
             counterpart = item.get("counterpart"),
             shared      = shared,
             due_at      = _parse_due(item.get("due"), now) or 0.0,
@@ -285,9 +284,7 @@ def parse_result(
             (actor for actor in speakers if str(actor) == str(item.get("user_id"))), None
         )
         if user_id is not None:
-            loops.append(
-                {"user_id": user_id, "user_name": speakers[user_id], "title": title, "due_at": due}
-            )
+            loops.append({"user_id": user_id, "title": title, "due_at": due})
 
     closed = {str(item) for item in _list(data, "resolved_loops") if str(item) in known_loops}
     # 问起结果是时间过了以后的事；之前聊到它（祝考试顺利）不算问过，到时候照样顺口问
@@ -329,11 +326,7 @@ def _ops(
                 "op"  : "add",
                 "kind": "person.loop",
                 "text": loop["title"],
-                "data": {
-                    "user_id"  : loop["user_id"],
-                    "user_name": loop["user_name"],
-                    "due_at"   : loop["due_at"],
-                },
+                "data": {"user_id": loop["user_id"], "due_at": loop["due_at"]},
             }
         )
     ops.extend({"op": "close", "id": loop_id, "status": "done"} for loop_id in sorted(closed))
@@ -382,9 +375,7 @@ async def extract_life_records(
         known_self, known_loops = await memory_client.self_records(context, chat_id)
         open_self  = known_self if self_enabled else []
         open_loops = (
-            [loop for loop in known_loops if loop.user_id in people and loop.status != "closed"]
-            if loops_enabled
-            else []
+            [loop for loop in known_loops if loop.user_id in people] if loops_enabled else []
         )
         interval       = life_cfg.self_state_extract_interval_seconds
         state_read_due = now - _last_state_read.get(chat_id, 0.0) >= interval

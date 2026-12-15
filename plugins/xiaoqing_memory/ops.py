@@ -154,7 +154,6 @@ def _self_note(
     data: dict[str, Any] = {
         "counterpart" : clip(data_raw.get("counterpart"), 20),
         "origin_scope": scope,
-        "source"      : clip(data_raw.get("source") or "chat", 16),
     }
     known = [
         note

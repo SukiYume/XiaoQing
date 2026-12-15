@@ -493,7 +493,6 @@ def loop_entry(note: Note) -> dict[str, Any]:
         "title"   : note.text,
         "user_id" : scope_user(note.scope) if promise else note.data["person_id"],
         "due_at"  : note.data.get("due_at", 0.0),
-        "status"  : "closed" if note.status != "active" else note.data.get("loop", "open"),
         "surfaced": note.data.get("surfaced", 0),
         "promise" : promise,
         "scope"   : note.scope,

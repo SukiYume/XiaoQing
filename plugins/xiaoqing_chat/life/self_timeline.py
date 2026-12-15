@@ -44,7 +44,6 @@ def new_op(
     kind: Any,
     text: Any,
     hours: Any,
-    source: str,
     counterpart: Any,
     shared: bool,
     due_at: float,
@@ -67,8 +66,7 @@ def new_op(
     except (TypeError, ValueError):
         span = low
     data: dict[str, Any] = {
-        "counterpart": " ".join(str(counterpart or "").split())[:_MAX_NAME_CHARS],
-        "source"     : source[:16],
+        "counterpart": " ".join(str(counterpart or "").split())[:_MAX_NAME_CHARS]
     }
     if kind == "promise" and due_at:
         data["due_at"] = due_at

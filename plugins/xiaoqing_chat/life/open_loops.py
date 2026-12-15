@@ -20,10 +20,9 @@ from .schedule import format_local
 @dataclass(frozen=True)
 class OpenLoop:
     loop_id : str
-    user_id : int
+    user_id : int | str
     title   : str
     due_at  : float
-    status  : str
     surfaced: int
     # 是她答应对方的事（统一记忆里的 self.promise），不是对方提过的事
     promise: bool

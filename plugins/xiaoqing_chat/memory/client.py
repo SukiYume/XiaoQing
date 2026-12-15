@@ -309,10 +309,9 @@ def _self_entry(raw: Mapping[str, Any]) -> SelfEntry:
 def open_loop(raw: Mapping[str, Any]) -> OpenLoop:
     return OpenLoop(
         loop_id  = raw["id"],
-        user_id  = raw["user_id"] or 0,
+        user_id  = raw["user_id"],
         title    = raw["title"],
         due_at   = raw["due_at"],
-        status   = raw["status"],
         surfaced = raw["surfaced"],
         promise  = raw["promise"],
         scope    = raw["scope"],
