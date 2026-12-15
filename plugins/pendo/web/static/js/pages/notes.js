@@ -475,7 +475,7 @@ function renderFilters() {
                 <label for="notes-filter-tag">标签筛选</label>
                 <input id="notes-filter-tag" type="text" placeholder="输入标签，例如：阅读" value="${escapeHtml(_filters.tag)}">
             </div>
-            ${renderFilterSelect({ page: 'notes', key: 'category', label: '分类', options: categoryOptions(), selected: _filters.category, placeholder: '全部分类' })}
+            ${renderFilterSelect({ page: 'notes', key: 'category', label: '分类', options: categoryOptions(), selected: _filters.category })}
             <div class="notes-filter-actions">
                 <button class="btn btn-secondary" id="notes-filter-reset" type="button">重置筛选</button>
             </div>

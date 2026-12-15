@@ -38,7 +38,6 @@ export function buildFormHTML(fields) {
                         name: rawName,
                         options: field.options,
                         selected: value,
-                        placeholder: placeholderText || '请选择',
                         className: `pselect-form pselect-block ${themeClass}`,
                         labelledBy: rawLabelId,
                     });

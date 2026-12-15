@@ -199,9 +199,9 @@ function renderFilters() {
                 <label for="events-filter-keyword">搜索</label>
                 <input id="events-filter-keyword" type="search" placeholder="标题、地点、备注、节点名称" value="${escapeHtml(filters.keyword)}" aria-label="搜索日程">
             </div>
-            ${renderFilterSelect({ page: 'events', key: 'category', label: '分类', options: categoryOptionsList, selected: filters.category, placeholder: '全部分类' })}
-            ${renderFilterSelect({ page: 'events', key: 'kind', label: '事件类型', options: kindOptions, selected: filters.kind, placeholder: '全部事件' })}
-            ${renderFilterSelect({ page: 'events', key: 'reminder', label: '提醒状态', options: reminderOptions, selected: filters.reminder, placeholder: '全部提醒' })}
+            ${renderFilterSelect({ page: 'events', key: 'category', label: '分类', options: categoryOptionsList, selected: filters.category })}
+            ${renderFilterSelect({ page: 'events', key: 'kind', label: '事件类型', options: kindOptions, selected: filters.kind })}
+            ${renderFilterSelect({ page: 'events', key: 'reminder', label: '提醒状态', options: reminderOptions, selected: filters.reminder })}
         </section>`;
 }
 

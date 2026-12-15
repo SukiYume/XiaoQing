@@ -32,13 +32,13 @@ function closeAllCustomSelects(except = null) {
     });
 }
 
+/** 单选下拉框；options 至少有一项。没有 labelledBy 时可访问名称是“请选择”。 */
 export function renderCustomSelect({
     id,
     name = '',
     options,
     selected = '',
     className = '',
-    placeholder = '请选择',
     labelledBy = '',
 }) {
     const normalized  = normalizeOptions(options);
@@ -50,9 +50,8 @@ export function renderCustomSelect({
         normalized.push({ value: keptValue, label: keptValue });
         selectedIndex = normalized.length - 1;
     }
-    if (selectedIndex < 0 && normalized.length) selectedIndex = 0;
-    const current   = normalized[selectedIndex] ?? { value: '', label: placeholder };
-    const disabled  = normalized.length === 0;
+    if (selectedIndex < 0) selectedIndex = 0;
+    const current   = normalized[selectedIndex];
     const triggerId = `${id}-trigger`;
     const panelId   = `${id}-panel`;
 
@@ -72,10 +71,8 @@ export function renderCustomSelect({
     const hiddenInput = name
         ? `<input type="hidden" class="form-input pselect-input" name="${escapeHtml(name)}" value="${escapeHtml(current.value)}">`
         : '';
-    const rootClasses = `pselect${className ? ` ${escapeHtml(className)}` : ''}${disabled ? ' pselect-disabled' : ''}`;
-    const accessibleName = labelledBy
-        ? ` aria-labelledby="${escapeHtml(labelledBy)}"`
-        : ` aria-label="${escapeHtml(placeholder)}"`;
+    const rootClasses    = `pselect${className ? ` ${escapeHtml(className)}` : ''}`;
+    const accessibleName = labelledBy ? ` aria-labelledby="${escapeHtml(labelledBy)}"` : ' aria-label="请选择"';
 
     return `
         <div class="${rootClasses}" id="${escapeHtml(id)}" data-value="${escapeHtml(current.value)}">
@@ -84,11 +81,10 @@ export function renderCustomSelect({
                  id="${escapeHtml(triggerId)}"
                  type="button"
                  role="combobox"
-                 tabindex="${disabled ? '-1' : '0'}"
+                 tabindex="0"
                  aria-haspopup="listbox"
                  aria-expanded="false"
-                 aria-controls="${escapeHtml(panelId)}"
-                 aria-disabled="${disabled ? 'true' : 'false'}"${disabled ? ' disabled' : ''}${accessibleName}>
+                 aria-controls="${escapeHtml(panelId)}"${accessibleName}>
                 <span class="pselect-label">${escapeHtml(current.label)}</span>
                 ${CHEVRON_SVG}
             </button>
@@ -101,7 +97,7 @@ export function renderCustomSelect({
 }
 
 /** 筛选栏里带标签的下拉框，编号和类名由页面前缀 page 与 key 生成（如 events-filter-category）。 */
-export function renderFilterSelect({ page, key, label, options, selected, placeholder }) {
+export function renderFilterSelect({ page, key, label, options, selected }) {
     const id = `${page}-filter-${key}`;
     return `
         <div class="${page}-filter-field">
@@ -111,7 +107,6 @@ export function renderFilterSelect({ page, key, label, options, selected, placeh
                 options,
                 selected,
                 className: `pselect-block pselect-theme-${page}`,
-                placeholder,
                 labelledBy: `${id}-label`,
             })}
         </div>`;
@@ -148,7 +143,6 @@ export function initCustomSelects(container, callbacks = {}) {
 
         const optionNodes = [...panel.querySelectorAll('.pselect-option')];
         selectEl.dataset.initialized = 'true';
-        if (!optionNodes.length) return;
 
         const markActive = (optionEl) => {
             optionNodes.forEach((option) => {

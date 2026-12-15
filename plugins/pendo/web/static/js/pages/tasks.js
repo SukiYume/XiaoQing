@@ -375,9 +375,9 @@ function renderFilters() {
                 <label for="tasks-filter-search">搜索</label>
                 <input id="tasks-filter-search" type="search" placeholder="标题、备注、分类" value="${escapeHtml(_filters.search)}" aria-label="搜索待办">
             </div>
-            ${renderFilterSelect({ page: 'tasks', key: 'plan', label: '计划日期', options: PLAN_FILTER_OPTIONS, selected: _filters.plan, placeholder: '全部计划日期' })}
-            ${renderFilterSelect({ page: 'tasks', key: 'category', label: '分类', options: categoryOptions(), selected: _filters.category, placeholder: '全部分类' })}
-            ${renderFilterSelect({ page: 'tasks', key: 'status', label: '状态', options: STATUS_FILTER_OPTIONS, selected: _filters.status, placeholder: '全部状态' })}
+            ${renderFilterSelect({ page: 'tasks', key: 'plan', label: '计划日期', options: PLAN_FILTER_OPTIONS, selected: _filters.plan })}
+            ${renderFilterSelect({ page: 'tasks', key: 'category', label: '分类', options: categoryOptions(), selected: _filters.category })}
+            ${renderFilterSelect({ page: 'tasks', key: 'status', label: '状态', options: STATUS_FILTER_OPTIONS, selected: _filters.status })}
             ${
                 showCustomRange
                     ? `
