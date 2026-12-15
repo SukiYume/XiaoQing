@@ -101,6 +101,35 @@ _DISABLED_OPTIONS   = frozenset(name for names, _ in _DISABLED_OPTION_MESSAGES f
 _PAGE_ACTIONS       = frozenset({"t", "m", "c"})
 _NUMERIC_ID_ACTIONS = frozenset({"c", "r"})
 
+_HELP_TEXT = """A岛匿名版 (adnmb) v2.0.0
+══════════════════════════
+
+📖 浏览功能:
+  -t, --timeline      查看时间线
+  -f, --forumlist     查看板块列表
+  -m, --showforum     查看板块内容
+  -c, --chuan         查看串内容
+  -r, --ref           查看单条回复
+
+📌 订阅功能:
+  feed list [-p 页码]  查看订阅列表
+  feed add <串号>      添加订阅
+  feed del <串号>      删除订阅
+
+⚙️ 通用选项:
+  -p, --page          指定页码 (默认 1)，仅配合 -t/-m/-c 和 feed list
+  -h, --help          显示帮助
+
+📝 使用示例:
+  /adnmb -t                 查看时间线第一页
+  /adnmb -t -p 2            查看时间线第二页
+  /adnmb -f                 查看所有板块
+  /adnmb -m 综合版1         查看综合版1
+  /adnmb -c 12345678        查看指定串
+  /adnmb feed add 12345678  订阅指定串
+
+⚠️ 用户功能 (登录/回复等) 已禁用"""
+
 
 def _read_value_options(parsed: ParsedArgs) -> tuple[dict[str, str], str | None]:
     """读取必须带值的选项，并识别通用解析器产生的无值标记。"""
@@ -314,33 +343,3 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     if not post:
         return segments("该回复不存在")
     return await format_posts([post], client)
-
-
-_HELP_TEXT = """A岛匿名版 (adnmb) v2.0.0
-══════════════════════════
-
-📖 浏览功能:
-  -t, --timeline      查看时间线
-  -f, --forumlist     查看板块列表
-  -m, --showforum     查看板块内容
-  -c, --chuan         查看串内容
-  -r, --ref           查看单条回复
-
-📌 订阅功能:
-  feed list [-p 页码]  查看订阅列表
-  feed add <串号>      添加订阅
-  feed del <串号>      删除订阅
-
-⚙️ 通用选项:
-  -p, --page          指定页码 (默认 1)，仅配合 -t/-m/-c 和 feed list
-  -h, --help          显示帮助
-
-📝 使用示例:
-  /adnmb -t                 查看时间线第一页
-  /adnmb -t -p 2            查看时间线第二页
-  /adnmb -f                 查看所有板块
-  /adnmb -m 综合版1         查看综合版1
-  /adnmb -c 12345678        查看指定串
-  /adnmb feed add 12345678  订阅指定串
-
-⚠️ 用户功能 (登录/回复等) 已禁用"""

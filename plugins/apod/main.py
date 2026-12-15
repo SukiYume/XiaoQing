@@ -72,6 +72,23 @@ OFFER_DETAIL_CHARS  = 2000
 OFFER_CAPTION_CHARS = 200
 OFFER_FRESH_SECONDS = 24 * 3600
 
+_HELP_TEXT = """
+🌌 **每日一天文图 (APOD)**
+
+**基本用法:**
+• /apod - 获取今日天文图片
+• /apod help - 显示帮助信息
+
+**功能特点:**
+✨ 自动获取 NASA 每日天文图片
+📷 支持图片自动下载与缓存
+📝 提供图片说明和描述
+🎬 支持视频链接展示
+🛡️ HTTPS、主机、响应字节、MIME 与图片像素受限校验
+
+输入 /apod 获取今日天文美图
+""".strip()
+
 
 def _require_allowed_url(url: str, allowed_hosts: set[str]) -> str:
     """只允许抓取 HTTPS 且主机在白名单内的地址。"""
@@ -339,24 +356,6 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         visible_command = bounded_external_text(raw_args, max_chars=32, default="未知")
         return segments(f"未知命令: {visible_command}\n输入 /apod help 查看帮助")
     return await _fetch_today(context, offer_scopes=())
-
-
-_HELP_TEXT = """
-🌌 **每日一天文图 (APOD)**
-
-**基本用法:**
-• /apod - 获取今日天文图片
-• /apod help - 显示帮助信息
-
-**功能特点:**
-✨ 自动获取 NASA 每日天文图片
-📷 支持图片自动下载与缓存
-📝 提供图片说明和描述
-🎬 支持视频链接展示
-🛡️ HTTPS、主机、响应字节、MIME 与图片像素受限校验
-
-输入 /apod 获取今日天文美图
-""".strip()
 
 
 # ============================================================

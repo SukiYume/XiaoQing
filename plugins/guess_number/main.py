@@ -213,6 +213,23 @@ def _parse_session_input(text: str, root: CommandCatalogNode | None) -> int | Se
     return int(normalized)
 
 
+def _get_rating(attempts: int, max_attempts: int) -> str:
+    """按已用机会比例给出稳定评价。"""
+
+    if attempts == 1:
+        return "🏆 难以置信！一发入魂！"
+    ratio = attempts / max_attempts
+    if ratio <= 0.3:
+        return "⭐⭐⭐⭐⭐ 太厉害了！"
+    if ratio <= 0.5:
+        return "⭐⭐⭐⭐ 表现优秀！"
+    if ratio <= 0.7:
+        return "⭐⭐⭐ 不错哦~"
+    if ratio <= 0.9:
+        return "⭐⭐ 还可以更好！"
+    return "⭐ 险胜！"
+
+
 async def handle_session(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """在框架的单会话事务内处理一次状态查询或数字猜测。"""
 
@@ -269,20 +286,3 @@ async def handle_session(request: PluginRequest, context: PluginContextProtocol)
         maximum = session["max"] = guess - 1
         hint = "📉 太大了！"
     return segments(f"{hint}\n剩余次数: {remaining}\n当前范围: {minimum}-{maximum}")
-
-
-def _get_rating(attempts: int, max_attempts: int) -> str:
-    """按已用机会比例给出稳定评价。"""
-
-    if attempts == 1:
-        return "🏆 难以置信！一发入魂！"
-    ratio = attempts / max_attempts
-    if ratio <= 0.3:
-        return "⭐⭐⭐⭐⭐ 太厉害了！"
-    if ratio <= 0.5:
-        return "⭐⭐⭐⭐ 表现优秀！"
-    if ratio <= 0.7:
-        return "⭐⭐⭐ 不错哦~"
-    if ratio <= 0.9:
-        return "⭐⭐ 还可以更好！"
-    return "⭐ 险胜！"

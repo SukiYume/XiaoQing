@@ -55,7 +55,7 @@ def _is_bounded_text(value: str, max_chars: int) -> bool:
 
 
 def _parse_choice_tokens(tokens: list[str]) -> tuple[list[str], int, bool]:
-    """扫描位置参数及 `-n`、`-u`、`--` 状态，不再执行第二次分词。"""
+    """从分好的词里取出位置参数、``-n`` 的数量和 ``-u``；``--`` 之后的词都算位置参数。"""
     positional: list[str]  = []
     count     : int | None = None
     unique                 = False
@@ -141,7 +141,7 @@ def _format_choice_result(question: str, choices: list[str], total_options: int)
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
-    """插件命令入口；统一入口形参保留，正文只回显已验证的文本。"""
+    """插件命令入口；回复只回显已验证的问题和选项。"""
     try:
         question, options, choice_count, unique = _parse_choice_args(
             request.args, get_context_command_root(context, "choice.choice")

@@ -506,7 +506,7 @@ async def _run_chat_query(query: str, context: PluginContextProtocol) -> Segment
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
-    """处理框架命令；`command` 保留为统一插件入口契约。"""
+    """``/chat <问题>`` 把问题交给 Coze；``/chat help`` 显示帮助。"""
     query = request.args.strip()
     if not query:
         return segments("💬 请输入要对话的内容\n\n用法: /chat <你的问题>")

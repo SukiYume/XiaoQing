@@ -307,7 +307,7 @@ def _get_proxy(context: PluginContextProtocol) -> str | None:
 
 
 def _get_user_id(context: PluginContextProtocol) -> str:
-    """读取显式配置的目标用户 ID，并兼容正整数。"""
+    """读取配置的目标用户 ID，字符串或正整数都可以。"""
 
     value = _get_config(context).get("user_id")
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:

@@ -374,7 +374,7 @@ def _render_direct_query(
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
-    """处理列表、单源查询和增量预览；入口形参遵循统一插件契约。"""
+    """处理列表、单源查询和增量预览。"""
     query = _parse_request(request.args, get_context_command_root(context, "chime.chime"))
     if query is None:
         return segments(f"参数格式错误\n{HELP_TEXT}")
