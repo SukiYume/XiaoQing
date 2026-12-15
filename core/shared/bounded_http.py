@@ -32,6 +32,26 @@ _CHARSET                  = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
 _CROSS_ORIGIN_HEADER_ALLOWLIST = frozenset(
     {"accept", "accept-encoding", "accept-language", "range", "referer", "user-agent"}
 )
+# 公开地址抓取（``fetch_public_*``）允许的协议、默认端口、跳数、正文和时限上限，
+# 以及透明代理的假 DNS 地址段。
+ALLOWED_SCHEMES                      = {"http", "https"}
+DEFAULT_PORTS                        = {"http": 80, "https": 443}
+MAX_REDIRECTS                        = 3
+MAX_RESPONSE_BYTES                   = 2 * 1024 * 1024
+REQUEST_TIMEOUT_SECONDS              = 10
+_TRANSPARENT_PROXY_FAKE_DNS_NETWORKS = (
+    ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.ip_network("fdfe:dcba:9876::/48"),
+)
+
+MAX_PROXY_URL_CHARS = 2_048
+# 抓取普通网页时冒充桌面 Chrome 的 User-Agent，供各插件共用；明确要求客户端自报身份的
+# 站点（例如维基）不用它。
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/136.0.0.0 Safari/537.36"
+)
 
 
 class BoundedHttpError(RuntimeError):
@@ -57,6 +77,14 @@ class HttpStatusError(BoundedHttpError):
 
 
 class RedirectPolicyError(BoundedHttpError):
+    pass
+
+
+class UnsafeUrlError(ValueError):
+    pass
+
+
+class SafeHttpError(RuntimeError):
     pass
 
 
@@ -333,11 +361,11 @@ def _origin_from_url(url: str) -> tuple[str, str, int]:
         raise RedirectPolicyError("invalid request URL") from exc
     scheme = parsed.scheme.casefold()
     host   = _canonical_host(parsed.hostname)
-    if scheme not in {"http", "https"} or not host:
+    if scheme not in ALLOWED_SCHEMES or not host:
         raise RedirectPolicyError("request URL must be absolute HTTP(S)")
     if parsed.username is not None or parsed.password is not None:
         raise RedirectPolicyError("request URL userinfo is not allowed")
-    return scheme, host, port or (443 if scheme == "https" else 80)
+    return scheme, host, port or DEFAULT_PORTS[scheme]
 
 
 def _redirect_target(
@@ -691,34 +719,6 @@ def validate_bounded_xml(
     return body
 
 
-ALLOWED_SCHEMES                      = {"http", "https"}
-DEFAULT_PORTS                        = {"http": 80, "https": 443}
-MAX_REDIRECTS                        = 3
-MAX_RESPONSE_BYTES                   = 2 * 1024 * 1024
-REQUEST_TIMEOUT_SECONDS              = 10
-_TRANSPARENT_PROXY_FAKE_DNS_NETWORKS = (
-    ipaddress.ip_network("198.18.0.0/15"),
-    ipaddress.ip_network("fdfe:dcba:9876::/48"),
-)
-
-MAX_PROXY_URL_CHARS = 2_048
-# 抓取普通网页时冒充桌面 Chrome 的 User-Agent，供各插件共用；明确要求客户端自报身份的
-# 站点（例如维基）不用它。
-BROWSER_USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/136.0.0.0 Safari/537.36"
-)
-
-
-class UnsafeUrlError(ValueError):
-    pass
-
-
-class SafeHttpError(RuntimeError):
-    pass
-
-
 def validated_proxy_url(value: object, *, allow_path: bool = False) -> str:
     """按长度、协议、端口、主机和路径规则检查代理地址，接纳有效凭据。原值原样返回；错误消息与异常链均隐藏地址，避免泄露其中的口令。"""
 
@@ -1024,6 +1024,20 @@ async def fetch_public_redirect(
     return response.url if response else None
 
 
+def _check_content_range(header: str, requested: tuple[int, int], size: int) -> None:
+    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", header)
+    if match:
+        first, last, total = map(int, match.groups())
+        if (
+            first == requested[0]
+            and last == min(requested[1], total - 1)
+            and first <= last
+            and size == last - first + 1
+        ):
+            return
+    raise SafeHttpError("invalid byte range response")
+
+
 async def fetch_public_bytes(
     url: str,
     *,
@@ -1073,17 +1087,3 @@ async def fetch_public_bytes(
         status                           = 206 if byte_range else 200,
         read                             = read,
     )
-
-
-def _check_content_range(header: str, requested: tuple[int, int], size: int) -> None:
-    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", header)
-    if match:
-        first, last, total = map(int, match.groups())
-        if (
-            first == requested[0]
-            and last == min(requested[1], total - 1)
-            and first <= last
-            and size == last - first + 1
-        ):
-            return
-    raise SafeHttpError("invalid byte range response")
