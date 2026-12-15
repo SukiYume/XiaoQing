@@ -159,14 +159,13 @@ def ledger_filters(
         transaction_type, LEDGER_TRANSACTION_TYPES, "transaction_type"
     )
     minimum_cents, maximum_cents = amount_range_cents(amount_min, amount_max)
-    # 数据库的金额筛选按元收值，自己再换成分
     filters = {
         "transaction_type"    : transaction_type,
         "account_name"        : clean_optional_text(account_name),
         "counter_account_name": clean_optional_text(counter_account_name),
         "merchant"            : clean_optional_text(merchant),
-        "amount_min"          : minimum_cents / 100 if minimum_cents is not None else None,
-        "amount_max"          : maximum_cents / 100 if maximum_cents is not None else None,
+        "amount_min_cents"    : minimum_cents,
+        "amount_max_cents"    : maximum_cents,
     }
     return {key: value for key, value in filters.items() if value is not None}
 

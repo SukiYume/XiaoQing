@@ -24,7 +24,6 @@ from ..utils.time_utils import (
 )
 from ..utils.validators import (
     EVENT_COLLECTION_FIELDS,
-    ledger_amount_filter_to_cents,
     normalize_event_collection_fields,
     sanitize_search_keyword,
 )
@@ -1195,12 +1194,12 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             )
             where.append(condition)
             params.extend(keyword_params)
-        if "amount_min" in filters:
+        if "amount_min_cents" in filters:
             where.append("amount_cents >= ?")
-            params.append(ledger_amount_filter_to_cents(filters["amount_min"]))
-        if "amount_max" in filters:
+            params.append(filters["amount_min_cents"])
+        if "amount_max_cents" in filters:
             where.append("amount_cents <= ?")
-            params.append(ledger_amount_filter_to_cents(filters["amount_max"]))
+            params.append(filters["amount_max_cents"])
 
     def get_all_items(self, owner_id: str, filters: dict[str, Any] | None = None) -> list[Item]:
         """读取完整过滤结果。"""
