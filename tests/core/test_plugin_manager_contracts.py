@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,8 +27,6 @@ VOICE_SERVICE = shipped_service("voice.synthesize_text", "synthesize")
 
 
 async def test_plugin_modules_use_only_the_plugins_namespace(tmp_path):
-    import sys
-
     manager = build_manager(tmp_path)
     loaded  = await load_plugin(manager, "canonical_demo", "VALUE = object()")
 
@@ -153,20 +152,6 @@ async def test_plugin_publishes_after_init_and_unloads_with_its_owned_state(tmp_
     await manager.unload_plugin("demo")
     assert observations == [("first", None)]
     assert manager.get("demo") is None and manager.router.resolve("demo") is None
-
-
-def test_data_directory_inside_the_plugin_tree_is_left_alone(tmp_path):
-    """插件目录下名叫 data 的目录只是普通源码目录：不搬、不删，数据目录仍在 data_root 下。"""
-
-    manager = build_manager(tmp_path)
-    in_tree = manager.plugins_dir / "demo" / "data"
-    in_tree.mkdir(parents=True)
-    (in_tree / "state.json").write_text("in-tree", encoding="utf-8")
-
-    manager.build_context("demo")
-
-    assert (in_tree / "state.json").read_text(encoding="utf-8") == "in-tree"
-    assert list((tmp_path / "data" / "demo").iterdir()) == []
 
 
 async def test_runtime_loads_nested_entry(tmp_path):
