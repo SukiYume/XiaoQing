@@ -80,7 +80,7 @@ class FakeRunner:
         prompt: str,
         thread_id: str | None,
         job: Any,
-        artifact_dir: Path | None = None,
+        artifact_dir: Path,
     ) -> CodexRunResult:
         self.calls.append((job.label, prompt, thread_id))
         if "block" in prompt:
@@ -94,7 +94,7 @@ class FakeRunner:
         if job.cancel_event.is_set():
             return CodexRunResult(None, thread_id, "cancelled", cancelled=True)
         await asyncio.sleep(0)
-        if self.artifact_name and artifact_dir is not None:
+        if self.artifact_name:
             artifact_dir.mkdir(parents=True, exist_ok=True)
             (artifact_dir / self.artifact_name).write_bytes(PNG_BYTES)
         return CodexRunResult(
