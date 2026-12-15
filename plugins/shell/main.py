@@ -88,7 +88,7 @@ def _get_terminal_settings(context: PluginContextProtocol) -> TerminalSettings:
         return TerminalSettings(backend=_TERMINAL_DIRECT)
     if normalized_backend != _TERMINAL_GIT_BASH:
         return TerminalSettings(
-            backend=normalized_backend, error="terminal.backend 必须是 direct 或 git-bash"
+            backend=_TERMINAL_DIRECT, error="terminal.backend 必须是 direct 或 git-bash"
         )
 
     executable = raw.get("executable")
@@ -100,11 +100,7 @@ def _get_terminal_settings(context: PluginContextProtocol) -> TerminalSettings:
 
 
 def _terminal_label(settings: TerminalSettings) -> str:
-    if settings.backend == _TERMINAL_GIT_BASH:
-        return "Git Bash"
-    if settings.backend == _TERMINAL_DIRECT:
-        return "直接执行"
-    return settings.backend
+    return "Git Bash" if settings.backend == _TERMINAL_GIT_BASH else "直接执行"
 
 
 def _terminal_error_message(reason: str) -> str:
@@ -130,7 +126,7 @@ def _get_whitelist(context: PluginContextProtocol) -> set[str]:
     entries    = config.get("whitelist")
     custom_set = (
         {_normalize_command_name(item) for item in entries if isinstance(item, str)} - {""}
-        if isinstance(entries, (list, tuple, set, frozenset))
+        if isinstance(entries, (list, tuple))
         else set()
     )
     mode = config.get("whitelist_mode", "replace")
@@ -277,20 +273,17 @@ def _validate_command(cmd_line: str, executable: str, context: PluginContextProt
     return None
 
 
-def _prepare_execution_args(
+def _execution_args(
     cmd_line: str, cmd_args: list[str], settings: TerminalSettings
-) -> tuple[list[str] | None, str | None]:
-    """按配置选择直接执行或无 profile 的 Git Bash 单命令执行。"""
+) -> list[str] | None:
+    """按已校验的终端配置选择直接执行或无 profile 的 Git Bash 单命令执行；找不到 Git Bash 时返回 ``None``。"""
 
-    if settings.error:
-        return None, settings.error
     if settings.backend == _TERMINAL_DIRECT:
-        return cmd_args, None
-
+        return cmd_args
     executable = shutil.which(settings.executable)
     if executable is None:
-        return None, "找不到配置的 Git Bash 可执行文件"
-    return [executable, "--noprofile", "--norc", "-c", cmd_line], None
+        return None
+    return [executable, "--noprofile", "--norc", "-c", cmd_line]
 
 
 def _command_not_found_message(command: str) -> str:
@@ -353,9 +346,11 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return command_result(f"❌ 拒绝执行: {error}", "error")
 
     terminal = _get_terminal_settings(context)
-    execution_args, terminal_error = _prepare_execution_args(cmd_line, cmd_args, terminal)
+    if terminal.error:
+        return command_result(_terminal_error_message(terminal.error), "error")
+    execution_args = _execution_args(cmd_line, cmd_args, terminal)
     if execution_args is None:
-        return command_result(_terminal_error_message(terminal_error or "未知配置错误"), "error")
+        return command_result(_terminal_error_message("找不到配置的 Git Bash 可执行文件"), "error")
 
     log.info(LogEvent("command.run", status="started", payload=cmd_line))
     timeout = _get_timeout(context)
