@@ -357,11 +357,6 @@ class CodexQueueManager:
         queue        = self.queues.setdefault(session.label, deque())
         job_metadata = dict(metadata or {})
         queued_count = sum(1 for queued in queue if not queued.metadata.get("queue_overhead"))
-        if len(queue) >= self.config.emergency_queue_limit:
-            raise RuntimeError(
-                f"会话 {session.label} 达到进程保护紧急队列上限 "
-                f"{self.config.emergency_queue_limit}。"
-            )
         if disk_usage_bytes >= self.config.emergency_disk_bytes:
             raise RuntimeError("Codex 数据目录达到紧急磁盘保护阈值，请清理制品或提高配置。")
         if queued_count >= self.config.per_session_queue_limit:

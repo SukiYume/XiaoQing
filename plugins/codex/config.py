@@ -53,7 +53,6 @@ class CodexPluginConfig:
     session_ttl_days         : int
     artifact_retention_days  : int
     emergency_disk_bytes     : int
-    emergency_queue_limit    : int
 
 
 def _text(raw: Mapping[str, Any], key: str, default: str, maximum: int = 32_768) -> str:
@@ -101,10 +100,6 @@ def load_plugin_config(settings: PluginSettingsSnapshot, *, data_dir: Path) -> C
     protected   = {arxiv_label, *_texts(raw, "protected_sessions")}
     if invalid := [label for label in protected if not re.fullmatch(LABEL_PATTERN, label)]:
         raise ValueError(f"plugins.codex 的会话名不合法：{'、'.join(invalid)}")
-    per_session_queue_limit = _integer(raw, "per_session_queue_limit", 10, 1, 1_000)
-    emergency_queue_limit   = max(
-        per_session_queue_limit, _integer(raw, "emergency_queue_limit", 1_000, 10, 10_000)
-    )
     max_image_bytes       = _integer(raw, "max_image_bytes", 20 * 1024**2, 64 * 1024, 100 * 1024**2)
     max_image_total_bytes = max(
         max_image_bytes,
@@ -117,7 +112,7 @@ def load_plugin_config(settings: PluginSettingsSnapshot, *, data_dir: Path) -> C
         default_cwd=default_cwd,
         allowed_cwd_roots=_texts(raw, "allowed_cwd_roots") or (default_cwd,),
         max_parallel_jobs=_integer(raw, "max_parallel_jobs", 2, 1, 64),
-        per_session_queue_limit=per_session_queue_limit,
+        per_session_queue_limit=_integer(raw, "per_session_queue_limit", 10, 1, 1_000),
         max_prompt_chars=_integer(raw, "max_prompt_chars", 200_000, 1_000, 1_000_000),
         spawn_timeout_seconds=_integer(raw, "spawn_timeout_seconds", 30, 1, 120),
         job_timeout_seconds=_integer(raw, "job_timeout_seconds", 3_600, 30, 604_800),
@@ -150,5 +145,4 @@ def load_plugin_config(settings: PluginSettingsSnapshot, *, data_dir: Path) -> C
         emergency_disk_bytes    = _integer(
             raw, "emergency_disk_bytes", 10 * 1024**3, 64 * 1024**2, 1024**4
         ),
-        emergency_queue_limit=emergency_queue_limit,
     )

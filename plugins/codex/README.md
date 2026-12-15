@@ -119,7 +119,6 @@ Bot 管理员可以在私聊或群聊里，把编程任务交给 Bot 主机上�
 | --- | --- | --- | --- | --- |
 | 队列 | `max_parallel_jobs` | 2 | 1～64 | 全局同时执行的任务数 |
 | 队列 | `per_session_queue_limit` | 10 | 1～1000 | 每个会话的排队上限，arXiv 摘要的初始化任务不计入 |
-| 队列 | `emergency_queue_limit` | 1000 | 10～10000 | 防止队列异常增长的上限，取它和 `per_session_queue_limit` 中较大的一个 |
 | 提示 | `max_prompt_chars` | 200000 | 1000～1000000 | 每个用户任务或插件内部任务最多多少字符 |
 | 进程 | `spawn_timeout_seconds` | 30 | 1～120 | 启动 CLI 最多等待多少秒 |
 | 进程 | `job_timeout_seconds` | 3600 | 30～604800 | 一个任务最多运行多少秒 |
