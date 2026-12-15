@@ -14,7 +14,7 @@ from core.sdk.session import Session
 
 from ..config import PendoConfig
 from ..core.exceptions import MissingRequiredFieldException
-from ..core.router import TOP_LEVEL_REDIRECTS
+from ..core.router import TOP_LEVEL_REDIRECTS, help_section
 from ..core.types import CommandMessage
 from ..models.item import ItemType, TaskItem, TaskStatus
 from ..utils.db_ops import DbOpsMixin
@@ -230,20 +230,8 @@ class TaskHandler(DbOpsMixin):
             return await self.list_tasks(user_id, args)
 
         return {
-            "status": "error",
-            "message": (
-                f"❌ 未知待办命令: {command}\n\n"
-                "可用命令:\n"
-                "• /pendo todo add\n"
-                "• /pendo todo add <内容>\n"
-                "• /pendo todo list [分类]\n"
-                "• /pendo todo view <id>\n"
-                "• /pendo todo done <id>\n"
-                "• /pendo todo cancel <id>\n"
-                "• /pendo todo undone <id>\n"
-                "• /pendo todo edit <id> <内容>\n"
-                "• /pendo todo delete <id|cat:分类>"
-            ),
+            "status" : "error",
+            "message": f"❌ 未知待办命令: {command}\n\n{help_section('todo')}",
         }
 
     @classmethod

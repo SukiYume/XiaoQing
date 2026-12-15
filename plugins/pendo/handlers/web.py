@@ -9,6 +9,7 @@ from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.plugin_base import run_sync, segments, send_sensitive_private
 
 from ..config import PendoConfig
+from ..core.router import help_section
 from ..core.types import CommandMessage
 from ..web.auth import generate_widget_token
 
@@ -16,16 +17,7 @@ if TYPE_CHECKING:
     from ..services.db import Database
 
 
-WEB_DISABLED : Final = "网页服务没有开启。请在 config.json 中把 web.enabled 设为 true，然后重启。"
-_HELP_MESSAGE: Final = (
-    "🌐 Pendo Web\n"
-    "查看网页地址，生成和吊销登录凭据。\n\n"
-    "可用命令:\n"
-    "• /pendo web token  - 生成一次性登录 Code\n"
-    "• /pendo web widget-token - 生成 Scriptable 小组件令牌\n"
-    "• /pendo web widget-revoke - 吊销自己的全部小组件令牌\n"
-    "• /pendo web status - 查看网页地址和状态"
-)
+WEB_DISABLED: Final = "网页服务没有开启。请在 config.json 中把 web.enabled 设为 true，然后重启。"
 
 
 class WebHandler:
@@ -72,7 +64,7 @@ class WebHandler:
             }
         return {
             "status" : "error",
-            "message": f"❌ 未知 Web 子命令: {args.strip()}\n\n{_HELP_MESSAGE}",
+            "message": f"❌ 未知 Web 子命令: {args.strip()}\n\n{help_section('web')}",
         }
 
     async def _generate_token(

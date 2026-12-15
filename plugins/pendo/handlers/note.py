@@ -12,6 +12,7 @@ from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.plugin_base import run_sync
 
 from ..config import PendoConfig
+from ..core.router import help_section
 from ..core.types import CommandMessage
 from ..models.item import ItemType, NoteItem
 from ..services.item_operations import derive_title
@@ -148,21 +149,8 @@ class NoteHandler(DbOpsMixin):
         if handler := handlers.get(command):
             return await handler(user_id, rest)
         return {
-            "status": "error",
-            "message": (
-                f"❌ 未知笔记命令: {command}\n\n"
-                "可用命令:\n"
-                "• /pendo note add <内容> [cat:xxx] [#tag] [ref:条目ID]\n"
-                "• /pendo note add title:<标题> content <正文> [cat:xxx] [#tag]\n"
-                "• /pendo note add title:<标题> 后换行写正文，结尾可加 cat:xxx #tag\n"
-                "• /pendo note list [cat:xxx] [#tag]\n"
-                "• /pendo note view <id>\n"
-                "• /pendo note edit <id> <新内容>\n"
-                "• /pendo note append <id> <追加内容>\n"
-                "• /pendo note tag <id> #标签 / untag <id> #标签\n"
-                "• /pendo note link <id> <关联条目ID>\n"
-                "• /pendo note delete <id|cat:xxx>"
-            ),
+            "status" : "error",
+            "message": f"❌ 未知笔记命令: {command}\n\n{help_section('note')}",
         }
 
     async def create_note(self, user_id: str, content: str) -> CommandMessage:

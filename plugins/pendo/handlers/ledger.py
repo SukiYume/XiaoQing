@@ -18,6 +18,7 @@ from core.sdk.session import Session
 
 from ..config import LEDGER_EXPENSE_CATEGORIES, LEDGER_INCOME_CATEGORIES, PendoConfig
 from ..core.exceptions import MissingRequiredFieldException
+from ..core.router import help_section
 from ..core.types import CommandMessage
 from ..models.item import ItemType, LedgerItem
 from ..utils.currency import currency_code, currency_label, group_by_currency
@@ -340,7 +341,7 @@ class LedgerHandler(DbOpsMixin):
         }
         if handler := handlers.get(command):
             return await handler(user_id, rest)
-        return {"status": "error", "message": f"❌ 未知命令: {command}\n\n{self._show_usage()}"}
+        return {"status": "error", "message": f"❌ 未知命令: {command}\n\n{help_section('ledger')}"}
 
     async def _record(self, user_id: str, payload: dict[str, Any]) -> CommandMessage:
         """校验并保存一笔结构化账目。"""
@@ -372,26 +373,6 @@ class LedgerHandler(DbOpsMixin):
                 "currency"            : record.currency,
                 "remark"              : record.remark,
             },
-        )
-
-    @staticmethod
-    def _show_usage() -> str:
-        return (
-            "💰 记账命令\n"
-            "管理账目、查看收支和做快速记录。\n\n"
-            "可用命令:\n"
-            "• /pendo ledger add - 交互式记账\n"
-            "• /pendo ledger add <金额> <描述> [cat:分类] [in|out|transfer] [account:账户] [to:账户] [merchant:商户] [date:日期] [remark:备注] [currency:CNY] - 快捷记账\n"
-            "• /pendo ledger quick <金额> <描述> [cat:分类] [type:类型] [account:账户] [to:账户] [merchant:商户] [date:日期] [remark:备注] [currency:CNY] - 快速记账\n"
-            "• /pendo ledger list [范围] [type:expense/income/transfer] [account:账户] [cat:分类] [amount:N或N..M] [ex] - 查看账目\n"
-            "  范围: today/week/month/year/last7d/2026-03/start..end\n"
-            "  ex: 额外显示各分类最大单笔\n"
-            "• /pendo ledger view <id> - 查看详情\n"
-            "• /pendo ledger edit <id> <字段:值> ... - 编辑\n"
-            "  字段: amount: title: cat: type: account: to: merchant: date: remark: currency:\n"
-            "• /pendo ledger delete <id> - 删除\n"
-            "• /pendo ledger summary [范围] - 收支汇总\n"
-            "完整参数和示例：/pendo help ledger add、/pendo help ledger edit"
         )
 
     # 交互式记账

@@ -7,7 +7,7 @@ from typing import Any, Final, cast
 from core.sdk.router import CommandCatalogNode, resolve_catalog_invocation
 from core.shared.log import LogEvent
 
-from ..config import PendoConfig
+from ..config import DIARY_TEMPLATES, PendoConfig
 from ..utils.settings_utils import PLUGIN_SETTINGS_HELP_LINES
 from .types import CommandMessage
 
@@ -37,6 +37,10 @@ _HELP_SECTION_BY_COMMAND = {"confirm": "reminder", "snooze": "reminder", "undo":
 # 记录类模块的帮助在标题下列出 plugin.json 里的命令别名。
 _ALIASED_SECTIONS = frozenset({"event", "todo", "note", "diary", "ledger"})
 _HELP_HEADER      = "🗓️ Pendo · 个人时间与信息管理中枢"
+# 日记模板的编号和名称，例如“1.三件好事 2.今日总结 3.情绪记录”
+_DIARY_TEMPLATE_CHOICES = " ".join(
+    f"{index}.{template['name']}" for index, template in enumerate(DIARY_TEMPLATES.values(), 1)
+)
 
 HELP_MAP = {
     "event": [
@@ -146,7 +150,7 @@ HELP_MAP = {
         "  - weather/location 可加引号写空格；favorite 也可写 fav",
         "  - 例: /pendo diary add 2026-05-01 今天跑步5公里 weather:晴 location:操场 mood:happy score:8 tags:运动,复盘 favorite:true",
         "• /pendo diary template [编号|名称] - 模板引导写日记",
-        "  - 1.三件好事 2.今日总结 3.情绪记录",
+        f"  - {_DIARY_TEMPLATE_CHOICES}",
         "• /pendo diary list [范围] [mood:情绪] [cat:分类] [#标签] - 查看日记列表(默认本月)",
         "  - 范围: today, tomorrow, week(本周), month(本月), year(今年), YYYY-MM, last7d/last30d, start..end",
         "  - 例: /pendo diary list 2026-05 mood:happy",
@@ -240,6 +244,11 @@ HELP_MAP = {
         "  - 例: /pendo undo 3",
     ],
 }
+
+
+def help_section(name: str) -> str:
+    """``HELP_MAP`` 里一节的标题和正文；处理器回复用法错误时附上它。"""
+    return "\n".join(HELP_MAP[name])
 
 
 def _show_help_overview(root: CommandCatalogNode) -> str:

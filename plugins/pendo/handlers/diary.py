@@ -10,6 +10,7 @@ from core.sdk.plugin_base import run_sync
 from core.sdk.session import Session
 
 from ..config import DIARY_TEMPLATES, MOOD_EMOJIS, PendoConfig
+from ..core.router import help_section
 from ..core.types import CommandMessage
 from ..models.item import DiaryItem, ItemType
 from ..services.ai_parser import AIParser
@@ -152,8 +153,10 @@ class DiaryHandler(DbOpsMixin):
         if args.strip() in self.templates:
             return await self.start_template_session(user_id, args.strip(), context)
 
-        # 未知命令，给出帮助
-        return {"status": "error", "message": f"❌ 未知日记命令: {command}\n\n{self._show_help()}"}
+        return {
+            "status" : "error",
+            "message": f"❌ 未知日记命令: {command}\n\n{help_section('diary')}",
+        }
 
     async def add_diary(self, user_id: str, args: str) -> CommandMessage:
         """添加日记
@@ -552,29 +555,6 @@ class DiaryHandler(DbOpsMixin):
 
         message += "用法: /pendo diary template <编号|名称>"
         return {"status": "success", "message": message}
-
-    def _show_help(self) -> str:
-        """显示日记帮助信息"""
-        template_hint = " | ".join(
-            f"{i}.{tpl['name']}" for i, tpl in enumerate(self.templates.values(), 1)
-        )
-
-        return (
-            "📔 日记帮助\n\n"
-            "写日记:\n"
-            "• /pendo diary add <内容> - 写今天的日记\n"
-            "• /pendo diary add <日期> <内容> - 写指定日期\n"
-            "  同一天可写多条，系统会按时间排序\n\n"
-            "模板写日记:\n"
-            f"• /pendo diary template <编号> - 模板引导写日记\n"
-            f"  可选: {template_hint}\n\n"
-            "查看:\n"
-            "• /pendo diary list [范围] [mood:情绪] [cat:分类] [#标签] - 日记列表(默认本月)\n"
-            "  范围: today, tomorrow, week, month, year, YYYY-MM, last7d/last30d, start..end\n"
-            "• /pendo diary view [日期|ID] - 查看详情\n\n"
-            "其他:\n"
-            "• /pendo diary delete <日期|ID> - 删除日记"
-        )
 
     async def _user_zone(self, user_id: str) -> tzinfo:
         return cast(tzinfo, await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db))

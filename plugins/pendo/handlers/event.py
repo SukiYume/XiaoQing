@@ -17,7 +17,7 @@ from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.plugin_base import run_sync
 
 from ..config import PendoConfig
-from ..core.router import TOP_LEVEL_REDIRECTS
+from ..core.router import TOP_LEVEL_REDIRECTS, help_section
 from ..core.types import CommandMessage
 from ..models.event_record import EventRecord
 from ..models.item import EventItem, ItemType
@@ -209,9 +209,7 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         if command in TIME_RANGE_KEYWORDS or TIME_RANGE_RE.match(command) or ".." in args:
             return await self.list_events(user_id, args)
 
-        return error_result(
-            f"❌ 未知子命令: event {command}\n\n可用命令: add, record, list, view, edit, delete, reminders"
-        )
+        return error_result(f"❌ 未知子命令: event {command}\n\n{help_section('event')}")
 
     # ==================== 添加日程 ====================
 
