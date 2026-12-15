@@ -136,9 +136,9 @@ function formatEventDateTime(value) {
 }
 
 /** 把接口日期转成用户设置时区的 YYYY-MM-DDTHH:mm，非法值不进入表单。 */
-function toInputDateTime(value, userTimeZone) {
+function toInputDateTime(value) {
     if (hasInvalidDatePrefix(value)) return '';
-    return _editorInstants.display(value, userTimeZone);
+    return _editorInstants.display(value);
 }
 
 function reminderRulesFromTimes(startTime, remindTimes) {
@@ -541,15 +541,15 @@ function nodeRowHTML(name = '', time = '', notes = '') {
         </div>`;
 }
 
-function editorModalHTML(existing = null, prefillDate = '', userTimeZone) {
+function editorModalHTML(existing = null, prefillDate = '') {
     const defaultDate = isValidDateInput(prefillDate) ? prefillDate : '';
     const startValue  = existing?.start_time
-        ? toInputDateTime(existing.start_time, userTimeZone)
+        ? toInputDateTime(existing.start_time)
         : defaultDate
           ? `${defaultDate}T09:00`
           : '';
-    const endValue  = existing?.end_time ? toInputDateTime(existing.end_time, userTimeZone) : '';
-    const reminders = (existing?.reminders ?? []).map((row) => toInputDateTime(row.time, userTimeZone));
+    const endValue  = existing?.end_time ? toInputDateTime(existing.end_time) : '';
+    const reminders = (existing?.reminders ?? []).map((row) => toInputDateTime(row.time));
     const initialReminderValues = reminders.length ? reminders : existing ? [] : [startValue];
     const initialNodes          = [
         { time: defaultDate ? `${defaultDate}T09:00:00` : '' },
@@ -597,7 +597,7 @@ function editorModalHTML(existing = null, prefillDate = '', userTimeZone) {
                     <label>时间节点</label>
                     <div class="events-editor-note">多节点事件会按节点时间生成当天时间线；保存时会自动用首尾节点推导整体起止时间。</div>
                     <div class="events-editor-rows" id="events-editor-nodes">
-                        ${initialNodes.map((row) => nodeRowHTML('', toInputDateTime(row.time, userTimeZone), '')).join('')}
+                        ${initialNodes.map((row) => nodeRowHTML('', toInputDateTime(row.time), '')).join('')}
                     </div>
                     <button type="button" class="events-editor-add" id="events-add-node">＋ 添加节点</button>
                 </div>`
@@ -654,7 +654,7 @@ function collectEditorPayload(content, userTimeZone) {
     const reminderInputs = [...form.querySelectorAll('.events-editor-reminder-input')]
         .map((input) => input.value.trim())
         .filter(Boolean);
-    const remindTimes = reminderInputs.map((value) => _editorInstants.resolve(value, userTimeZone));
+    const remindTimes = reminderInputs.map((value) => _editorInstants.resolve(value));
 
     if (!title) throw new Error('请填写标题');
     if (remindTimes.some((value) => !value)) throw new Error('提醒时间格式无效');
@@ -669,7 +669,7 @@ function collectEditorPayload(content, userTimeZone) {
             const rawTime   = row.querySelector('.events-editor-node-time').value.trim();
             const nodeNotes = row.querySelector('.events-editor-node-notes').value.trim();
             if (!name && !rawTime && !nodeNotes) continue;
-            const time = _editorInstants.resolve(rawTime, userTimeZone);
+            const time = _editorInstants.resolve(rawTime);
             if (!name) throw new Error('请填写节点名称');
             if (!time) throw new Error(`节点“${name}”的时间格式无效`);
             nodes.push({ name, time, ...(nodeNotes ? { notes: nodeNotes } : {}) });
@@ -688,9 +688,9 @@ function collectEditorPayload(content, userTimeZone) {
             ...(row.notes ? { notes: row.notes } : {}),
         }));
     } else {
-        const startTime = _editorInstants.resolve(form.querySelector('[name="start_time"]').value, userTimeZone);
+        const startTime  = _editorInstants.resolve(form.querySelector('[name="start_time"]').value);
         const rawEndTime = form.querySelector('[name="end_time"]').value.trim();
-        const endTime = _editorInstants.resolve(rawEndTime, userTimeZone);
+        const endTime    = _editorInstants.resolve(rawEndTime);
         if (!startTime) throw new Error('请填写有效的开始时间');
         if (rawEndTime && !endTime) throw new Error('结束时间格式无效');
         if (endTime && endTime < startTime) throw new Error('结束时间不能早于开始时间');
@@ -715,12 +715,12 @@ async function openEventEditor(existing = null, prefillDate = '') {
         return;
     }
     const existingTimes = [existing?.start_time, existing?.end_time, ...(existing?.reminders ?? []).map((row) => row.time)];
-    if (existingTimes.filter(Boolean).some((value) => !toInputDateTime(value, userTimeZone))) {
+    if (existingTimes.filter(Boolean).some((value) => !toInputDateTime(value))) {
         showToast('日程包含无法解析的时间，已阻止编辑以免覆盖原值', 'error');
         return;
     }
-    const title = existing ? '编辑日程' : '新建日程';
-    const content = showModal(title, safeHtml(editorModalHTML(existing, prefillDate, userTimeZone)), {
+    const title   = existing ? '编辑日程' : '新建日程';
+    const content = showModal(title, safeHtml(editorModalHTML(existing, prefillDate)), {
         footer: safeHtml(`
             <button type="button" class="btn btn-secondary" id="events-editor-cancel">取消</button>
             <button type="button" class="btn btn-primary" id="events-editor-save">保存</button>

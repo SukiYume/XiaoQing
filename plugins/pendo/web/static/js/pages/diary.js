@@ -135,8 +135,8 @@ function formatEntryClock(item) {
     return `${pad2(hour)}:${pad2(minute)}`;
 }
 
-function defaultEntryTime(dateStr, userTimeZone) {
-    const nowInput = zonedDateTimeToInput(new Date().toISOString(), userTimeZone);
+function defaultEntryTime(dateStr) {
+    const nowInput = zonedDateTimeToInput(new Date().toISOString());
     return `${dateStr}T${nowInput.slice(11, 16)}`;
 }
 
@@ -694,7 +694,7 @@ async function openDiaryFormModal(diary = null, presetDate = null) {
     if (_formOpening) return;
     _formOpening = true;
     try {
-        const userTimeZone = await fetchUserTimeZone();
+        await fetchUserTimeZone();
         const isEdit   = diary !== null;
         const formDate = diary?.diary_date || presetDate || _selectedDate || todayInUserTimeZone();
         const instants = createInstantMemory();
@@ -702,9 +702,9 @@ async function openDiaryFormModal(diary = null, presetDate = null) {
             let value = '';
             if (diary) value = diary[field.name] ?? '';
             else if (field.name === 'diary_date') value = formDate;
-            else if (field.name === 'entry_time') value = defaultEntryTime(formDate, userTimeZone);
+            else if (field.name === 'entry_time') value = defaultEntryTime(formDate);
             if (field.name === 'entry_time') {
-                const inputValue = diary ? instants.display(value, userTimeZone) : zonedDateTimeToInput(value, userTimeZone);
+                const inputValue = diary ? instants.display(value) : zonedDateTimeToInput(value);
                 if (value && !inputValue) throw new Error('记录时间格式无效，已阻止编辑以免覆盖原值');
                 value = inputValue;
             }
@@ -810,7 +810,7 @@ async function openDiaryFormModal(diary = null, presetDate = null) {
             }
 
             data.diary_date = diaryDate;
-            const rawEntryTime = String(data.entry_time || '').trim() || defaultEntryTime(diaryDate, userTimeZone);
+            const rawEntryTime = String(data.entry_time || '').trim() || defaultEntryTime(diaryDate);
             const timeMatch = rawEntryTime.match(/T(\d{2}:\d{2})(?::(\d{2}))?$/);
             if (!timeMatch) {
                 showToast('请输入有效的记录时间', 'warning');
@@ -820,7 +820,7 @@ async function openDiaryFormModal(diary = null, presetDate = null) {
             const shownKey = `${diaryDate}T${timeMatch[1]}${timeMatch[2] ? `:${timeMatch[2]}` : ''}`;
             try {
                 // 记录时间与日期都没改时沿用原来的绝对时刻（保留秒数，避开回拨歧义）。
-                data.entry_time = instants.resolve(shownKey, userTimeZone) || zonedInputToUtcIso(wallTime, userTimeZone);
+                data.entry_time = instants.resolve(shownKey) || zonedInputToUtcIso(wallTime);
             } catch (error) {
                 showToast(errorMessage(error), 'warning');
                 return;

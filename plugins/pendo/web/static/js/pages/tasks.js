@@ -130,11 +130,11 @@ function formatShortDate(value) {
     return `${parts.month}/${parts.day} ${pad2(parts.hour)}:${pad2(parts.minute)}`;
 }
 
-function buildTaskPayload(formData, userTimeZone, instants) {
+function buildTaskPayload(formData, instants) {
     const planDate = trimmedTextValue(formData.plan_date);
     if (planDate && !isValidDateInput(planDate)) throw new RangeError('请输入有效的计划日期，格式为 YYYY-MM-DD');
     const deadline   = trimmedTextValue(formData.deadline_at);
-    const deadlineAt = deadline ? instants.resolve(deadline, userTimeZone) : '';
+    const deadlineAt = deadline ? instants.resolve(deadline) : '';
     if (deadline && !deadlineAt) throw new RangeError('请输入有效的截止时间');
 
     return {
@@ -602,17 +602,16 @@ async function updateTaskStatus(taskId, status) {
 
 // 新建与编辑共用字段定义，但保存和删除各自锁定，防止双击产生重复写入。
 export async function openTaskModal(task = null) {
-    let userTimeZone;
     let defaults = {};
     try {
-        userTimeZone = await fetchUserTimeZone();
+        await fetchUserTimeZone();
         if (!task) defaults = (await api.get('/items/defaults')).data;
     } catch (error) {
         showToast(`无法读取用户设置：${errorMessage(error)}`, 'error');
         return;
     }
     const instants      = createInstantMemory();
-    const deadlineValue = task ? instants.display(task.deadline_at, userTimeZone) : '';
+    const deadlineValue = task ? instants.display(task.deadline_at) : '';
     if (task?.deadline_at && !deadlineValue) {
         showToast('截止时间格式无效，已阻止编辑以免覆盖原值', 'error');
         return;
@@ -674,7 +673,7 @@ export async function openTaskModal(task = null) {
         const form = content.querySelector('#task-form');
         let payload;
         try {
-            payload = buildTaskPayload(getFormData(form), userTimeZone, instants);
+            payload = buildTaskPayload(getFormData(form), instants);
         } catch (error) {
             showToast(errorMessage(error), 'warning');
             return;

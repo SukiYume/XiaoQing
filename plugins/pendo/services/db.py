@@ -2329,19 +2329,17 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         assert cursor.lastrowid is not None
         return cursor.lastrowid
 
-    def get_transfer_logs(
-        self, owner_id: str, limit: int = 50, offset: int = 0
-    ) -> list[dict[str, Any]]:
-        """查询迁移审计日志"""
+    def get_transfer_logs(self, owner_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        """查询迁移审计日志，新的在前"""
         rows = self.get_connection().execute(
             """
             SELECT *
             FROM transfer_logs
             WHERE owner_id = ?
             ORDER BY created_at DESC
-            LIMIT ? OFFSET ?
+            LIMIT ?
             """,
-            (owner_id, limit, offset),
+            (owner_id, limit),
         )
         results = []
         for row in rows:
