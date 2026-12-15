@@ -18,7 +18,6 @@ The script uses these interfaces for you. You only need these details if you are
 | Summary interface | `GET /api/widget/summary` |
 | Calendar reconciliation interface | `GET /api/widget/calendar?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD` |
 | Section parameter | `section=tasks\|ledger\|notes\|all\|auto` |
-| Optional summary parameter | `now=<datetime>`, used instead of the current time to work out today, tomorrow, and the automatic panel |
 | Authentication | `Authorization: Bearer <widget_token>` |
 | Permission scope | `GET /api/widget/*` |
 | Lifetime | 365 days (fixed, not configurable) |

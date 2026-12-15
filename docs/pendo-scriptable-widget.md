@@ -18,7 +18,6 @@
 | 摘要接口 | `GET /api/widget/summary` |
 | 日历对账接口 | `GET /api/widget/calendar?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD` |
 | 模块参数 | `section=tasks\|ledger\|notes\|all\|auto` |
-| 摘要接口的可选参数 | `now=<datetime>`，代替当前时间计算今天、明天和自动面板 |
 | 鉴权 | `Authorization: Bearer <widget_token>` |
 | 权限范围 | `GET /api/widget/*` |
 | 有效期 | 365 天（固定值，不可配置） |
