@@ -433,9 +433,10 @@ def _run_modal_client(script: str) -> None:
 
 def test_old_modal_completion_preserves_new_instance_and_consumed_escape():
     _run_modal_client(r"""
-        const oldForm = client.showModal('旧表单', client.safeHtml('<p>旧草稿</p>'));
+        const footer  = { footer: client.safeHtml('<button type="button">保存</button>') };
+        const oldForm = client.showModal('旧表单', client.safeHtml('<p>旧草稿</p>'), footer);
         client.closeModal(oldForm);
-        const newForm = client.showModal('新表单', client.safeHtml('<p>新草稿</p>'));
+        const newForm = client.showModal('新表单', client.safeHtml('<p>新草稿</p>'), footer);
         client.closeModal(oldForm);
         assert.equal(newForm.isConnected, true);
         assert.equal(__overlay.style.display, 'flex');

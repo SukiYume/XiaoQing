@@ -12,20 +12,9 @@ const FOCUS_COPY = Object.freeze({
 
 const CHART_PALETTE = Object.freeze(categoryColors('red'));
 
-// 洞察接口请求失败时显示的空状态，字段与接口返回一致。
+// 洞察接口请求失败时的空状态：没有走势、分类和 K 线，各卡片都显示空状态，只用到焦点类型。
 const EMPTY_INSIGHTS = Object.freeze({
-    currency: 'CNY',
-    summary: {
-        focus_transaction_type: 'expense',
-        focus_total: 0,
-        average_focus_amount: 0,
-        bucket_mode: 'day',
-        peak_bucket_label: '',
-        peak_bucket_total: 0,
-        delta_label: '无对比周期',
-        delta_vs_previous: null,
-        first_occurrence: false,
-    },
+    summary: { focus_transaction_type: 'expense' },
     expense_timeline: [],
     expense_categories: [],
     expense_candles: [],

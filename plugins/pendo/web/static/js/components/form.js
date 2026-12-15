@@ -56,7 +56,7 @@ export function buildFormHTML(fields) {
                     break;
                 }
                 case 'checkbox':
-                    input = `<label class="form-checkbox"><input id="${fieldId}" type="checkbox" name="${name}" class="form-input" aria-labelledby="${labelId}"${value ? ' checked' : ''}${required}> <span>${escapeHtml(field.checkboxLabel || '启用')}</span></label>`;
+                    input = `<label class="form-checkbox"><input id="${fieldId}" type="checkbox" name="${name}" class="form-input" aria-labelledby="${labelId}"${value ? ' checked' : ''}${required}> <span>${escapeHtml(field.checkboxLabel)}</span></label>`;
                     break;
                 case 'priority': {
                     const selectedPriority = String(value);
@@ -211,7 +211,7 @@ export function initFormInteractions(container) {
     limited.forEach((input) => input.addEventListener('input', updateLimits));
     updateLimits();
     const guard = (event) => {
-        if (event.type === 'click' && !/(?:save|submit|create|add)$/.test(event.target?.closest?.('button')?.id || '')) return;
+        if (event.type === 'click' && !/save$/.test(event.target?.closest?.('button')?.id || '')) return;
         if (updateLimits()) return;
         event.preventDefault();
         event.stopImmediatePropagation();

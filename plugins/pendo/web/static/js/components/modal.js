@@ -26,12 +26,8 @@ export function safeHtml(value) {
 }
 
 function appendModalContent(parent, value, label) {
-    if (value instanceof Node) {
-        parent.appendChild(value);
-        return;
-    }
-    if (!value || value[SAFE_HTML_VALUE] !== true) {
-        throw new TypeError(`${label} must be a DOM Node or safeHtml(...) value`);
+    if (value?.[SAFE_HTML_VALUE] !== true) {
+        throw new TypeError(`${label} must be a safeHtml(...) value`);
     }
 
     const template = document.createElement('template');
@@ -71,7 +67,8 @@ function handleModalKeydown(event) {
     }
 }
 
-export function showModal(title, contentValue, options = {}) {
+/** 打开模态框：正文和底部按钮都是 safeHtml(...)，关闭时调用 onClose。返回本次的内容节点。 */
+export function showModal(title, contentValue, { footer, onClose = null }) {
     if (modalOpen) {
         throw new Error('已有模态框打开，请先关闭后再打开新模态框');
     }
@@ -95,19 +92,15 @@ export function showModal(title, contentValue, options = {}) {
     body.className = 'modal-body';
     appendModalContent(body, contentValue, 'modal content');
 
-    const children = [header, body];
-    if (options.footer != null) {
-        const footer = document.createElement('div');
-        footer.className = 'modal-footer';
-        appendModalContent(footer, options.footer, 'modal footer');
-        children.push(footer);
-    }
+    const footerElement = document.createElement('div');
+    footerElement.className = 'modal-footer';
+    appendModalContent(footerElement, footer, 'modal footer');
 
     const focusTarget = document.activeElement;
     const instance    = document.createElement('div');
     instance.className = 'modal-instance';
     instance.style.display = 'contents';
-    instance.append(...children);
+    instance.append(header, body, footerElement);
     content.replaceChildren(instance);
     currentInstance = instance;
     overlay.style.display = 'flex';
@@ -115,7 +108,7 @@ export function showModal(title, contentValue, options = {}) {
     document.body.classList.add('modal-open');
     document.addEventListener('keydown', handleModalKeydown);
     previousFocus = focusTarget;
-    currentOnClose = options.onClose ?? null;
+    currentOnClose = onClose;
     modalOpen = true;
 
     closeButton.onclick = closeModal;
