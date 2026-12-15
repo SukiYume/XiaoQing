@@ -1,4 +1,4 @@
-"""日程批处理、日记和 Web 运行态。"""
+"""日程批处理、日记、重复规则、集合标题和 Web 运行态。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from core.sdk.session import Session
+from plugins.pendo.config import PendoConfig
 from plugins.pendo.handlers.event import EventHandler
 from tests.helpers.pendo_test_support import insert_item, pendo_context, reject_inserts
 
@@ -316,3 +317,46 @@ def test_event_wall_time_resolves_only_unambiguous_instants(wall, expected):
             resolve_source_wall_time(local, "start_time", zone)
     else:
         assert resolve_source_wall_time(local, "start_time", zone).isoformat() == expected
+
+
+async def test_rrule_generation_stops_iterating_at_the_configured_bound(db):
+    """无界重复规则只生成配置上限内的实例。"""
+
+    owner_id = "u-rrule-bound"
+    handler  = EventHandler(db, SimpleNamespace(), SimpleNamespace())
+
+    result = await handler.create_event(
+        owner_id,
+        {"title": "无界重复", "start_time": "2030-01-02T09:00:00", "rrule": "FREQ=DAILY"},
+        allow_conflict=True,
+    )
+
+    assert result["status"] == "success"
+    assert len(db.get_all_items(owner_id, {"type": "event"})) == PendoConfig.EVENT_MAX_RRULE_COUNT
+
+
+async def test_event_and_reminder_lists_show_the_matching_collection_titles(db):
+    owner = "u-event-range"
+    for day, title in ((1, "项目甲"), (2, "项目乙"), (3, "项目丙")):
+        when       = f"2030-01-{day:02}T10:00:00"
+        collection = db.create_event_collection(
+            {"owner_id": owner, "kind": "multi_node", "title": title, "start_time": when}
+        )
+        insert_item(
+            db,
+            owner,
+            "event",
+            "检查点",
+            event_collection_id   = collection,
+            event_role            = "multi_node_child",
+            event_collection_kind = "multi_node",
+            event_index           = 1,
+            start_time            = when,
+            remind_times          = [when],
+        )
+    handler = EventHandler(db, SimpleNamespace(), SimpleNamespace())
+    for listing in (handler.list_events, handler.list_reminders):
+        result = await listing(owner, "2030-01-01..2030-01-02")
+        assert result["status"] == "success"
+        assert "项目甲" in result["message"] and "项目乙" in result["message"]
+        assert "项目丙" not in result["message"]

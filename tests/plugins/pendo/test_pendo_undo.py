@@ -1,15 +1,13 @@
-"""撤销、审计与集合标题。"""
+"""撤销与审计：编辑和删除的撤销顺序、版本、集合恢复与操作日志。"""
 
 from __future__ import annotations
 
 import asyncio
 import json
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
 import pytest
 
-from plugins.pendo.handlers.event import EventHandler
 from plugins.pendo.handlers.note import NoteHandler
 from plugins.pendo.handlers.task import TaskHandler
 from plugins.pendo.utils import time_utils
@@ -125,23 +123,6 @@ def test_latest_undoable_operation_uses_log_id_for_same_second(db, monkeypatch):
     assert db.get_latest_undoable_operation("delete-last")["type"] == "delete"
 
 
-async def test_rrule_generation_stops_iterating_at_the_configured_bound(db):
-    """无界重复规则只生成配置上限内的实例。"""
-    from plugins.pendo.config import PendoConfig
-
-    owner_id = "u-rrule-bound"
-    handler  = EventHandler(db, SimpleNamespace(), SimpleNamespace())
-
-    result = await handler.create_event(
-        owner_id,
-        {"title": "无界重复", "start_time": "2030-01-02T09:00:00", "rrule": "FREQ=DAILY"},
-        allow_conflict=True,
-    )
-
-    assert result["status"] == "success"
-    assert len(db.get_all_items(owner_id, {"type": "event"})) == PendoConfig.EVENT_MAX_RRULE_COUNT
-
-
 @pytest.mark.parametrize(("kind", "category"), [("task", "工作"), ("note", "知识")])
 def test_undo_delete_restores_owner_category_batch_and_audit(db, kind, category):
     owner = "u-undo-batch"
@@ -225,30 +206,3 @@ def test_undo_delete_restores_event_collection_and_children_from_log(db):
     assert db.get_event_collection("coll-undo", owner_id)["title"] == "项目发布"
     assert db.get_item("coll-undo_m01", owner_id).title == "提审"
     assert db.get_item("coll-undo_m02", owner_id).title == "上线"
-
-
-async def test_event_and_reminder_lists_show_the_matching_collection_titles(db):
-    owner = "u-event-range"
-    for day, title in ((1, "项目甲"), (2, "项目乙"), (3, "项目丙")):
-        when       = f"2030-01-{day:02}T10:00:00"
-        collection = db.create_event_collection(
-            {"owner_id": owner, "kind": "multi_node", "title": title, "start_time": when}
-        )
-        insert_item(
-            db,
-            owner,
-            "event",
-            "检查点",
-            event_collection_id   = collection,
-            event_role            = "multi_node_child",
-            event_collection_kind = "multi_node",
-            event_index           = 1,
-            start_time            = when,
-            remind_times          = [when],
-        )
-    handler = EventHandler(db, SimpleNamespace(), SimpleNamespace())
-    for listing in (handler.list_events, handler.list_reminders):
-        result = await listing(owner, "2030-01-01..2030-01-02")
-        assert result["status"] == "success"
-        assert "项目甲" in result["message"] and "项目乙" in result["message"]
-        assert "项目丙" not in result["message"]
