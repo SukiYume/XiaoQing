@@ -57,9 +57,10 @@ def find_candidate(data_dir: Path, reference: str) -> dict[str, Any] | None:
     """序号只查最近一期。编号和链接按日期从新到旧查到第一篇即返回。"""
 
     paths = sorted((data_dir / "candidates").glob("*.json"), reverse=True)
-    paper_id = ARXIV_ID_RE.search(reference)
+    matched  = ARXIV_ID_RE.search(reference)
+    wanted   = matched.group() if matched else None
     numbered = reference.isdecimal()
-    if not numbered and paper_id is None:
+    if not numbered and wanted is None:
         return None
     for path in paths:
         papers: list[dict[str, Any]] = json.loads(path.read_text(encoding="utf-8"))
@@ -67,7 +68,7 @@ def find_candidate(data_dir: Path, reference: str) -> dict[str, Any] | None:
             index = int(reference) - 1
             return papers[index] if 0 <= index < len(papers) else None
         for paper in papers:
-            if paper_id is not None and paper["arxiv_id"] == paper_id.group():
+            if paper["arxiv_id"] == wanted:
                 return paper
     return None
 

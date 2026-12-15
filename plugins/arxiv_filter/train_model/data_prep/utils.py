@@ -27,10 +27,6 @@ def clean_arxiv_id(raw_id: str) -> str:
     aid = re.sub(r"v\d+$", "", aid)
     # 去多余空白
     aid = re.sub(r"\s+", "", aid)
-    legacy_match = re.match(r"^([a-z\-.]+)/([0-9]{7})$", aid, flags=re.IGNORECASE)
-    if legacy_match:
-        archive = legacy_match.group(1).lower()
-        return f"{archive}/{legacy_match.group(2)}"
     # 归一化 ID 位数：pre-2015 → 4 位, post-2015 → 5 位
     m = re.match(r"^(\d{4})\.(\d{4,5})$", aid)
     if m:

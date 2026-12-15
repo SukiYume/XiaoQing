@@ -222,7 +222,7 @@ def main() -> None:
     range_module                      = importlib.import_module(
         f"{__package__}.step2_fetch_all_astro_ph" if __package__ else "step2_fetch_all_astro_ph"
     )
-    start, end = range_module.load_date_range(CACHE_DIR / "date_range.json")
+    start, end = range_module.load_date_range()
     for api_start, api_end, yymm in range_module.generate_monthly_ranges(start, end):
         cf         = monthly_dir / f"{yymm}.json"
         month_data = range_module.load_cached_month(cf, api_start, api_end)
@@ -328,8 +328,7 @@ def main() -> None:
     )
 
     # 保留目标列
-    keep_cols = ["arXiv ID", "Title", "Abstract", "label"]
-    df_output = df_output[[c for c in keep_cols if c in df_output.columns]].copy()
+    df_output = df_output[["arXiv ID", "Title", "Abstract", "label"]].copy()
 
     # 过滤无摘要的记录
     before = len(df_output)

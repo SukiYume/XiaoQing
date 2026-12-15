@@ -88,9 +88,9 @@ ARXIV_REDIRECT_POLICY = RedirectPolicy(
 # ============================================================
 
 
-def load_date_range(path: Path | None = None) -> tuple[str, str]:
+def load_date_range() -> tuple[str, str]:
     """加载日期范围"""
-    with open(path or DATE_RANGE_FILE, encoding="utf-8") as f:
+    with open(DATE_RANGE_FILE, encoding="utf-8") as f:
         payload = json.load(f)
     return payload["start"], payload["end"]
 
@@ -178,9 +178,7 @@ def load_cached_month(path: Path, api_start: str, api_end: str) -> list[dict[str
     return cast(list[dict[str, str]] | None, payload.get("papers"))
 
 
-def save_cache(
-    yymm: int, papers: list[dict[str, str]], *, api_start: str = "", api_end: str = ""
-) -> None:
+def save_cache(yymm: int, papers: list[dict[str, str]], *, api_start: str, api_end: str) -> None:
     """保存某月的缓存"""
     cache_file = MONTHLY_DIR / f"{yymm}.json"
     atomic_write_text(
@@ -196,7 +194,7 @@ def _partial_path(yymm: int) -> Path:
     return MONTHLY_DIR / f"{yymm}.partial.json"
 
 
-def load_checkpoint(yymm: int, *, api_start: str = "", api_end: str = "") -> FetchResult:
+def load_checkpoint(yymm: int, *, api_start: str, api_end: str) -> FetchResult:
     path = _partial_path(yymm)
     if not path.exists():
         return FetchResult([], False, 0, None)
@@ -211,9 +209,7 @@ def load_checkpoint(yymm: int, *, api_start: str = "", api_end: str = "") -> Fet
     )
 
 
-def save_checkpoint(
-    yymm: int, result: FetchResult, *, api_start: str = "", api_end: str = ""
-) -> None:
+def save_checkpoint(yymm: int, result: FetchResult, *, api_start: str, api_end: str) -> None:
     path = _partial_path(yymm)
     atomic_write_text(
         path,
