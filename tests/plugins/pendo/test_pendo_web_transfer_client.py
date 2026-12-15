@@ -254,16 +254,26 @@ NOTES_SETUP : Final = r"""
         id: 'note-1', title: '', content: '', category: '', tags: [], references: [], related_items: [],
         ...fields,
     });
+    globalThis.__click = { preventDefault() {} };
     globalThis.__makeRoot = ({ nodes = {}, lists = {} } = {}) => ({
         innerHTML: '',
-        querySelector(selector) { return nodes[selector] || null; },
+        // 页面渲染的元素都在，没列出的给一个空控件
+        querySelector(selector) { return (nodes[selector] ??= __makeControl()); },
         querySelectorAll(selector) { return lists[selector] || []; },
     });
 """
 
 
 def _run_notes_client(script: str) -> None:
-    assert_pendo_page(NOTES_CLIENT, script, NOTES_SETUP, {"../components/form.js": FORM_MODULE})
+    assert_pendo_page(
+        NOTES_CLIENT,
+        script,
+        NOTES_SETUP,
+        {
+            "../components/form.js"      : FORM_MODULE,
+            "../components/pagination.js": "export const renderPagination = () => {};",
+        },
+    )
 
 
 def test_note_view_escapes_content_and_deletes_once_with_encoded_id():
@@ -328,7 +338,7 @@ def test_note_form_validates_payload_and_prevents_duplicate_create_or_edit():
         const add = __makeControl();
         await client.render(__makeRoot({ nodes: { '#notes-add-top': add } }));
         add.onclick();
-        await nodes.get('#note-modal-save').onclick();
+        await nodes.get('#note-modal-save').onclick(__click);
         assert.ok(__toastCalls.at(-1)[0].includes('请填写标题'));
 
         const create = __deferred();
@@ -345,8 +355,8 @@ def test_note_form_validates_payload_and_prevents_duplicate_create_or_edit():
             content: '正文',
             ignored: '不得透传',
         };
-        const firstCreate = nodes.get('#note-modal-save').onclick();
-        const secondCreate = nodes.get('#note-modal-save').onclick();
+        const firstCreate = nodes.get('#note-modal-save').onclick(__click);
+        const secondCreate = nodes.get('#note-modal-save').onclick(__click);
         assert.equal(postCalls.length, 1);
         create.resolve({ data: {} });
         await Promise.all([firstCreate, secondCreate]);
@@ -379,7 +389,7 @@ def test_note_form_validates_payload_and_prevents_duplicate_create_or_edit():
         client.openNoteViewModal(__note({ id: 'note/a b?', title: '旧标题', version: 7 }));
         __modalContent = form;
         view.get('#note-edit').onclick();
-        await nodes.get('#note-modal-save').onclick();
+        await nodes.get('#note-modal-save').onclick(__click);
         assert.equal(putCalls[0][0], '/items/note%2Fa%20b%3F');
         assert.equal(putCalls[0][1].title, '更新后');
         assert.equal(putCalls[0][1].version, 7);
