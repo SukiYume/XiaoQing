@@ -175,8 +175,8 @@ export function formatZonedDateTime(value, fallback = '未知时间') {
     return day && time ? `${day} ${time}` : fallback;
 }
 
-export function todayInUserTimeZone(now = new Date()) {
-    return zonedDateKey(now);
+export function todayInUserTimeZone() {
+    return zonedDateKey(new Date());
 }
 
 /** 把带偏移时刻或用户墙钟转换成真实时间轴毫秒值。 */

@@ -525,7 +525,7 @@ def test_timezone_client_round_trips_in_configured_zone_not_browser_zone():
         );
         assert.equal(client.formatZonedDateTime('2026-05-01'), '2026-05-01');
         assert.equal(
-            client.todayInUserTimeZone(new Date('2026-05-01T16:30:00Z')),
+            client.zonedDateKey(new Date('2026-05-01T16:30:00Z')),
             '2026-05-02',
         );
         assert.equal(
