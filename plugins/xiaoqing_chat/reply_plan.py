@@ -156,7 +156,7 @@ async def recall_for_reply(turn: SmalltalkTurn, history: Any) -> memory_client.R
             available = recalled.available,
             chars     = {name: len(value) for name, value in recalled.blocks.items() if value},
             self      = len(recalled.self_entries) + len(recalled.stories),
-            due       = recalled.due[1] if recalled.due else "",
+            mode      = recalled.due[1] if recalled.due else "",
         )
     )
     event[RECALLED_KEY] = recalled

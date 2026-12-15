@@ -691,9 +691,9 @@ async def _reply_with_chat(
         log.info(
             LogEvent(
                 "smalltalk.generation_limited",
-                chat_id = hctx.chat_id,
-                limit   = str(exc),
-                forced  = turn.forced,
+                chat_id     = hctx.chat_id,
+                reason_code = str(exc),
+                forced      = turn.forced,
             )
         )
         # 被同会话更新的消息顶替时由新一轮接手，不再发忙碌提示。

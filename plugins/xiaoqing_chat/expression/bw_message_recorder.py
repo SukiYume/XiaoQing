@@ -111,7 +111,7 @@ async def _learning_window(
         if plain and not plain.startswith("/"):
             window.append(replace(message, parts=build_text_message_parts(plain)))
     if len(window) < min_messages:
-        step("bw.learn.skip.messages", {"window": len(window), "min_messages": min_messages})
+        step("bw.learn.skip.messages", {"window_count": len(window), "minimum": min_messages})
         return None
     return window, cutoff_ts
 
@@ -155,12 +155,12 @@ async def extract_and_learn(
             return
         window, cutoff_ts = frozen
 
-        step("bw.learn.extract.start", {"window": len(window)})
+        step("bw.learn.extract.start", {"window_count": len(window)})
         learned = await learn_from_messages(secrets=secrets, messages=window[-80:], llm=llm)
         if not learned:
             step("bw.learn.extract.empty", {"elapsed_s": round(time.monotonic() - t0, 3)})
 
-        step("bw.learn.upsert.start", {"learned": len(learned)})
+        step("bw.learn.upsert.start", {"learned_count": len(learned)})
         changed = await upsert_learned(
             store               = expr_store,
             chat_id             = chat_id,
@@ -172,7 +172,7 @@ async def extract_and_learn(
             llm                 = llm,
             expected_generation = generation,
         )
-        step("bw.learn.upsert.done", {"changed": changed})
+        step("bw.learn.upsert.done", {"changed_count": changed})
 
         step("bw.jargon.mine.start")
         changed += await mine_jargon(
@@ -184,11 +184,11 @@ async def extract_and_learn(
             bot_name            = bot_name,
             expected_generation = generation,
         )
-        step("bw.jargon.mine.done", {"changed_total": changed})
+        step("bw.jargon.mine.done", {"total": changed})
         with recorder.generation_guard(chat_id, generation) as current:
             if not current:
                 return
             recorder.set_last_time(chat_id, cutoff_ts)
-        step("bw.learn.done", {"changed": changed, "elapsed_s": round(time.monotonic() - t0, 3)})
+        step("bw.learn.done", {"total": changed, "elapsed_s": round(time.monotonic() - t0, 3)})
     finally:
         recorder.end(chat_id)

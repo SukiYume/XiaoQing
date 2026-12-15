@@ -112,17 +112,10 @@ def _build_attempt_messages(
     )
     if check_hint:
         messages.append({"role": "user", "content": check_hint})
-    # 调试级：每条提示词消息只记角色、长度和指纹，不写入提示词正文。
+    # 调试级：每条提示词消息只记角色和顺序，不写入提示词正文。
     if log.isEnabledFor(logging.DEBUG):
         for index, message in enumerate(messages):
-            log.debug(
-                LogEvent(
-                    "reply.prompt",
-                    role       = message["role"],
-                    role_index = index,
-                    content    = message["content"],
-                )
-            )
+            log.debug(LogEvent("reply.prompt", role=message["role"], role_index=index))
     return messages
 
 
