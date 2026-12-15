@@ -67,7 +67,7 @@ OFFSET_UNIT_SECONDS: Final = {
 
 
 def analyze_diary_mood_rule(content: str) -> tuple[str, int]:
-    """使用本地关键词词典分析日记情绪，作为 AI 不可用时的唯一降级实现。"""
+    """用本地关键词词典判断日记情绪和分数；没写心情、模型也没给出时，写入日记就用它。"""
     counts = {
         group: sum(1 for word in words if word in content) for group, words in MOOD_WORDS.items()
     }
@@ -313,7 +313,7 @@ class AIParser:
             return self._fallback_event_result(source_text, user_id, partial=partial)
 
     async def analyze_diary_mood(self, text: str, user_id: str) -> tuple[str | None, int | None]:
-        """使用 AI 分析日记主情绪，失败时降级到规则情绪分析。"""
+        """请模型判断日记的主情绪和强度；没有授权或模型给不出时返回 ``(None, None)``，写入时按本地规则判断。"""
         if not self.has_sensitive_data_consent(user_id):
             log.info(
                 LogEvent(
@@ -323,11 +323,11 @@ class AIParser:
                     length      = len(text),
                 )
             )
-            return analyze_diary_mood_rule(text)
+            return None, None
         allowed, wait_seconds = self._rate_limiter.check_rate_limit(user_id)
         if not allowed:
             log.warning(LogEvent("diary_mood.rate_limited", user_id=user_id, wait_s=wait_seconds))
-            return analyze_diary_mood_rule(text)
+            return None, None
 
         try:
             current_date, current_weekday = self._prompt_time_context(user_id)
@@ -342,11 +342,11 @@ class AIParser:
             response = await self._call_llm(messages)
             parsed   = first_json_object(response) if response else None
             if parsed is None:
-                return analyze_diary_mood_rule(text)
+                return None, None
 
             mood = str(parsed.get("mood") or "").strip().lower()
             if mood not in MOOD_EMOJIS:
-                return analyze_diary_mood_rule(text)
+                return None, None
 
             try:
                 score = min(10, max(1, int(parsed["mood_score"])))
@@ -355,7 +355,7 @@ class AIParser:
             return mood, score
         except Exception as exc:
             log_public_error(self.context, exc, component="pendo.ai_parser.diary_mood")
-            return analyze_diary_mood_rule(text)
+            return None, None
 
     def build_event_result(
         self, parsed: dict[str, Any], source_text: str, *, partial: bool
