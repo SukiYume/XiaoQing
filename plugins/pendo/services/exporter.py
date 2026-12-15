@@ -21,6 +21,7 @@ from core.sdk.address import owner_scope
 from core.sdk.plugin_base import atomic_write_text
 from core.shared.log import LogEvent
 
+from ..config import PendoConfig
 from ..models.item import DiaryItem, EventItem, Item, LedgerItem, NoteItem, TaskItem
 from ..utils.currency import currency_label
 from ..utils.error_handlers import error_result, success_result
@@ -385,7 +386,7 @@ class ExporterService:
         self, item: Item, collection: dict[str, Any] | None
     ) -> list[tuple[str, str]]:
         category = item.ledger_category if isinstance(item, LedgerItem) else item.category
-        if collection and category == "未分类":
+        if collection and category == PendoConfig.DEFAULT_CATEGORY:
             category = collection["category"]
         return [
             ("分类", self._value_or_dash(category)),

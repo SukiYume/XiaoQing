@@ -323,7 +323,7 @@ class SearchHandler(DbOpsMixin):
     @staticmethod
     def _common_detail_parts(item: SearchItem) -> list[str]:
         details: list[str] = []
-        if item.category and item.category != "未分类":
+        if item.category and item.category != PendoConfig.DEFAULT_CATEGORY:
             details.append(f"📂{single_line_text(item.category)}")
         if item.tags:
             tags = [single_line_text(tag) for tag in item.tags[:2]]

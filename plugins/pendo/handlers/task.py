@@ -104,7 +104,7 @@ _TASK_COMMAND_MAX_CHARS: Final = 5_000
 
 def _task_category_label(task: TaskItem) -> str:
     """返回适合展示的单行分类名。"""
-    return single_line_text(task.category) or "未分类"
+    return single_line_text(task.category) or PendoConfig.DEFAULT_CATEGORY
 
 
 def _task_field(value: str, label: str, limit: int, validate: Callable[[str], str]) -> str:
@@ -324,7 +324,7 @@ class TaskHandler(DbOpsMixin):
             )
         if task_item.remind_times:
             lines.append(f"🔔 提醒: {len(task_item.remind_times)} 个")
-        if task_item.category != "未分类" or "category" in fields:
+        if task_item.category != PendoConfig.DEFAULT_CATEGORY or "category" in fields:
             lines.append(f"📂 分类: {single_line_text(task_item.category)}")
         if task_item.priority != 3 or "priority" in fields:
             lines.append(f"⚡ 优先级: {ItemFormatter.format_priority(task_item.priority)}")

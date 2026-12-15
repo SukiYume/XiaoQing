@@ -36,6 +36,7 @@ from ..utils.time_utils import (
     parse_time_range,
 )
 from ..utils.validators import (
+    LEDGER_DEFAULT_ACCOUNT,
     MAX_LEDGER_ACCOUNT_CHARS,
     MAX_LEDGER_MERCHANT_CHARS,
     MAX_TITLE_CHARS,
@@ -63,7 +64,7 @@ class LedgerRecord(BaseModel):
     category        : str                                      = Field(
         default="", description="分类名称；收支类型单独用transaction_type填写。留空采用其他。"
     )
-    account      : str = Field(default="", description="账户名称。留空采用现金。")
+    account      : str = Field(default="", description=f"账户名称。留空采用{LEDGER_DEFAULT_ACCOUNT}。")
     category_from: str = Field(
         default="", description="用户要求沿用历史分类时填写已查询到的账目ID，category留空。"
     )
@@ -103,8 +104,8 @@ _TRANSACTION_TYPE_ICONS: Final = {"income": "💰", "expense": "💸", "transfer
 # 交互记账里表示“用默认值/跳过这一步”的输入。
 _SKIP_WORDS: Final = frozenset({"0", "跳过", "默认"})
 _SKIP_MERCHANT_WORDS: Final = _SKIP_WORDS | {"无", "-"}
-_SKIP_ACCOUNT_WORDS: Final = _SKIP_WORDS | {"现金"}
-_COMMON_LEDGER_ACCOUNTS: Final = ("现金", "微信", "支付宝", "银行卡", "信用卡")
+_SKIP_ACCOUNT_WORDS: Final = _SKIP_WORDS | {LEDGER_DEFAULT_ACCOUNT}
+_COMMON_LEDGER_ACCOUNTS: Final = (LEDGER_DEFAULT_ACCOUNT, "微信", "支付宝", "银行卡", "信用卡")
 _FIELD_RE: Final = re.compile(r'(?<!\S)(?P<key>[A-Za-z_]{2,}):(?!//)(?P<value>"[^"]*"|“[^”]*”|\S+)')
 # 记账和改账的字段名 → 账目字段；一个账目字段的几个写法里，靠前的写法优先
 _LEDGER_FIELD_ALIASES: Final = {
@@ -575,7 +576,7 @@ class LedgerHandler(DbOpsMixin):
     def _build_account_prompt(default_allowed: bool, title: str = "🏦 请选择账户/钱包：") -> str:
         lines = [title, ""]
         if default_allowed:
-            lines.append("0. 现金（默认）")
+            lines.append(f"0. {LEDGER_DEFAULT_ACCOUNT}（默认）")
         for index, account in enumerate(_COMMON_LEDGER_ACCOUNTS, 1):
             lines.append(f"{index}. {account}")
         lines.append("\n(输入编号，或直接输入自定义账户名)")
@@ -585,7 +586,7 @@ class LedgerHandler(DbOpsMixin):
     def _parse_account_choice(text: str, default_allowed: bool) -> tuple[str, str | None]:
         value = text.strip()
         if default_allowed and (not value or value in _SKIP_ACCOUNT_WORDS):
-            return "现金", None
+            return LEDGER_DEFAULT_ACCOUNT, None
         if not value or value in _SKIP_WORDS:
             return "", "❌ 转账必须填写转入账户，可输入编号或账户名："
 
