@@ -20,7 +20,6 @@
 .dashboard-panel-header p { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
 .dashboard-link { color: var(--muted); font-size: 12px; font-weight: 600; text-decoration: none; }
 .dashboard-link:hover { color: var(--text); }
-.dashboard-panel-body { padding: 16px 20px 20px; }
 .dashboard-agenda-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .dashboard-agenda-section-label { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: 12px; font-weight: 700; color: var(--muted); }
 .dashboard-agenda-list { display: flex; flex-direction: column; gap: 10px; }

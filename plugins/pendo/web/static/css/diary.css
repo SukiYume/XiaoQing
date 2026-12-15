@@ -1,17 +1,8 @@
 /* 日记页的布局与专属组件。 */
 
-.diary-stack { display: flex; flex-direction: column; gap: 18px; }
 .diary-template-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 .diary-template-chip { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; background: var(--pink-soft); color: var(--pink); font-size: 12px; font-weight: 700; }
-.diary-summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-.diary-summary-card, .diary-panel, .diary-workspace { min-width: 0; overflow: hidden; }
-.diary-summary-card { padding: 18px; }
-.diary-layout { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(300px, 0.92fr); gap: 16px; min-width: 0; }
-.diary-side-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-.diary-panel-head, .diary-workspace-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 20px 0; }
-.diary-panel-head h3, .diary-workspace-title { margin: 0; font-size: 18px; font-weight: 780; color: var(--cream); }
-.diary-panel-head p, .diary-workspace-subtitle { margin: 6px 0 0; font-size: 13px; color: var(--muted); line-height: 1.7; }
-.diary-panel-body, .diary-workspace-body { padding: 16px 20px 20px; }
+.diary-panel, .diary-workspace { min-width: 0; overflow: hidden; }
 .diary-month-nav { position: relative; display: inline-grid; grid-template-columns: 32px minmax(108px, auto) 32px; align-items: center; column-gap: 4px; min-height: 42px; padding: 4px 6px; background: var(--sunken); border: 1px solid var(--field-edge); }
 .diary-month-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .diary-month-nav:focus-within { box-shadow: 0 0 0 2px var(--gold-line); }
@@ -93,17 +84,7 @@
 .form-checkbox input { width: 16px; height: 16px; accent-color: var(--color-diary); }
 .diary-delete-action { margin-right: auto; }
 
-@media (max-width: 1200px) {
-    .diary-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .diary-layout { grid-template-columns: minmax(0, 1fr); }
-}
-
 @media (max-width: 720px) {
-    .diary-summary-grid { grid-template-columns: 1fr; }
-    .diary-summary-card { padding: 14px 16px; }
-    .diary-summary-card .tile-value { margin-top: 6px; font-size: 22px; }
-    .diary-summary-card .tile-meta { margin-top: 4px; font-size: 11px; }
-    .diary-panel-body { padding: 14px 12px 16px; min-width: 0; }
     .diary-calendar-weekdays, .diary-calendar-grid { gap: 6px; }
     .diary-day { width: 100%; max-width: 100%; min-height: 78px; padding: 6px 5px; gap: 2px; }
     .diary-day-top { min-height: 24px; }
@@ -111,7 +92,7 @@
     .diary-day-body { width: 100%; }
     /* 与日程月历一致，窄屏用色条表达“当天有内容”，正文仍保留在 aria-label 中。 */
     .diary-day-copy { display: block; width: calc(100% - 4px); height: 6px; flex: 0 0 6px; background: var(--pink); color: transparent; font-size: 0; line-height: 0; }
-    .diary-entry-head, .diary-workspace-head, .diary-panel-head { flex-direction: column; }
+    .diary-entry-head { flex-direction: column; }
     .diary-month-nav { align-self: stretch; grid-template-columns: 32px minmax(0, 1fr) 32px; width: 100%; }
     .diary-stream-item { flex-direction: column; }
     .diary-stream-date { width: auto; }
@@ -126,9 +107,4 @@
     .diary-day-body { gap: 2px; }
     .diary-day-mood { width: 12px; height: 12px; }
     .diary-day-copy { height: 5px; flex-basis: 5px; }
-}
-
-@media (min-width: 360px) and (max-width: 560px) {
-    .diary-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-    .diary-summary-card { padding: 12px; }
 }

@@ -302,7 +302,7 @@ function renderInsights(model) {
                     </div>
                     <div class="tag task-pill">${completion}% 完成率</div>
                 </div>
-                <div class="tasks-panel-body">
+                <div class="panel-body">
                     <div class="tasks-stat-grid">
                         <div class="tile tasks-stat-card">
                             <div class="tile-label">未完成</div>
@@ -346,7 +346,7 @@ function renderInsights(model) {
                         <p>按计划日期安排任务，使用分类整理不同事项。</p>
                     </div>
                 </div>
-                <div class="tasks-panel-body">
+                <div class="panel-body">
                     ${
                         model.plan_load.length
                             ? `

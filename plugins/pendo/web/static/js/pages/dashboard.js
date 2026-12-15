@@ -154,7 +154,7 @@ function renderMonthlyAgenda(events) {
                 </div>
                 <a class="dashboard-link" href="#/events">查看全部 →</a>
             </div>
-            <div class="dashboard-panel-body">
+            <div class="panel-body">
                 <div class="dashboard-agenda-grid">
                     ${renderEventSection('即将到来', upcoming, '接下来暂无安排', '这个月后续没有新的日程，可以安心处理手头任务。')}
                     ${renderEventSection('最近经过', past, '本月还没有经过的事项', '新建一条日程后，这里会逐步形成月内轨迹。')}
@@ -210,7 +210,7 @@ function renderTasksPanel({ active, completed }) {
                 </div>
                 <a class="dashboard-link" href="#/tasks">查看全部 →</a>
             </div>
-            <div class="dashboard-panel-body">
+            <div class="panel-body">
                 <div class="dashboard-task-sections">
                     <section class="card dashboard-task-section">
                         <div class="dashboard-task-section-head">
@@ -282,7 +282,7 @@ function renderFinancePanel({ spending_trend: spendingTrend, month_summary: mont
                 </div>
                 <a class="dashboard-link" href="#/ledger">查看账本 →</a>
             </div>
-            <div class="dashboard-panel-body">
+            <div class="panel-body">
                 <div class="dashboard-finance-top">
                     <div class="card dashboard-finance-metric">
                         <span>本月收入</span>

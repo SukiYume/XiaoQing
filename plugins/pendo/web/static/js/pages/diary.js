@@ -280,23 +280,23 @@ function renderSummaryCards() {
     const summary  = _overview?.summary || {};
     const fillRate = Math.round((summary.fill_rate || 0) * 100);
     return `
-        <section class="diary-summary-grid">
-            <article class="tile diary-summary-card">
+        <section class="summary-grid">
+            <article class="tile">
                 <div class="tile-label">本月记录</div>
                 <div class="readout tile-value">${summary.entry_count || 0}</div>
                 <div class="tile-meta">${summary.active_days || 0} 天有写作痕迹</div>
             </article>
-            <article class="tile diary-summary-card">
+            <article class="tile">
                 <div class="tile-label">连续记录</div>
                 <div class="readout tile-value">${summary.current_streak || 0}</div>
                 <div class="tile-meta">最长连续 ${summary.longest_streak || 0} 天</div>
             </article>
-            <article class="tile diary-summary-card">
+            <article class="tile">
                 <div class="tile-label">平均字数</div>
                 <div class="readout tile-value">${Math.round(summary.average_length || 0)}</div>
                 <div class="tile-meta">总计 ${summary.total_words || 0} 字</div>
             </article>
-            <article class="tile diary-summary-card">
+            <article class="tile">
                 <div class="tile-label">月度填充率</div>
                 <div class="readout tile-value">${fillRate}%</div>
                 <div class="tile-meta">${fillRate >= 50 ? '这个月已经形成节奏' : '还可以多留下一些片段'}</div>
@@ -308,7 +308,7 @@ function renderSummaryCards() {
 function renderCalendarPanel(entries) {
     return `
         <section class="panel diary-panel">
-            <div class="diary-panel-head">
+            <div class="panel-head">
                 <div>
                     <h3>月历书写地图</h3>
                     <p>点击日期即可查看或继续书写当天内容。</p>
@@ -330,7 +330,7 @@ function renderCalendarPanel(entries) {
                     <button type="button" id="diary-next-month" aria-label="下个月"${_year === DIARY_YEAR_END && _month === 12 ? ' disabled' : ''}>${DIARY_NAV_NEXT_ICON}</button>
                 </div>
             </div>
-            <div class="diary-panel-body">
+            <div class="panel-body">
                 <div class="diary-calendar-weekdays">${CALENDAR_WEEKDAYS.map((label) => `<span>${label}</span>`).join('')}</div>
                 <div class="diary-calendar-grid">
                     ${buildCalendarDays(_year, _month)
@@ -382,14 +382,14 @@ function renderMoodPanel() {
     if (!moods.length) {
         return `
             <section class="panel diary-panel">
-                <div class="diary-panel-head"><div><h3>心情分布</h3><p>记录心情后，这里会显示本月情绪分布。</p></div></div>
-                <div class="diary-panel-body"><div class="empty">当前还没有可统计的心情数据。</div></div>
+                <div class="panel-head"><div><h3>心情分布</h3><p>记录心情后，这里会显示本月情绪分布。</p></div></div>
+                <div class="panel-body"><div class="empty">当前还没有可统计的心情数据。</div></div>
             </section>`;
     }
     return `
         <section class="panel diary-panel">
-            <div class="diary-panel-head"><div><h3>心情分布</h3><p>查看这个月的心情分布。</p></div></div>
-            <div class="diary-panel-body">
+            <div class="panel-head"><div><h3>心情分布</h3><p>查看这个月的心情分布。</p></div></div>
+            <div class="panel-body">
                 <div class="diary-mood-list">
                     ${moods
                         .map(
@@ -414,8 +414,8 @@ function renderCadencePanel() {
     const maxValue = cadence.reduce((maximum, item) => Math.max(maximum, item.words), 1);
     return `
         <section class="panel diary-panel">
-            <div class="diary-panel-head"><div><h3>书写密度</h3><p>查看这个月每天写了多少字。</p></div></div>
-            <div class="diary-panel-body">
+            <div class="panel-head"><div><h3>书写密度</h3><p>查看这个月每天写了多少字。</p></div></div>
+            <div class="panel-body">
                 <div class="diary-cadence">
                     ${cadence
                         .map(
@@ -438,8 +438,8 @@ function renderRecentPanel() {
     const templates = _overview?.template_usage || [];
     return `
         <section class="panel diary-panel">
-            <div class="diary-panel-head"><div><h3>最近回看</h3><p>快速回到这个月最近写下的几天。</p></div></div>
-            <div class="diary-panel-body">
+            <div class="panel-head"><div><h3>最近回看</h3><p>快速回到这个月最近写下的几天。</p></div></div>
+            <div class="panel-body">
                 ${
                     recent.length
                         ? `
@@ -509,14 +509,14 @@ function renderSelectedDay(entriesByDate) {
     const entries = entriesByDate.get(_selectedDate) || [];
     return `
         <section class="panel diary-workspace">
-            <div class="diary-workspace-head">
+            <div class="panel-head">
                 <div>
-                    <h3 class="diary-workspace-title">${escapeHtml(formatDateLabel(_selectedDate))}</h3>
-                    <p class="diary-workspace-subtitle">${entries.length ? '查看、编辑或删除当天的日记内容。' : '这一天还没有日记，可以直接开始记录。'}</p>
+                    <h3>${escapeHtml(formatDateLabel(_selectedDate))}</h3>
+                    <p>${entries.length ? '查看、编辑或删除当天的日记内容。' : '这一天还没有日记，可以直接开始记录。'}</p>
                 </div>
                 <button class="btn btn-secondary" id="diary-add-selected" type="button">${entries.length ? '继续写一篇' : '为这一天写日记'}</button>
             </div>
-            <div class="diary-workspace-body">
+            <div class="panel-body">
                 ${
                     entries.length
                         ? `<div class="diary-entry-stack">${entries.map(renderEntryCard).join('')}</div>`
@@ -534,8 +534,8 @@ function renderSelectedDay(entriesByDate) {
 function renderMonthStream() {
     return `
         <section class="panel diary-panel">
-            <div class="diary-panel-head"><div><h3>本月回看</h3><p>按日期倒序浏览这个月的记录。</p></div></div>
-            <div class="diary-panel-body">
+            <div class="panel-head"><div><h3>本月回看</h3><p>按日期倒序浏览这个月的记录。</p></div></div>
+            <div class="panel-body">
                 ${
                     _items.length
                         ? `
@@ -572,11 +572,11 @@ function renderPage() {
     _container.innerHTML = `
         <div class="page">
             ${renderHero()}
-            <div class="diary-stack">
+            <div class="page-stack">
                 ${renderSummaryCards()}
-                <section class="diary-layout">
+                <section class="split-layout">
                     ${renderCalendarPanel(entriesByDate)}
-                    <div class="diary-side-stack">
+                    <div class="split-column">
                         ${renderMoodPanel()}
                         ${renderCadencePanel()}
                         ${renderRecentPanel()}

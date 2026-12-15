@@ -290,23 +290,23 @@ function renderSummary() {
     const summary    = _overview?.summary || {};
     const taggedRate = Math.round((summary.tagged_rate || 0) * 100);
     return `
-        <section class="notes-summary-grid">
-            <div class="tile notes-summary-card">
+        <section class="summary-grid">
+            <div class="tile">
                 <div class="tile-label">${escapeHtml(rangeLabel())}笔记数</div>
                 <div class="readout tile-value">${summary.total_count || 0}</div>
                 <div class="tile-meta">当前时间范围内的累计条目</div>
             </div>
-            <div class="tile notes-summary-card">
+            <div class="tile">
                 <div class="tile-label">近 7 天新增</div>
                 <div class="readout tile-value">${summary.week_new_count || 0}</div>
                 <div class="tile-meta">以当前范围结束日为参照计算</div>
             </div>
-            <div class="tile notes-summary-card">
+            <div class="tile">
                 <div class="tile-label">平均字数</div>
                 <div class="readout tile-value">${Math.round(summary.average_length || 0)}</div>
                 <div class="tile-meta">${escapeHtml(rangeLabel())}内笔记概况</div>
             </div>
-            <div class="tile notes-summary-card">
+            <div class="tile">
                 <div class="tile-label">已打标签</div>
                 <div class="readout tile-value">${taggedRate}%</div>
                 <div class="tile-meta">${escapeHtml(rangeLabel())}内便于后续回看与筛选</div>
@@ -353,13 +353,13 @@ function renderCadencePanel() {
     const granularity = _overview?.cadence_granularity || 'day';
     return `
         <section class="panel notes-panel notes-cadence-panel">
-            <div class="notes-panel-head">
+            <div class="panel-head">
                 <div>
                     <h3>书写节奏</h3>
                     <p>${escapeHtml(noteCadenceSubtitle(granularity))}</p>
                 </div>
             </div>
-            <div class="notes-panel-body">
+            <div class="panel-body">
                 <div class="notes-meter">
                     ${cadence
                         .map((item) => {
@@ -386,25 +386,25 @@ function renderCategoryPanel() {
     if (!categories.length) {
         return `
             <section class="panel notes-panel">
-                <div class="notes-panel-head">
+                <div class="panel-head">
                     <div>
                         <h3>分类分布</h3>
                         <p>写下笔记后，这里会显示分类分布。</p>
                     </div>
                 </div>
-                <div class="notes-panel-body"><div class="empty">当前没有笔记分类数据。</div></div>
+                <div class="panel-body"><div class="empty">当前没有笔记分类数据。</div></div>
             </section>
         `;
     }
     return `
         <section class="panel notes-panel">
-            <div class="notes-panel-head">
+            <div class="panel-head">
                 <div>
                     <h3>分类分布</h3>
                     <p>查看${escapeHtml(rangeLabel())}内笔记主要集中在哪些主题。</p>
                 </div>
             </div>
-            <div class="notes-panel-body">
+            <div class="panel-body">
                 <div class="notes-category-list">
                     ${categories
                         .map((item) => {
@@ -436,25 +436,25 @@ function renderTagPanel() {
     if (!tags.length) {
         return `
             <section class="panel notes-panel">
-                <div class="notes-panel-head">
+                <div class="panel-head">
                     <div>
                         <h3>热门标签</h3>
                         <p>添加标签后，这里会显示常用主题。</p>
                     </div>
                 </div>
-                <div class="notes-panel-body"><div class="empty">当前还没有标签数据。</div></div>
+                <div class="panel-body"><div class="empty">当前还没有标签数据。</div></div>
             </section>
         `;
     }
     return `
         <section class="panel notes-panel">
-            <div class="notes-panel-head">
+            <div class="panel-head">
                 <div>
                     <h3>热门标签</h3>
                     <p>点击标签可直接筛选当前范围内的笔记。</p>
                 </div>
             </div>
-            <div class="notes-panel-body">
+            <div class="panel-body">
                 <div class="notes-tag-list">
                     ${tags
                         .map(
@@ -628,18 +628,18 @@ function renderPage() {
     _container.innerHTML = `
         <div class="page">
             ${renderHero()}
-            <div class="notes-stack">
+            <div class="page-stack">
                 ${renderRangeControls()}
                 ${renderFilters()}
                 ${renderWorkspace()}
                 <details class="panel pendo-analysis"><summary>查看笔记分析</summary>
                 ${renderSummary()}
-                <section class="notes-layout">
-                    <div class="notes-layout-main">
+                <section class="split-layout">
+                    <div class="split-column">
                         ${renderCadencePanel()}
                         ${renderTagPanel()}
                     </div>
-                    <div class="notes-layout-side">
+                    <div class="split-column">
                         ${renderCategoryPanel()}
                     </div>
                 </section>

@@ -282,7 +282,7 @@ function renderCalendarPanel() {
                     <button type="button" class="events-month-btn" id="events-next-month" aria-label="下个月">›</button>
                 </div>
             </div>
-            <div class="events-panel-body">
+            <div class="panel-body">
                 <div class="events-summary-chips">
                     <span class="tag events-summary-chip">${overview.summary.event_count} 条日程</span>
                     <span class="tag events-summary-chip">${overview.summary.multi_node_count} 条多节点</span>
@@ -405,7 +405,7 @@ function renderTimelinePage() {
                     }
                 </div>
             </div>
-            <div class="events-panel-body">
+            <div class="panel-body">
                 ${
                     timelineDays.length
                         ? `
@@ -438,7 +438,7 @@ function renderTimelinePage() {
 function renderLoading() {
     return `
         <div class="panel events-panel">
-            <div class="events-panel-body">
+            <div class="panel-body">
                 <div class="empty events-empty">
                     <strong>加载中</strong>
                     <p>正在加载当前日程和提醒。</p>

@@ -21,7 +21,6 @@
 .events-panel-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 0; }
 .events-panel-title { margin: 0; font-size: 18px; font-weight: 760; color: var(--cream); }
 .events-panel-subtitle { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
-.events-panel-body { padding: 16px 20px 20px; }
 .events-month-nav { display: flex; align-items: center; gap: 12px; }
 .events-month-btn { width: 34px; height: 34px; border: 1px solid var(--line); background: var(--raise); cursor: pointer; font-size: 18px; color: var(--text); }
 .events-summary-chips { display: flex; flex-wrap: wrap; gap: 8px; }

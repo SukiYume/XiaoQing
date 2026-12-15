@@ -1,7 +1,6 @@
 /* 笔记页的布局与专属组件。 */
 
 /* 页面头部、日期范围与摘要 */
-.notes-stack { display: flex; flex-direction: column; gap: 18px; }
 .notes-range-panel { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; }
 .notes-range-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .notes-range-btn { height: 40px; cursor: pointer; transition: background .16s ease, border-color .16s ease, transform .16s ease, color .16s ease; }
@@ -13,18 +12,9 @@
 .notes-date-field:focus { outline: none; border-color: var(--color-notes); box-shadow: 0 0 0 2px var(--gold-line); }
 .notes-range-sep { font-size: 13px; font-weight: 800; color: var(--muted); }
 .notes-range-meta { font-size: 12px; color: var(--muted); font-weight: 700; }
-.notes-summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-.notes-summary-card { padding: 18px; min-width: 0; }
 
 /* 概览图表与筛选区 */
-.notes-layout { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(300px, 0.92fr); gap: 16px; align-items: start; }
-.notes-layout-main,
-.notes-layout-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .notes-panel { overflow: hidden; }
-.notes-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 20px 0; }
-.notes-panel-head h3 { margin: 0; font-size: 18px; font-weight: 780; color: var(--cream); }
-.notes-panel-head p { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
-.notes-panel-body { padding: 16px 20px 20px; }
 .notes-meter { display: grid; grid-template-columns: repeat(auto-fit, minmax(34px, 1fr)); gap: 8px; align-items: end; }
 .notes-meter-col { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .notes-meter-value { font-size: 10px; }
@@ -42,7 +32,7 @@
 .notes-level-9 { --notes-level: 90%; }
 .notes-level-10 { --notes-level: 100%; }
 .notes-meter-label { font-size: 10px; color: var(--muted); }
-.notes-cadence-panel .notes-panel-body { padding-top: 10px; padding-bottom: 16px; }
+.notes-cadence-panel .panel-body { padding-top: 10px; padding-bottom: 16px; }
 .notes-category-list { display: flex; flex-direction: column; gap: 12px; }
 .notes-category-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; }
 .notes-category-top { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; margin-bottom: 6px; }
@@ -129,14 +119,11 @@
 .note-modal-delete { margin-right: auto; }
 
 @media (max-width: 1200px) {
-    .notes-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .notes-layout { grid-template-columns: 1fr; }
     .notes-spotlight { grid-template-columns: 1fr; }
     .notes-spotlight-side { padding-left: 0; border-left: none; padding-top: 4px; }
 }
 
 @media (max-width: 720px) {
-    .notes-summary-grid { grid-template-columns: 1fr; }
     .notes-custom-range { flex-direction: column; align-items: stretch; }
     .notes-date-field { max-width: none; }
     .notes-range-sep { display: none; }
@@ -160,7 +147,7 @@
     .note-row-order, .note-card-category, .note-tag { height: 22px; padding: 0 7px; font-size: 10px; }
     .notes-list-head { padding: 12px 14px; align-items: flex-start; flex-direction: column; }
     .notes-meter { gap: 6px; }
-    .notes-cadence-panel .notes-panel-body { padding-bottom: 14px; }
+    .notes-cadence-panel .panel-body { padding-bottom: 14px; }
     .notes-range-panel { padding: 12px; }
     .notes-range-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
     .notes-range-btn { padding: 6px 4px; font-size: 14px; }
@@ -169,4 +156,4 @@
     .notes-filter-actions { justify-content: flex-end; }
 }
 
-.pendo-analysis .notes-layout { margin-top: 14px; }
+.pendo-analysis .split-layout { margin-top: 14px; }

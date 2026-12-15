@@ -8,7 +8,6 @@
 .tasks-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 0; }
 .tasks-panel-head h3 { margin: 0; font-size: 18px; font-weight: 760; color: var(--cream); }
 .tasks-panel-head p { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
-.tasks-panel-body { padding: 16px 20px 20px; }
 .tasks-stat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .tasks-stat-card { padding: 16px; min-width: 0; }
 .tasks-meter { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; align-items: end; margin-top: 18px; }

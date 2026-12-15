@@ -28,6 +28,7 @@
   - Pendo 的 `/items` 和搜索结果不再带 `timezone`、`end_time`、`reminder_rules`、`event_role`、`event_collection_kind`（日程页读自己的 `/events/*` 接口）。导出预览不再带 `total` 和 `selection.preset`，操作记录去掉 `offset` 参数。导入选项头 `X-Transfer-Options` 写错时统一返回 422 “Invalid import options”，`types` 为 `null` 表示全部类型。
   - 小组件的摘要和日历条目只带小组件读的字段，`links` 只剩 `dashboard` 和 `events`；摘要去掉只给测试用的 `now` 参数。手机上的 Scriptable 脚本要换成这一版。
   - 观测站的 `api/archive` 不再带 `today`，每条经历多一个按凌晨 5 点换日算好的 `day`；旅行明信片的 `src` 是相对站点的地址。
+- Pendo 的笔记页和日记页共用同一套摘要卡、双栏布局和面板头部、主体样式。笔记页的面板说明行距与日记页一致，窄屏下也和日记页一样收紧摘要卡和面板内边距；日记页窄屏下当天日记的内边距同样收紧。
 
 ## 7.0.0 — 2026-12-15
 

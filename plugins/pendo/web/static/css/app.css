@@ -646,7 +646,7 @@ select {
 .priority-5 { color: var(--faint); }
 
 /* ============================================================
-   9. 标签图标、路由状态、空白页与分析区
+   9. 标签图标、路由状态、空白页、分析区与页面共用结构
    ============================================================ */
 .tag .pixel-icon {
     width: 12px;
@@ -707,6 +707,37 @@ select {
 }
 
 .pendo-analysis[open] > summary { margin-bottom: 14px; }
+
+/* 页面共用结构：.page-stack 是纵向排列的页面，.summary-grid 是一排摘要读数卡，.split-layout 是主栏加侧栏的双栏，
+   .panel-head 与 .panel-body 是面板的头部和主体。窄屏下 .page-stack 里的面板主体收紧内边距，其他页面的面板主体保持不变。 */
+.page-stack { display: flex; flex-direction: column; gap: 18px; }
+.summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.summary-grid > .tile { padding: 18px; min-width: 0; overflow: hidden; }
+.split-layout { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(300px, 0.92fr); gap: 16px; min-width: 0; }
+.split-column { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 20px 0; }
+.panel-head h3 { margin: 0; font-size: 18px; font-weight: 780; color: var(--cream); }
+.panel-head p { margin: 6px 0 0; font-size: 13px; line-height: 1.7; color: var(--muted); }
+.panel-body { padding: 16px 20px 20px; }
+
+@media (max-width: 1200px) {
+    .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .split-layout { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 720px) {
+    .summary-grid { grid-template-columns: 1fr; }
+    .summary-grid > .tile { padding: 14px 16px; }
+    .summary-grid .tile-value { margin-top: 6px; font-size: 22px; }
+    .summary-grid .tile-meta { margin-top: 4px; font-size: 11px; }
+    .panel-head { flex-direction: column; }
+    .page-stack .panel-body { padding: 14px 12px 16px; min-width: 0; }
+}
+
+@media (min-width: 360px) and (max-width: 560px) {
+    .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .summary-grid > .tile { padding: 12px; }
+}
 
 /* ============================================================
    10. 图表
