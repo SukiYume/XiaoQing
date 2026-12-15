@@ -97,7 +97,7 @@ class KNNConfig:
     max_len    : int = 512
 
     def __post_init__(self) -> None:
-        """在耗时编码开始前校验全部训练超参数。"""
+        """在耗时编码开始前校验编码器名和数值超参数。"""
 
         _training.require_encoder_name(self.encoder_name)
         for name, value, minimum in (

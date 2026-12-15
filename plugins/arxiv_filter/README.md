@@ -167,7 +167,7 @@ python -m pip install ".[arxiv-ml]"
 | 分组 | 字段 | 说明 |
 |---|---|---|
 | `model` | `path` | 筛选模型目录，可以使用插件相对路径或绝对路径 |
-| `model` | `knn_path` | 按反馈排序时使用的 k-NN 模型目录，可以使用插件相对路径或绝对路径，默认 `best_model_knn` |
+| `model` | `knn_path` | 按反馈排序时使用的 k-NN 模型目录，可以使用插件相对路径或绝对路径，随插件发布的值是 `best_model_knn` |
 | `model` | `threshold` | 模型没有在 `training_config.json` 中设置 `optimal_threshold` 时，使用这个筛选阈值 |
 | `model` | `batch_size` | 每批处理多少篇论文 |
 | `model` | `max_len` | 每篇论文最多使用多少个 token，token 是模型处理文字的单位。模型目录的 `training_config.json` 写了 `max_len` 时，以它为准 |
