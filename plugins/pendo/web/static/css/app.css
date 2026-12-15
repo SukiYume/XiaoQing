@@ -698,6 +698,22 @@ input[type='checkbox'] {
 .panel-head p { margin: 6px 0 0; font-size: 13px; line-height: 1.7; color: var(--muted); }
 .panel-body { padding: 16px 20px 20px; }
 
+/* 几个页面各自命名、样式相同的部件写在一处：视图切换、面板头和标题、面板副标题、筛选字段、空状态、排行条和设置类表单的输入框。 */
+.events-view-toggle, .tasks-view-toggle { display: inline-flex; gap: 4px; padding: 4px; background: var(--raise); border: 1px solid var(--line); }
+.events-toggle-btn, .tasks-toggle-btn { cursor: pointer; transition: all 0.16s ease; }
+.dashboard-panel-header, .events-panel-header, .tasks-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 0; }
+.events-panel-title, .events-day-title, .tasks-panel-head h3, .tasks-workspace-title { margin: 0; font-size: 18px; font-weight: 760; color: var(--cream); }
+.dashboard-panel-header p, .events-panel-subtitle, .events-day-subtitle, .notes-workspace-subtitle, .search-summary p, .tasks-panel-head p, .tasks-workspace-subtitle { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+.events-filter-field, .tasks-filter-field, .notes-filter-field { display: flex; flex-direction: column; gap: 6px; }
+.events-filter-field label, .tasks-filter-field label { font-size: 11px; font-weight: 700; color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase; }
+.events-filters .pselect-trigger, .tasks-filter-bar .pselect-trigger, .notes-filter-bar .pselect-trigger { height: 40px; padding: 0 14px; background: var(--raise); }
+.dashboard-empty strong, .events-empty strong { display: block; font-size: 14px; color: var(--cream); }
+.dashboard-empty p, .events-empty p { margin: 8px 0 0; font-size: 12px; line-height: 1.7; color: var(--muted); }
+.notes-category-name, .tasks-category-name { font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notes-category-count, .tasks-category-count, .diary-mood-count { color: var(--muted); font-weight: 700; }
+.notes-category-track, .tasks-category-track, .diary-mood-track { height: 10px; overflow: hidden; }
+.settings-field input, .transfer-field input { width: 100%; height: 42px; border: 1px solid var(--line); background: var(--raise); padding: 0 14px; font-size: 14px; color: var(--text); box-sizing: border-box; }
+
 @media (max-width: 1200px) {
     .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .split-layout { grid-template-columns: minmax(0, 1fr); }

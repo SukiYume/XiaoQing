@@ -36,19 +36,14 @@
 .notes-category-list { display: flex; flex-direction: column; gap: 12px; }
 .notes-category-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; }
 .notes-category-top { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; margin-bottom: 6px; }
-.notes-category-name { font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.notes-category-count { color: var(--muted); font-weight: 700; }
-.notes-category-track { height: 10px; overflow: hidden; }
 .notes-category-fill { width: var(--notes-level, 0%); height: 100%; background: var(--blue); }
 .notes-tag-list { display: flex; flex-wrap: wrap; gap: 8px; }
 .notes-tag-chip { font-weight: 700; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .notes-tag-chip:hover { background: var(--blue-soft); }
 .notes-filter-bar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(220px, 0.46fr) auto; gap: 12px; padding: 16px 18px; }
-.notes-filter-field { display: flex; flex-direction: column; gap: 6px; }
 .notes-filter-field label { font-size: 11px; font-weight: 800; color: var(--muted); letter-spacing: 0.05em; text-transform: uppercase; }
 .notes-filter-field input { width: 100%; height: 40px; border: 1px solid var(--blue-line); background: var(--raise); padding: 0 14px; font-size: 13px; color: var(--text); }
 .notes-filter-field input:focus { outline: none; border-color: var(--color-notes); box-shadow: 0 0 0 2px var(--gold-line); }
-.notes-filter-bar .pselect-trigger { height: 40px; padding: 0 14px; background: var(--raise); }
 .notes-filter-actions { display: flex; align-items: flex-end; justify-content: flex-end; gap: 10px; }
 
 /* 笔记工作区：焦点卡片与紧凑列表共用原生按钮交互 */
@@ -57,7 +52,6 @@
 .notes-workspace-head > div { min-width: 0; flex: 1 1 220px; }
 .notes-workspace-head > .note-tag { flex: 0 0 auto; margin-left: auto; }
 .notes-workspace-title { margin: 0; font-size: 18px; font-weight: 780; color: var(--cream); }
-.notes-workspace-subtitle { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
 .notes-workspace-body { padding: 18px 20px 22px; display: flex; flex-direction: column; gap: 16px; }
 .notes-collection { display: flex; flex-direction: column; gap: 14px; }
 .note-card { width: 100%; border: 0; appearance: none; text-align: left; color: inherit; font: inherit; cursor: pointer; transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease, background .16s ease; }

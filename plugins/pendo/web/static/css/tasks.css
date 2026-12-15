@@ -1,13 +1,7 @@
 /* 待办页的布局与专属组件。 */
 
-/* 页面头部与视图切换。 */
-.tasks-view-toggle { display: inline-flex; gap: 4px; padding: 4px; background: var(--raise); border: 1px solid var(--line); }
-.tasks-toggle-btn { cursor: pointer; transition: all 0.16s ease; }
 /* 概览指标与计划分布。 */
 .tasks-layout { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(280px, 0.8fr); gap: 16px; margin-bottom: 18px; }
-.tasks-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 0; }
-.tasks-panel-head h3 { margin: 0; font-size: 18px; font-weight: 760; color: var(--cream); }
-.tasks-panel-head p { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
 .tasks-stat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .tasks-stat-card { padding: 16px; min-width: 0; }
 .tasks-meter { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; align-items: end; margin-top: 18px; }
@@ -18,24 +12,16 @@
 .tasks-category-list { display: flex; flex-direction: column; gap: 12px; }
 .tasks-category-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
 .tasks-category-top { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
-.tasks-category-name { font-weight: 700; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tasks-category-count { color: var(--muted); font-weight: 700; }
-.tasks-category-track { height: 10px; overflow: hidden; }
 .tasks-category-fill { height: 100%; background: var(--mint); }
 /* 搜索及互斥筛选条件。 */
 .tasks-filter-bar { display: grid; grid-template-columns: minmax(0, 1.3fr) repeat(3, minmax(140px, 0.6fr)); gap: 12px; margin-bottom: 18px; padding: 16px 18px; }
-.tasks-filter-field { display: flex; flex-direction: column; gap: 6px; }
-.tasks-filter-field label { font-size: 11px; font-weight: 700; color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase; }
 .tasks-filter-field input { width: 100%; height: 40px; border: 1px solid var(--line); padding: 0 14px; }
 .tasks-filter-field--range { grid-column: span 2; }
 .tasks-filter-range { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; }
 .tasks-filter-range span { font-size: 12px; font-weight: 700; color: var(--muted); }
-.tasks-filter-bar .pselect-trigger { height: 40px; padding: 0 14px; background: var(--raise); }
 /* 执行列表。 */
 .tasks-workspace { overflow: hidden; }
 .tasks-workspace-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px; border-bottom: 1px solid var(--line); }
-.tasks-workspace-title { margin: 0; font-size: 18px; font-weight: 760; color: var(--cream); }
-.tasks-workspace-subtitle { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
 .tasks-content { padding: 8px 20px 18px; }
 .tasks-sections { display: flex; flex-direction: column; }
 .tasks-section { padding: 18px 0 20px; border-top: 1px solid var(--line); }

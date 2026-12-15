@@ -14,10 +14,8 @@
 .dashboard-grid { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(320px, 0.88fr); gap: 16px; align-items: start; }
 .dashboard-column { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .dashboard-panel { overflow: hidden; }
-.dashboard-panel-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 20px 0; }
 .dashboard-panel-header h3 { margin: 0; font-size: 18px; font-weight: 750; color: var(--cream); }
 .dashboard-panel-title { display: flex; align-items: center; gap: 8px; font: 400 18px/1.3 var(--pixel); }
-.dashboard-panel-header p { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
 .dashboard-link { color: var(--muted); font-size: 12px; font-weight: 600; text-decoration: none; }
 .dashboard-link:hover { color: var(--text); }
 .dashboard-agenda-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -69,8 +67,6 @@
 .dashboard-diary-stat { min-width: 132px; padding: 12px 14px; text-align: center; }
 .dashboard-diary-stat strong { display: block; font-size: clamp(22px, 1.8vw, 28px); line-height: 1.04; color: var(--cream); overflow-wrap: anywhere; word-break: break-word; }
 .dashboard-diary-stat span { display: block; margin-top: 6px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; word-break: break-word; }
-.dashboard-empty strong { display: block; font-size: 14px; color: var(--cream); }
-.dashboard-empty p { margin: 8px 0 0; font-size: 12px; line-height: 1.7; color: var(--muted); }
 
 @media (max-width: 1200px) {
     .dashboard-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }

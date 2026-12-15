@@ -18,7 +18,6 @@
 /* 汇总、分组与结果卡片 */
 .search-summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: start; padding: 16px 18px; margin-bottom: 16px; }
 .search-summary h3 { margin: 0; font-size: 18px; font-weight: 780; color: var(--cream); }
-.search-summary p { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
 .search-results-stack { display: flex; flex-direction: column; gap: 16px; }
 .search-group { padding: 18px; }
 .search-group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
