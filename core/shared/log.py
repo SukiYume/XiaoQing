@@ -355,9 +355,8 @@ def _log_unraisable_exception(unraisable: sys.UnraisableHookArgs) -> None:
 
 def asyncio_exception_handler(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
     """事件循环只记录异常类型，任务描述和异常正文可能含用户数据。"""
-    error = context.get("exception")
     logging.getLogger("asyncio").error(
-        LogEvent("asyncio.unhandled", error=error if isinstance(error, BaseException) else None)
+        LogEvent("asyncio.unhandled", error=context.get("exception"))
     )
 
 
@@ -458,6 +457,5 @@ class MetricsCollector:
             "top_slow_plugins": [
                 {"plugin": name, "avg_time": round(stats.avg_time, 3)}
                 for name, stats in slowest[:5]
-                if stats.total_calls > 0
             ],
         }

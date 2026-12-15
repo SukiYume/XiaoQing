@@ -153,11 +153,9 @@ async def run_process(
         if not await _wait_for_exit(proc, _PROCESS_STOP_TIMEOUT):
             await _kill_directly(proc)
 
-    async def read_limited(stream: asyncio.StreamReader | None, name: str) -> None:
+    async def read_limited(stream: asyncio.StreamReader, name: str) -> None:
         # 超出预算后继续读到 EOF 并丢弃：停止读取会让管道传输暂停，进程树被杀后也无法关闭。
         nonlocal captured
-        if stream is None:
-            return
         while True:
             chunk = await stream.read(65536)
             if not chunk:
@@ -176,6 +174,7 @@ async def run_process(
         while proc.returncode is None:
             await asyncio.sleep(_EXIT_POLL_SECONDS)
 
+    assert proc.stdout is not None and proc.stderr is not None
     stdout_task   = asyncio.create_task(read_limited(proc.stdout, "stdout"))
     stderr_task   = asyncio.create_task(read_limited(proc.stderr, "stderr"))
     wait_task     = asyncio.create_task(wait_exit())

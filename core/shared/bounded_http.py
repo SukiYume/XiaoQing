@@ -52,7 +52,7 @@ class ResponseTransportError(BoundedHttpError):
 
 class HttpStatusError(BoundedHttpError):
     def __init__(self, status: int) -> None:
-        self.status = int(status)
+        self.status = status
         super().__init__(f"unexpected HTTP status {self.status}")
 
 
@@ -814,10 +814,7 @@ async def resolve_public_host(
     addresses: dict[str, None] = {}
     for info in infos:
         address = str(info[4][0])
-        try:
-            ip = ipaddress.ip_address(address)
-        except ValueError:
-            raise UnsafeUrlError("hostname has an invalid DNS result") from None
+        ip      = ipaddress.ip_address(address)
         if (not ip.is_global or ip.is_multicast) and not (
             allow_transparent_proxy_fake_dns
             and any(ip in net for net in _TRANSPARENT_PROXY_FAKE_DNS_NETWORKS)
@@ -1057,9 +1054,8 @@ async def fetch_public_bytes(
             allowed_content_type_prefixes and not media.startswith(allowed_content_type_prefixes)
         ):
             raise SafeHttpError("response content type is not allowed")
-        reader.url     = final_url
-        reader.charset = None
-        result         = await reader.read_async()
+        reader.url = final_url
+        result     = await reader.read_async()
         if byte_range is not None:
             _check_content_range(
                 result.headers.get("Content-Range", ""), byte_range, len(result.body)
