@@ -124,12 +124,11 @@ def subject_notes(
         and (note.scope == page_scope or kind == "self")
     ]
     if kind == "self":
-        # 自我页只看近三周的经历和近况；讲过的往事一直算。
+        # 自我页只看近三周说的经历和近况；讲过的往事一直算。
         found = [
             note
             for note in found
-            if note.kind == "self.story"
-            or now - max(note.observed_at, note.created_at) < _SELF_DAYS * DAY
+            if note.kind == "self.story" or now - note.said_at() < _SELF_DAYS * DAY
         ]
     found.sort(key=lambda note: (note.id in cited, note.observed_at), reverse=True)
     return sorted(found[:_MAX_INPUT_NOTES], key=lambda note: note.observed_at)

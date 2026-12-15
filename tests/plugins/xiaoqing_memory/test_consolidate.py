@@ -301,7 +301,7 @@ async def test_page_retains_supported_evidence_and_is_rewritten_after_pruning(st
 
 
 @pytest.mark.unit
-def test_self_page_with_empty_brief_remains_pending():
+def test_self_page_waits_for_a_brief_and_takes_what_was_said_in_three_weeks():
     note = Note(
         "n1",
         "self.story",
@@ -322,6 +322,17 @@ def test_self_page_with_empty_brief_remains_pending():
     assert (
         pages_mod.self_pending({note.id: note.with_changes(status="retracted")}, page, T0 + 1) == 0
     )
+    # 近况按说的时间算三周：三周前说的、这几天才记下的不再进自我页。
+    said = Note(
+        "n2",
+        "self.state",
+        GLOBAL,
+        "self",
+        "在赶期中报告",
+        created_at  = T0 - 2 * 86400,
+        observed_at = T0 - 22 * 86400,
+    )
+    assert pages_mod.self_pending({said.id: said}, None, T0) == 0
 
 
 @pytest.mark.unit
