@@ -57,25 +57,23 @@ _ARXIV_REDIRECT_POLICY = RedirectPolicy(
 def _fetch_arxiv_page() -> BeautifulSoup | None:
     """读取配置中的列表页，按代理和超时设置抓取有界 HTML。"""
 
-    config  = load_plugin_config().get("arxiv", {})
-    url     = config.get("url", "https://arxiv.org/list/astro-ph/new")
-    timeout = config.get("timeout", 30)
-    proxy   = os.getenv("ARXIV_PROXY") or config.get("proxy")
+    config  = load_plugin_config()["arxiv"]
+    proxy   = os.getenv("ARXIV_PROXY") or config["proxy"]
     proxies = {"http": proxy, "https": proxy} if proxy else None
     # 只有走代理时才允许关掉证书校验。
-    verify = proxies is None or config.get("use_ssl_verify", True) is not False
+    verify = proxies is None or config["use_ssl_verify"] is not False
     if not verify:
         log.warning(LogEvent("page.tls_verify_disabled", proxy_configured=True))
 
     try:
         response = requests_request_bounded(
             "GET",
-            url,
+            config["url"],
             limits          = _HTML_BODY_LIMITS,
             mime_policy     = HTML_MIME_POLICY,
             redirect_policy = _ARXIV_REDIRECT_POLICY,
             headers         = {"User-Agent": "Mozilla/5.0"},
-            request_kwargs  = {"timeout": timeout, "proxies": proxies, "verify": verify},
+            request_kwargs  = {"timeout": config["timeout"], "proxies": proxies, "verify": verify},
         )
     except (requests.RequestException, BoundedHttpError) as err:
         log.warning(LogEvent("page.fetch_failed", error=err))

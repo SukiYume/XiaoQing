@@ -453,7 +453,7 @@ async def _offer_papers(
 
     try:
         scopes   = await _offer_scopes(context)
-        knn_path = load_plugin_config().get("model", {}).get("knn_path", "best_model_knn")
+        knn_path = load_plugin_config()["model"]["knn_path"]
         picks    = await run_sync(_pick_papers, context.data_dir, papers, scopes, knn_path)
         keywords = _offer_keywords(context)
         now      = time.time()

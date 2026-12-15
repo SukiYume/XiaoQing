@@ -205,8 +205,7 @@ python -m pip install ".[arxiv-ml]"
 
 1. 推理 CLI 的 `--model-path`
 2. `ARXIV_MODEL_PATH`
-3. `plugins/arxiv_filter/config.json` 的 `model.path`
-4. 以上都没有时，使用 `plugins/arxiv_filter/best_model/`
+3. `plugins/arxiv_filter/config.json` 的 `model.path`，随插件发布的值是 `best_model`
 
 相对路径从 `plugins/arxiv_filter/` 算起。
 

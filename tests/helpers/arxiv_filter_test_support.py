@@ -103,19 +103,21 @@ def _listing_html(list_date: str, titles: Sequence[str]) -> bytes:
 
 
 def use_plugin_config(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: Mapping[str, object]
-) -> Path:
-    """让真实的 ``load_plugin_config`` 读取临时目录里的 config.json。
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, overrides: Mapping[str, Mapping[str, object]]
+) -> None:
+    """让真实的 ``load_plugin_config`` 读取临时目录里的 config.json：随插件发布的配置，按分组换上 ``overrides``。
 
-    插件只从 utils.py 旁边读这一个文件，没有别的注入口；返回的路径可在测试里重写。
+    插件只从 utils.py 旁边读这一个文件，没有别的注入口。
     """
 
+    shipped = json.loads(
+        Path(arxiv_filter_utils.__file__).with_name("config.json").read_text("utf-8")
+    )
+    config = {group: {**values, **overrides.get(group, {})} for group, values in shipped.items()}
     config_dir = tmp_path / "plugin-config"
     config_dir.mkdir(exist_ok=True)
-    config_path = config_dir / "config.json"
-    config_path.write_text(json.dumps(config), encoding="utf-8")
-    monkeypatch.setattr("plugins.arxiv_filter.utils.__file__", str(config_dir / "utils.py"))
-    return config_path
+    (config_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    monkeypatch.setattr(arxiv_filter_utils, "__file__", str(config_dir / "utils.py"))
 
 
 class ArxivWorld:

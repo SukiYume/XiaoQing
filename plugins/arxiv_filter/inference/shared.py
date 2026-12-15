@@ -189,12 +189,6 @@ def _non_empty_path(value: object, field_name: str) -> str:
     return value.strip()
 
 
-def _mapping(value: object, field_name: str) -> Mapping[str, Any]:
-    if not isinstance(value, Mapping):
-        raise ValueError(f"{field_name} must be a JSON object")
-    return value
-
-
 def _finite_float(value: object, field_name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{field_name} must be a finite number")
@@ -216,14 +210,14 @@ def resolve_model_path(model_path: str | None, model_config: Mapping[str, Any]) 
     优先级：
     1. 显式传入的 model_path
     2. ARXIV_MODEL_PATH 环境变量
-    3. config.json 中的 model.path；未设置时为插件目录下的 best_model
+    3. config.json 中的 model.path
     """
     if model_path is not None:
         return _join_plugin_path(_non_empty_path(model_path, "model_path"))
     environment_path = os.environ.get("ARXIV_MODEL_PATH", "").strip()
     if environment_path:
         return _join_plugin_path(environment_path)
-    return _join_plugin_path(_non_empty_path(model_config.get("path", "best_model"), "model.path"))
+    return _join_plugin_path(_non_empty_path(model_config["path"], "model.path"))
 
 
 # =============================================================================
@@ -280,7 +274,7 @@ def resolve_params(
     max_len: int | None     = None,
 ) -> InferenceParams:
     """解析所有推理参数，自动从 training_config / plugin config 读取默认值。"""
-    plugin_cfg    = _mapping(load_plugin_config().get("model", {}), "model config")
+    plugin_cfg    = load_plugin_config()["model"]
     resolved_path = resolve_model_path(model_path, plugin_cfg)
     tcfg          = load_training_config(resolved_path)
 
@@ -293,12 +287,10 @@ def resolve_params(
     threshold_value = (
         threshold
         if threshold is not None
-        else tcfg.get("optimal_threshold", plugin_cfg.get("threshold", 0.5))
+        else tcfg.get("optimal_threshold", plugin_cfg["threshold"])
     )
-    batch_size_value = batch_size if batch_size is not None else plugin_cfg.get("batch_size", 32)
-    max_len_value    = (
-        max_len if max_len is not None else tcfg.get("max_len", plugin_cfg.get("max_len", 512))
-    )
+    batch_size_value = batch_size if batch_size is not None else plugin_cfg["batch_size"]
+    max_len_value = max_len if max_len is not None else tcfg.get("max_len", plugin_cfg["max_len"])
 
     return InferenceParams(
         model_path = resolved_path,

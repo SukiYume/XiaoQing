@@ -14,9 +14,7 @@ ARXIV_ID_RE          = re.compile(r"\d{4}\.\d{4,5}")
 def load_plugin_config() -> dict[str, Any]:
     """加载随插件发布的 config.json。"""
     with Path(__file__).with_name("config.json").open(encoding="utf-8") as stream:
-        payload = json.load(stream)
-    if not isinstance(payload, dict):
-        raise ValueError("arxiv_filter config.json must contain a JSON object")
+        payload: dict[str, Any] = json.load(stream)
     return payload
 
 
