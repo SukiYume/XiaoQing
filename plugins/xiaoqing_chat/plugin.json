@@ -162,7 +162,7 @@
         {
           "name": "groups",
           "aliases": ["群", "群列表"],
-          "help": "列出小青所在的群：群号、群名和人数。只知道群名时先用它查群号",
+          "help": "列出小青所在的群：群范围键、群名和人数。只知道群名时先用它查范围键",
           "usage": "/channel groups",
           "match": "exact",
           "effect": "read",

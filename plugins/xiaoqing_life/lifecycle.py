@@ -304,8 +304,9 @@ ESTABLISHED = ("repeated", "consistent")
 
 
 def interest_weights(interests: dict[str, dict[str, Any]], now: float) -> dict[str, float]:
-    """抽题和预选条目用的权重：种子兴趣（配置里的 ``seed_interests``）和攒够了证据（隔开的几次上网都
-    喜欢）的兴趣，只取分数为正的。只刷到过一次的话题还不算她的兴趣（新话题由好奇边界去探索）。"""
+    """预选条目时认作她兴趣的话题和权重：种子兴趣（配置里的 ``seed_interests``）和攒够了证据（隔开的
+    几次上网都喜欢）的兴趣，只取分数为正的。只刷到过一次的话题还不算她的兴趣（新话题由好奇边界去
+    探索）；抽题时的搜索词另从全部话题里取（``planner``）。"""
 
     weights = {
         k: interest_score(v, now)
