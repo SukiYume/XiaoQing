@@ -118,7 +118,7 @@ flowchart TD
 
 ## 命令路由
 
-例如，你发送 `/pendo todo add 写周报`，Core 先根据 `plugin.json` 找到 Pendo 的 `handle()`。Pendo 再使用 Core 提供的 `CommandCatalogNode` 找到 `todo`，把剩余内容交给 `TaskHandler`。因此，帮助、别名、用法和命令路由都来自同一份 `plugin.json`。
+例如，你发送 `/pendo todo add 写周报`，Core 先根据 `plugin.json` 找到 Pendo 的 `handle()`。Pendo 再用 Core 的 `resolve_context_subcommand` 按命令目录找到 `todo`，把剩余内容交给 `TaskHandler`。命令目录里没有的词，Pendo 回复未知命令的固定提示。因此，帮助、别名、用法和命令路由都来自同一份 `plugin.json`。
 
 下面展示一条待办命令从发送到返回结果的过程：
 

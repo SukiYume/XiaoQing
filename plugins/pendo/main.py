@@ -22,7 +22,12 @@ from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, build_file_upload, run_sync, segments
 from core.sdk.public_errors import log_public_error
-from core.sdk.router import CommandCatalogNode, get_context_command_root, resolve_catalog_invocation
+from core.sdk.router import (
+    CommandCatalogNode,
+    get_context_command_root,
+    resolve_catalog_invocation,
+    resolve_context_subcommand,
+)
 from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent
 
@@ -163,23 +168,18 @@ async def handle_session(request: PluginRequest, context: PluginContextProtocol)
 
 
 async def _handle_command_routing(user_id: str, args: str, context) -> list[dict[str, Any]]:
-    """按命令目录解析子命令并交给 CommandRouter；没有子命令时返回帮助。"""
+    """按 Core 解析出的子命令交给 CommandRouter；没有参数时返回帮助，命令目录里没有的词回固定提示。"""
 
     router = _build_command_router(context)
-
-    invocation = context.command_invocation
-    if invocation is None or invocation.root.code != router.root.code:
-        invocation = resolve_catalog_invocation(router.root, args)
-    if len(invocation.chain) > 1:
-        subcommand = invocation.chain[1].name
-        rest_args  = invocation.remainder_after(1)
-    else:
-        # 只拆第一个词，剩余参数保留原始换行。
-        head = args.strip().split(maxsplit=1)
-        subcommand = head[0].lower() if head else ""
-        rest_args  = head[1] if len(head) > 1 else ""
+    subcommand, rest_args = resolve_context_subcommand(context, router.root.code, args)
     if not subcommand:
-        return segments(router.get_help_message())
+        if not rest_args:
+            return segments(router.get_help_message())
+        unknown = rest_args.split(maxsplit=1)[0].lower()
+        log.info(LogEvent("command.unknown", text=unknown))
+        return _format_result(
+            error_result(f"❓ 未知命令: {unknown}\n\n请使用 /pendo help 查看所有可用命令")
+        )
 
     start_time = time.perf_counter()
     is_error   = False
