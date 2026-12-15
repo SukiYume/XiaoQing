@@ -133,7 +133,7 @@ function mountStage(host, key, label, backdrop, poses) {
   const scene = scenes[key];
   const field = scene.fieldRow !== undefined;
   host.innerHTML = `<div class="stage${field ? " field-stage" : ""}" data-scene="${key}" data-pose="idle" style="--item-tile:${scene.tile};${field ? "--face-y:" + scene.fieldRow / 3 * 100 + "%" : ""}">
-    <div class="viewport"><button class="screen" id="poke" type="button" aria-label="轻点小青。${scene.alt}">
+    <div class="viewport"><button class="screen" type="button" aria-label="轻点小青。${scene.alt}">
       ${backdrop ? "" : '<span class="art-status">场景插画暂时读不到</span>'}
       <span class="actor"><span class="pose"></span></span>
       <span class="ambience" aria-hidden="true"><i>${scene.ambient}</i><i>${scene.ambient}</i><i>${scene.ambient}</i></span>
@@ -167,6 +167,13 @@ function mountStage(host, key, label, backdrop, poses) {
   let restTimer;
   let speechTimer;
   let movement;
+  function say(text, duration) {
+    line.textContent = text;
+    speech.textContent = text;
+    speech.hidden = false;
+    clearTimeout(speechTimer);
+    speechTimer = setTimeout(() => { speech.hidden = true; itemView.hidden = true; }, duration);
+  }
   function speak(pool) {
     let deck = decks.get(pool);
     if (!deck?.length) {
@@ -180,11 +187,7 @@ function mountStage(host, key, label, backdrop, poses) {
       }
       decks.set(pool, deck);
     }
-    line.textContent = deck.pop();
-    speech.textContent = line.textContent;
-    speech.hidden = false;
-    clearTimeout(speechTimer);
-    speechTimer = setTimeout(() => { speech.hidden = true; itemView.hidden = true; }, 3600);
+    say(deck.pop(), 3600);
   }
   function interact(action, event) {
     const now = performance.now();
@@ -227,13 +230,7 @@ function mountStage(host, key, label, backdrop, poses) {
 
     restTimer = setTimeout(() => {
       stage.dataset.pose = "idle";
-      if (protesting && key === "rest") {
-        line.textContent = scene.settle;
-        speech.textContent = scene.settle;
-        speech.hidden = false;
-        clearTimeout(speechTimer);
-        speechTimer = setTimeout(() => { speech.hidden = true; }, 3000);
-      }
+      if (protesting && key === "rest") say(scene.settle, 3000);
       protestUntil = 0;
       itemView.hidden = true;
     }, protesting ? protestUntil - now : 3400);

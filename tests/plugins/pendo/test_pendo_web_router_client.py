@@ -496,25 +496,22 @@ def _run_timezone_client(script: str) -> None:
 
 
 def test_timezone_client_round_trips_in_configured_zone_not_browser_zone():
-    """装载与回写必须成对使用显式 IANA 时区，并把存储值统一为 UTC。"""
+    """装载与回写必须成对使用用户配置的 IANA 时区，并把存储值统一为 UTC。"""
 
     _run_timezone_client(
         r"""
-        assert.equal(
-            client.zonedDateTimeToInput('2026-05-01T10:00:00+00:00', 'Asia/Shanghai'),
-            '2026-05-01T18:00',
-        );
-        assert.equal(
-            client.zonedDateTimeToInput('2026-05-01T10:00:00', 'America/New_York'),
-            '2026-05-01T10:00',
-        );
-        assert.equal(
-            client.zonedInputToUtcIso('2026-05-01T18:00', 'Asia/Shanghai'),
-            '2026-05-01T10:00:00+00:00',
-        );
-        assert.equal(client.zonedInputToUtcIso('2026-02-30T18:00', 'Asia/Shanghai'), '');
         assert.equal(await client.fetchUserTimeZone(), 'Asia/Shanghai');
         assert.equal(client.getUserTimeZone(), 'Asia/Shanghai');
+        assert.equal(
+            client.zonedDateTimeToInput('2026-05-01T10:00:00+00:00'),
+            '2026-05-01T18:00',
+        );
+        assert.equal(client.zonedDateTimeToInput('2026-05-01T10:00:00'), '2026-05-01T10:00');
+        assert.equal(
+            client.zonedInputToUtcIso('2026-05-01T18:00'),
+            '2026-05-01T10:00:00+00:00',
+        );
+        assert.equal(client.zonedInputToUtcIso('2026-02-30T18:00'), '');
         assert.equal(
             client.formatZonedDateTime('2026-05-01T10:00:00+00:00'),
             '2026-05-01 18:00',
@@ -545,18 +542,9 @@ def test_timezone_client_rejects_dst_gaps_folds_and_invalid_settings():
 
     _run_timezone_client(
         r"""
-        assert.throws(
-            () => client.zonedInputToUtcIso('2026-03-08T02:30', 'America/New_York'),
-            /不存在/,
-        );
-        assert.throws(
-            () => client.zonedInputToUtcIso('2026-11-01T01:30', 'America/New_York'),
-            /两个时刻/,
-        );
-        assert.throws(
-            () => client.zonedInputToUtcIso('2026-05-01T10:00', 'Not/A_Zone'),
-            /无效的用户时区/,
-        );
+        client.setUserTimeZone('America/New_York');
+        assert.throws(() => client.zonedInputToUtcIso('2026-03-08T02:30'), /不存在/);
+        assert.throws(() => client.zonedInputToUtcIso('2026-11-01T01:30'), /两个时刻/);
         __api.get = async () => ({ data: { timezone: 'Not/A_Zone' } });
         await assert.rejects(client.fetchUserTimeZone(), /无效的用户时区/);
         """

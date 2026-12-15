@@ -107,7 +107,7 @@ function card(title, detail, actions = '') {
         <div class="card item">
             <div>
                 <strong class="multiline">${escapeHtml(title)}</strong>
-                ${detail ? `<small class="multiline">${escapeHtml(detail)}</small>` : ''}
+                <small class="multiline">${escapeHtml(detail)}</small>
             </div>
             ${actions}
         </div>`;

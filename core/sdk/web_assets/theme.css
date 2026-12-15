@@ -142,7 +142,6 @@ p { line-height: 1.6; }
     border: 2px solid #141522;
     white-space: nowrap;
     user-select: none;
-    text-decoration: none;
     transition: transform var(--transition), background-color var(--transition), color var(--transition);
 }
 
@@ -282,7 +281,7 @@ p { line-height: 1.6; }
 
 .seg:hover { background: var(--hover); color: var(--cream); }
 
-.seg:is(.active, .is-active, [aria-pressed='true'], [aria-selected='true']) {
+.seg:is(.active, .is-active, [aria-pressed='true']) {
     background: var(--gold);
     color: var(--ink);
     border-color: #141522;

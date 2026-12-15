@@ -34,11 +34,6 @@ function formatterFor(timeZone) {
     }
 }
 
-function resolveTimeZone(timeZone) {
-    const explicit = String(timeZone || '').trim();
-    return explicit || getUserTimeZone();
-}
-
 function wallParts(value) {
     const match = String(value ?? '').trim().match(WALL_DATETIME_PATTERN);
     if (!match) return null;
@@ -195,8 +190,8 @@ export function zonedInstantEpoch(value) {
     }
 }
 
-/** 把 ISO 时刻显示为指定 IANA 时区的 datetime-local 值。旧朴素值保持原墙钟。 */
-export function zonedDateTimeToInput(value, timeZone = '') {
+/** 把 ISO 时刻显示为用户时区的 datetime-local 值。旧朴素值保持原墙钟。 */
+export function zonedDateTimeToInput(value) {
     const text = String(value ?? '').trim();
     if (!text) return '';
     const naive = wallParts(text);
@@ -204,7 +199,7 @@ export function zonedDateTimeToInput(value, timeZone = '') {
 
     const date = new Date(text);
     if (Number.isNaN(date.getTime())) return '';
-    return inputValue(partsAt(formatterFor(resolveTimeZone(timeZone)), date.getTime()));
+    return inputValue(partsAt(formatterFor(getUserTimeZone()), date.getTime()));
 }
 
 /**
@@ -215,33 +210,33 @@ export function zonedDateTimeToInput(value, timeZone = '') {
 export function createInstantMemory() {
     const memory = new Map();
     return {
-        display(value, timeZone = '') {
-            const input = zonedDateTimeToInput(value, timeZone);
+        display(value) {
+            const input = zonedDateTimeToInput(value);
             const text  = String(value ?? '').trim();
             // 只记住带明确偏移的绝对时刻；旧的朴素墙钟值仍按当前时区转换成 UTC。
             if (input && AWARE_SUFFIX_PATTERN.test(text)) memory.set(input, text);
             return input;
         },
-        resolve(value, timeZone = '') {
+        resolve(value) {
             const key = String(value ?? '').trim();
             if (!key) return '';
             if (memory.has(key)) return memory.get(key);
-            return zonedInputToUtcIso(key, timeZone);
+            return zonedInputToUtcIso(key);
         },
     };
 }
 
 /**
- * 把指定 IANA 时区中的墙钟解析为唯一 UTC 时刻。
+ * 把用户时区中的墙钟解析为唯一 UTC 时刻。
  * DST 跳时和回拨重叠都拒绝，避免浏览器自行猜测造成静默改时。
  */
-export function zonedInputToUtcIso(value, timeZone = '') {
+export function zonedInputToUtcIso(value) {
     const wall = wallParts(value);
     if (!wall) return '';
-    const resolvedTimeZone = resolveTimeZone(timeZone);
-    const formatter        = formatterFor(resolvedTimeZone);
-    const offsets          = new Set();
-    const hourMs           = 60 * 60 * 1000;
+    const timeZone  = getUserTimeZone();
+    const formatter = formatterFor(timeZone);
+    const offsets   = new Set();
+    const hourMs    = 60 * 60 * 1000;
     for (let hours = -OFFSET_SAMPLE_HOURS; hours <= OFFSET_SAMPLE_HOURS; hours += OFFSET_SAMPLE_STEP_HOURS) {
         const sampleEpoch       = wall.epoch + hours * hourMs;
         const sampleWall        = partsAt(formatter, sampleEpoch);
@@ -263,10 +258,10 @@ export function zonedInputToUtcIso(value, timeZone = '') {
         if (sameWallTime(partsAt(formatter, candidate), wall)) candidates.add(candidate);
     }
     if (candidates.size === 0) {
-        throw new RangeError(`该时间在 ${resolvedTimeZone} 不存在（可能处于夏令时跳时区间）`);
+        throw new RangeError(`该时间在 ${timeZone} 不存在（可能处于夏令时跳时区间）`);
     }
     if (candidates.size > 1) {
-        throw new RangeError(`该时间在 ${resolvedTimeZone} 对应两个时刻，请避开夏令时回拨区间`);
+        throw new RangeError(`该时间在 ${timeZone} 对应两个时刻，请避开夏令时回拨区间`);
     }
     return new Date([...candidates][0]).toISOString().replace('.000Z', '+00:00');
 }

@@ -55,7 +55,7 @@
 .login .error { color: var(--red); }
 .login .error:empty { display: none; }
 
-dialog { max-width: min(460px, calc(100vw - 32px)); margin: auto; padding: 20px; color: var(--text); border-color: var(--frame); }
+dialog { max-width: min(460px, calc(100vw - 32px)); margin: auto; color: var(--text); }
 dialog::backdrop { background: #090b18b3; }
 dialog p { margin: 12px 0 18px; max-height: 50vh; overflow-y: auto; }
 

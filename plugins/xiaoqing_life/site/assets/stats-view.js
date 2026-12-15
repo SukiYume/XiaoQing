@@ -14,8 +14,6 @@ const shortDay = day => day.slice(5).replace("-", "/");
 const weekday  = day => WEEKDAYS[new Date(day + "T00:00Z").getUTCDay()];
 const addDays  = (day, n) => new Date(Date.parse(day + "T00:00Z") + n * 86400000).toISOString().slice(0, 10);
 const total    = values => values.reduce((sum, value) => sum + (value ?? 0), 0);
-// 经历算在她的哪一天：凌晨 5 点前算前一天，和插件的生活日一致。
-const lifeDay  = at => +at.slice(11, 13) < 5 ? addDays(at.slice(0, 10), -1) : at.slice(0, 10);
 
 function legend(series) {
   return `<div class="legend">${series.map(({name, color, value}) =>
@@ -145,9 +143,11 @@ export function showStats(host, data) {
   const {week, journal, episodes} = data;
   const today       = week.at(-1).day;
   const sharedByDay = {};
-  for (const row of episodes) sharedByDay[lifeDay(row.at)] = (sharedByDay[lifeDay(row.at)] ?? 0) + 1;
   const hours       = Array(24).fill(0);
-  for (const row of episodes) hours[+row.at.slice(11, 13)] += 1;
+  for (const row of episodes) {
+    sharedByDay[row.day] = (sharedByDay[row.day] ?? 0) + 1;
+    hours[+row.at.slice(11, 13)] += 1;
+  }
   const diaries = new Set(journal.filter(row => row.kind === "diary").map(row => row.date));
   const shared  = week.map(day => sharedByDay[day.day] ?? 0);
   host.innerHTML = tiles(week, total(shared), journal)

@@ -4,18 +4,17 @@ import {createStagePlayer, scenes} from "./stage.js";
 const main = document.querySelector("#main");
 const [page, entry] = location.pathname.slice(new URL(document.baseURI).pathname.length).split("/");
 const titles = {
-  "": "首页", live: "生活直播间", diary: "小青的日记本", timeline: "校园足迹",
+  live: "生活直播间", diary: "小青的日记本", timeline: "校园足迹",
   travel: "旅行手帐", research: "研究手帐", gallery: "场景图鉴", stats: "生活统计", guide: "观测指南",
 };
-const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({
+const esc = value => String(value).replace(/[&<>"']/g, c => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 })[c]);
 const empty    = text => '<p class="empty">' + esc(text) + '</p>';
 const dayLabel = value => esc(value).replaceAll("-", ".");
 const diaryUrl = row => "diary/" + encodeURIComponent(row.date);
 const kindName = row => row.kind === "weekly" ? "周记" : "日记";
-const active   = document.querySelector(`nav a[href="${page || "./"}"]`);
-active?.setAttribute("aria-current", "page");
+document.querySelector(`nav a[href="${page || "./"}"]`).setAttribute("aria-current", "page");
 document.title = page ? `${titles[page]} · 小青观测站` : "小青观测站 · 校园日常";
 // 每个子页面的页头：眉题、标题、一句说明，右边可放一个链接或说明。
 function heading(english, intro, aside = "") {
@@ -216,7 +215,7 @@ async function start() {
   if (page === "" || page === "live") {
     if (page === "live") main.innerHTML = `<section class="wrap inner">${heading('<i class="signal"></i> LIVE CHANNEL',
       "此刻的小青在做什么，画面跟着她的作息和上网记录走。", '<a class="pagehead-link" href="gallery">翻场景图鉴 →</a>')}
-      <div class="live-frame"><div id="live-stage" class="loading">正在接收场景…</div>
+      <div class="live-frame"><div id="live-stage">正在接收场景…</div>
       <div class="live-meta"><b id="status">读取作息中…</b><span id="sync"></span></div></div></section>`;
     let pending = false;
     const poll  = async (initial = false) => {

@@ -25,7 +25,7 @@ from core.shared.constants import DEFAULT_CONFIG_TIMEZONE
 
 from .config import SESSION_MINUTES, parse_life_config
 from .lifecycle import is_experience
-from .stats import life_date
+from .stats import day_key, life_date
 from .stores import life_data_directory, read_collection
 from .travel import travel_entries
 
@@ -96,7 +96,7 @@ def live_status(root: Path, moment: datetime | None = None) -> dict:
         "scene"   : scene,
         "activity": activity,
         "source"  : "生活记录" if recorded else "日常作息",
-        "routine" : list(card.routine),
+        "routine" : card.routine,
     }
 
 
@@ -120,6 +120,7 @@ def archive(root: Path, moment: datetime | None = None) -> dict:
     episodes = [
         {
             "at"      : datetime.fromtimestamp(r["at"], zone).isoformat(timespec="minutes"),
+            "day"     : day_key(datetime.fromtimestamp(r["at"], zone)),
             "title"   : r["title"],
             "reaction": r["reaction"] or r["gist"],
         }
@@ -139,7 +140,7 @@ def archive(root: Path, moment: datetime | None = None) -> dict:
     stats = read_collection(directory / "state.json", dict).get("stats", {})
     week  = []
     for days_ago in range(6, -1, -1):
-        day = (life_date(now) - timedelta(days=days_ago)).isoformat()
+        day        = (life_date(now) - timedelta(days=days_ago)).isoformat()
         row        = stats.get(day, {})
         activities = {choice: row.get(f"session.{choice}", 0) for choice in SESSION_MINUTES}
         studied    = activities["thread_continue"]
