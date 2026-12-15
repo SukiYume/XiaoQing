@@ -5,7 +5,7 @@ import { columnChart, heatGrid, rankList, stackBar, trendChart, yearCalendar } f
 import { showToast } from '../components/toast.js';
 import { derivePresetRange, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
 import { errorMessage, formatAmount, formatMoneyCompact, isValidDateInput } from '../utils/format.js';
-import { bindEnterAction, escapeHtml, pageHeader } from '../utils/ui.js';
+import { bindEnterAction, createLatestGate, escapeHtml, pageHeader } from '../utils/ui.js';
 
 const WEEKDAYS   = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const SLOTS      = ['凌晨', '早上', '上午', '中午', '下午', '傍晚', '夜里']; // 0、6、9、12、14、18、21 点起
@@ -28,7 +28,7 @@ const MODULES = {
     diary : { name: '日记', color: 'var(--color-diary)' },
 };
 
-let page = null;
+const _loadGate = createLatestGate();
 
 const count = (value) => Math.round(value).toLocaleString('zh-CN');
 
@@ -346,14 +346,14 @@ function paint(state) {
 }
 
 async function load(state) {
-    const version = ++state.version;
-    const dates   = derivePresetRange(state.range, { customStart: state.start, customEnd: state.end });
-    const params  = state.range === 'all' ? { range: 'all' } : { start_date: dates.start, end_date: dates.end };
+    const isCurrent = _loadGate.begin();
+    const dates     = derivePresetRange(state.range, { customStart: state.start, customEnd: state.end });
+    const params    = state.range === 'all' ? { range: 'all' } : { start_date: dates.start, end_date: dates.end };
     state.message = '正在加载统计…';
     paint(state);
     try {
         const response = await api.get('/stats/overview', { ...params, currency: state.currency });
-        if (page !== state || state.version !== version) return;
+        if (!isCurrent()) return;
         state.data       = response.data;
         state.currencies = response.data.currencies;
         if (state.currencies.length && !state.currencies.includes(state.currency)) {
@@ -361,7 +361,7 @@ async function load(state) {
             return load(state);
         }
     } catch (error) {
-        if (page !== state || state.version !== version) return;
+        if (!isCurrent()) return;
         state.data    = null;
         state.message = '统计暂时不可用';
         showToast(`加载统计失败：${errorMessage(error)}`, 'error');
@@ -371,10 +371,9 @@ async function load(state) {
 
 export function render(container) {
     const { start, end } = derivePresetRange('month');
-    page = { root: container, range: 'month', currency: 'CNY', currencies: [], start, end, version: 0, data: null, message: '' };
-    return load(page);
+    return load({ root: container, range: 'month', currency: 'CNY', currencies: [], start, end, data: null, message: '' });
 }
 
 export function destroy() {
-    page = null;
+    _loadGate.invalidate();
 }
