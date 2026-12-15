@@ -1,7 +1,7 @@
 import { api, apiDownload, apiUpload } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { errorMessage, isValidDateInput } from '../utils/format.js';
-import { formatZonedDateTime, getUserTimeZone } from '../utils/timezone.js';
+import { formatDateTime } from '../utils/timezone.js';
 import { escapeHtml, pageHeader } from '../utils/ui.js';
 
 const TYPE_OPTIONS = [
@@ -116,7 +116,7 @@ function exportSelection() {
         end   = customEnd;
     }
 
-    const payload = { types, preset, start, end, timezone: getUserTimeZone() };
+    const payload = { types, preset, start, end };
     return { error: '', payload, signature: JSON.stringify(payload) };
 }
 
@@ -282,7 +282,7 @@ function renderLogRow(log) {
     const isImport  = log.action === 'import';
     const typesText = userTypes(log.types).map((type) => TYPE_LABELS[type]).join('、') || '未知';
     const detail    = isImport ? `新增 ${log.result_summary.inserted}，跳过 ${log.result_summary.skipped}` : `${log.record_count} 条记录`;
-    const time      = formatZonedDateTime(log.created_at, '');
+    const time      = formatDateTime(log.created_at);
     const filename  = log.filename ? escapeHtml(log.filename) : '';
     return `
         <div class="transfer-log-row">

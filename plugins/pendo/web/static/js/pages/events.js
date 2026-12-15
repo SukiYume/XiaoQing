@@ -6,16 +6,11 @@ import { initCustomSelects, renderFilterSelect } from '../components/custom_sele
 import { initFormInteractions } from '../components/form.js';
 import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
 import { errorMessage, isoDate, isValidDateInput, pad2, parseDate } from '../utils/format.js';
-import {
-    createInstantMemory,
-    fetchUserTimeZone,
-    formatZonedDateTime,
-    todayInUserTimeZone,
-    zonedInstantEpoch,
-} from '../utils/timezone.js';
+import { formatDateTime, fromFormTime, todayInUserTimeZone, toFormTime } from '../utils/timezone.js';
 import { bindEnterAction, bindFormSubmit, createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
-const WEEKDAYS = Object.freeze(['周一', '周二', '周三', '周四', '周五', '周六', '周日']);
+const WEEKDAYS       = Object.freeze(['周一', '周二', '周三', '周四', '周五', '周六', '周日']);
+const OFFSET_PATTERN = /[+-]\d{2}:\d{2}$/;
 
 let _container              = null;
 let _unsubscribeDataChanges = null;
@@ -77,7 +72,7 @@ function eventsById() {
 }
 
 function canToggleReminder(value) {
-    return zonedInstantEpoch(value) > Date.now();
+    return Date.parse(value) > Date.now();
 }
 
 // 提醒时间一到就禁用对应按钮：定时器停在最近一个未到期的提醒上。
@@ -88,7 +83,7 @@ function watchReminderExpiry(content) {
         const nowMs       = Date.now();
         let nearestFuture = Number.POSITIVE_INFINITY;
         for (const button of content.querySelectorAll('[data-toggle-reminder]')) {
-            const remindAt = zonedInstantEpoch(button.dataset.reminderTime);
+            const remindAt = Date.parse(button.dataset.reminderTime);
             if (remindAt <= nowMs) {
                 button.disabled = true;
                 continue;
@@ -123,31 +118,18 @@ function reminderMetaLabel(status, repeatCount, wasSent = false, missed = false)
     return '等待发送';
 }
 
-// 当前编辑器的原始时刻记忆：未改动的开始、结束和提醒时间原样提交，不做分钟级往返转换。
-let _editorInstants = createInstantMemory();
-
-function hasInvalidDatePrefix(value) {
-    const text = typeof value === 'string' ? value.trim() : '';
-    return /^\d{4}-\d{2}-\d{2}/.test(text) && !isValidDateInput(text.slice(0, 10));
-}
-
-function formatEventDateTime(value) {
-    return hasInvalidDatePrefix(value) ? '未知时间' : formatZonedDateTime(value);
-}
-
-/** 把接口日期转成用户设置时区的 YYYY-MM-DDTHH:mm，非法值不进入表单。 */
-function toInputDateTime(value) {
-    if (hasInvalidDatePrefix(value)) return '';
-    return _editorInstants.display(value);
+/**
+ * 编辑器里两个时间相差的秒数。两边都是接口给出的带偏移时刻时按真实时刻相减；
+ * 有一边是新输入的墙钟时间时按用户时区的墙钟相减，两者之间跨过夏令时切换时会差出切换的那一小时。
+ */
+function secondsBetween(earlier, later) {
+    const exact = OFFSET_PATTERN.test(earlier) && OFFSET_PATTERN.test(later);
+    const epoch = (value) => Date.parse(exact ? value : `${value.slice(0, 19)}Z`);
+    return Math.round((epoch(later) - epoch(earlier)) / 1000);
 }
 
 function reminderRulesFromTimes(startTime, remindTimes) {
-    const start   = zonedInstantEpoch(startTime);
-    const offsets = new Set();
-    for (const value of remindTimes) {
-        const offset = Math.round((start - zonedInstantEpoch(value)) / 1000);
-        if (offset >= 0) offsets.add(offset);
-    }
+    const offsets = new Set(remindTimes.map((value) => secondsBetween(value, startTime)));
     return [...offsets].sort((a, b) => b - a).map((offset) => ({ offset_seconds: offset }));
 }
 
@@ -523,10 +505,11 @@ async function loadOverview({ preserveScroll = false } = {}) {
     }
 }
 
-function reminderRowHTML(value = '') {
+// original 是这条提醒在接口里的时间，新加的提醒没有
+function reminderRowHTML(value = '', original = '') {
     return `
         <div class="events-editor-row" data-reminder-row>
-            <input type="text" inputmode="numeric" placeholder="YYYY-MM-DD HH:mm" class="events-editor-reminder-input" value="${escapeHtml(value)}" aria-label="提醒时间">
+            <input type="text" inputmode="numeric" placeholder="YYYY-MM-DD HH:mm" class="events-editor-reminder-input" value="${escapeHtml(value)}" data-original="${escapeHtml(original)}" aria-label="提醒时间">
             <button type="button" data-remove-row aria-label="删除提醒时间">×</button>
         </div>`;
 }
@@ -543,18 +526,10 @@ function nodeRowHTML(name = '', time = '', notes = '') {
 
 function editorModalHTML(existing = null, prefillDate = '') {
     const defaultDate = isValidDateInput(prefillDate) ? prefillDate : '';
-    const startValue  = existing?.start_time
-        ? toInputDateTime(existing.start_time)
-        : defaultDate
-          ? `${defaultDate}T09:00`
-          : '';
-    const endValue  = existing?.end_time ? toInputDateTime(existing.end_time) : '';
-    const reminders = (existing?.reminders ?? []).map((row) => toInputDateTime(row.time));
-    const initialReminderValues = reminders.length ? reminders : existing ? [] : [startValue];
-    const initialNodes          = [
-        { time: defaultDate ? `${defaultDate}T09:00:00` : '' },
-        { time: defaultDate ? `${defaultDate}T18:00:00` : '' },
-    ];
+    const startValue  = existing ? toFormTime(existing.start_time) : defaultDate ? `${defaultDate}T09:00` : '';
+    const endValue    = toFormTime(existing?.end_time);
+    const reminders   = existing ? existing.reminders.map((row) => ({ value: toFormTime(row.time), original: row.time })) : [{ value: startValue }];
+    const nodeTimes   = defaultDate ? [`${defaultDate}T09:00`, `${defaultDate}T18:00`] : ['', ''];
 
     return `
         <form id="events-editor-form" data-mode="single">
@@ -597,7 +572,7 @@ function editorModalHTML(existing = null, prefillDate = '') {
                     <label>时间节点</label>
                     <div class="events-editor-note">多节点事件会按节点时间生成当天时间线；保存时会自动用首尾节点推导整体起止时间。</div>
                     <div class="events-editor-rows" id="events-editor-nodes">
-                        ${initialNodes.map((row) => nodeRowHTML('', toInputDateTime(row.time), '')).join('')}
+                        ${nodeTimes.map((time) => nodeRowHTML('', time, '')).join('')}
                     </div>
                     <button type="button" class="events-editor-add" id="events-add-node">＋ 添加节点</button>
                 </div>`
@@ -605,9 +580,9 @@ function editorModalHTML(existing = null, prefillDate = '') {
                 <div class="events-editor-field full">
                     <label>提醒</label>
                     <div class="events-editor-rows" id="events-editor-reminders">
-                        ${initialReminderValues
-                            .filter(Boolean)
-                            .map(reminderRowHTML)
+                        ${reminders
+                            .filter((row) => row.value)
+                            .map((row) => reminderRowHTML(row.value, row.original))
                             .join('')}
                     </div>
                     <button type="button" class="events-editor-add" id="events-add-reminder">＋ 添加提醒时间</button>
@@ -644,23 +619,22 @@ function setEditorMode(content, mode) {
     });
 }
 
-function collectEditorPayload(content, userTimeZone) {
-    const form           = content.querySelector('#events-editor-form');
-    const mode           = form.dataset.mode;
-    const title          = form.querySelector('[name="title"]').value.trim();
-    const category       = form.querySelector('[name="category"]').value.trim();
-    const location       = form.querySelector('[name="location"]').value.trim();
-    const notes          = form.querySelector('[name="notes"]').value.trim();
-    const reminderInputs = [...form.querySelectorAll('.events-editor-reminder-input')]
-        .map((input) => input.value.trim())
-        .filter(Boolean);
-    const remindTimes = reminderInputs.map((value) => _editorInstants.resolve(value));
+// existing 是编辑前的日程，表单里没改的时间按它在接口里的原值提交
+function collectEditorPayload(content, existing) {
+    const form        = content.querySelector('#events-editor-form');
+    const mode        = form.dataset.mode;
+    const title       = form.querySelector('[name="title"]').value.trim();
+    const category    = form.querySelector('[name="category"]').value.trim();
+    const location    = form.querySelector('[name="location"]').value.trim();
+    const notes       = form.querySelector('[name="notes"]').value.trim();
+    const remindTimes = [...form.querySelectorAll('.events-editor-reminder-input')]
+        .filter((input) => input.value.trim())
+        .map((input) => fromFormTime(input.value, input.dataset.original));
 
     if (!title) throw new Error('请填写标题');
     if (remindTimes.some((value) => !value)) throw new Error('提醒时间格式无效');
-    const uniqueRemindTimes = [...new Set(remindTimes)].sort();
 
-    const payload = { title, category, location, notes, timezone: userTimeZone };
+    const payload = { title, category, location, notes };
 
     if (mode === 'multi_node') {
         const nodes = [];
@@ -669,7 +643,7 @@ function collectEditorPayload(content, userTimeZone) {
             const rawTime   = row.querySelector('.events-editor-node-time').value.trim();
             const nodeNotes = row.querySelector('.events-editor-node-notes').value.trim();
             if (!name && !rawTime && !nodeNotes) continue;
-            const time = _editorInstants.resolve(rawTime);
+            const time = fromFormTime(rawTime);
             if (!name) throw new Error('请填写节点名称');
             if (!time) throw new Error(`节点“${name}”的时间格式无效`);
             nodes.push({ name, time, ...(nodeNotes ? { notes: nodeNotes } : {}) });
@@ -677,48 +651,35 @@ function collectEditorPayload(content, userTimeZone) {
         nodes.sort((a, b) => a.time.localeCompare(b.time));
 
         if (nodes.length < 2) throw new Error('多节点事件至少需要 2 个有效节点');
-        if (uniqueRemindTimes.some((value) => value > nodes[0].time)) {
+        if (remindTimes.some((value) => secondsBetween(value, nodes[0].time) < 0)) {
             throw new Error('提醒时间不能晚于第一个节点');
         }
         payload.kind = 'multi_node';
-        payload.reminder_rules = reminderRulesFromTimes(nodes[0].time, uniqueRemindTimes);
+        payload.reminder_rules = reminderRulesFromTimes(nodes[0].time, remindTimes);
         payload.children = nodes.map((row) => ({
             title: row.name,
             start_time: row.time,
             ...(row.notes ? { notes: row.notes } : {}),
         }));
     } else {
-        const startTime  = _editorInstants.resolve(form.querySelector('[name="start_time"]').value);
+        const startTime  = fromFormTime(form.querySelector('[name="start_time"]').value, existing?.start_time);
         const rawEndTime = form.querySelector('[name="end_time"]').value.trim();
-        const endTime    = _editorInstants.resolve(rawEndTime);
+        const endTime    = fromFormTime(rawEndTime, existing?.end_time);
         if (!startTime) throw new Error('请填写有效的开始时间');
         if (rawEndTime && !endTime) throw new Error('结束时间格式无效');
-        if (endTime && endTime < startTime) throw new Error('结束时间不能早于开始时间');
-        if (uniqueRemindTimes.some((value) => value > startTime)) {
+        if (endTime && secondsBetween(startTime, endTime) < 0) throw new Error('结束时间不能早于开始时间');
+        if (remindTimes.some((value) => secondsBetween(value, startTime) < 0)) {
             throw new Error('提醒时间不能晚于开始时间');
         }
         payload.start_time = startTime;
         payload.end_time = endTime || null;
-        payload.reminder_rules = reminderRulesFromTimes(startTime, uniqueRemindTimes);
+        payload.reminder_rules = reminderRulesFromTimes(startTime, remindTimes);
     }
 
     return payload;
 }
 
-async function openEventEditor(existing = null, prefillDate = '') {
-    _editorInstants = createInstantMemory();
-    let userTimeZone;
-    try {
-        userTimeZone = await fetchUserTimeZone();
-    } catch (error) {
-        showToast(`无法读取用户时区：${errorMessage(error)}`, 'error');
-        return;
-    }
-    const existingTimes = [existing?.start_time, existing?.end_time, ...(existing?.reminders ?? []).map((row) => row.time)];
-    if (existingTimes.filter(Boolean).some((value) => !toInputDateTime(value))) {
-        showToast('日程包含无法解析的时间，已阻止编辑以免覆盖原值', 'error');
-        return;
-    }
+function openEventEditor(existing = null, prefillDate = '') {
     const title   = existing ? '编辑日程' : '新建日程';
     const content = showModal(title, safeHtml(editorModalHTML(existing, prefillDate)), {
         footer: safeHtml(`
@@ -760,7 +721,7 @@ async function openEventEditor(existing = null, prefillDate = '') {
         saving = true;
         saveButton.disabled = true;
         try {
-            const payload = collectEditorPayload(content, userTimeZone);
+            const payload = collectEditorPayload(content, existing);
             if (existing) {
                 await api.put(`/items/${encodeURIComponent(existing.id)}`, { ...payload, version: existing.version });
                 showToast('日程已更新', 'success');
@@ -892,7 +853,7 @@ function renderCollectionDetailBody({ collection, children }) {
                         <div class="events-detail-row">
                             <div>
                                 <div class="events-detail-row-title">${escapeHtml(child.title || '(无标题)')}</div>
-                                <div class="events-detail-row-meta">${escapeHtml(formatEventDateTime(child.start_time))} · ${escapeHtml(child.id)}</div>
+                                <div class="events-detail-row-meta">${escapeHtml(formatDateTime(child.start_time))} · ${escapeHtml(child.id)}</div>
                             </div>
                             <button type="button" class="btn btn-secondary btn-sm" data-open-detail="${escapeHtml(child.id)}">详情</button>
                         </div>
@@ -948,7 +909,7 @@ function renderDetailBody({ event, series }) {
                 </div>
                 ${collection ? `<div class="events-detail-collection">${escapeHtml(collection.title || COLLECTION_WORDS[collection.kind].name)}</div>` : ''}
                 <h3 class="events-detail-title">${escapeHtml(event.title || '(无标题)')}</h3>
-                <div class="events-detail-time">${escapeHtml(formatEventDateTime(event.start_time))}${event.end_time ? ` - ${escapeHtml(formatEventDateTime(event.end_time))}` : ''}</div>
+                <div class="events-detail-time">${escapeHtml(formatDateTime(event.start_time))}${event.end_time ? ` - ${escapeHtml(formatDateTime(event.end_time))}` : ''}</div>
                 ${event.notes ? `<div class="events-detail-notes">${escapeHtml(event.notes)}</div>` : ''}
             </section>
             <section class="card events-detail-block">
@@ -963,7 +924,7 @@ function renderDetailBody({ event, series }) {
                                 return `
                             <div class="events-detail-row">
                                 <div>
-                                    <div class="events-detail-row-title">${escapeHtml(formatEventDateTime(row.time))}</div>
+                                    <div class="events-detail-row-title">${escapeHtml(formatDateTime(row.time))}</div>
                                     <div class="events-detail-row-meta" data-reminder-meta>${escapeHtml(reminderMetaLabel(row.status, row.repeat_count, Boolean(row.sent_at), row.missed))}</div>
                                 </div>
                                 <div class="events-detail-reminder-actions">
@@ -997,7 +958,7 @@ function renderDetailBody({ event, series }) {
                             <div class="events-detail-row">
                                 <div>
                                     <div class="events-detail-row-title">${escapeHtml(item.title || '(无标题)')}</div>
-                                    <div class="events-detail-row-meta">${escapeHtml(formatEventDateTime(item.start_time))}</div>
+                                    <div class="events-detail-row-meta">${escapeHtml(formatDateTime(item.start_time))}</div>
                                 </div>
                                 ${item.current ? '<span class="tag events-pill">当前</span>' : `<button type="button" class="btn btn-secondary btn-sm" data-open-detail="${escapeHtml(item.id)}">详情</button>`}
                             </div>

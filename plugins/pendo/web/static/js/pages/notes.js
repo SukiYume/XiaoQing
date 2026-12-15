@@ -13,7 +13,7 @@ import { renderPagination } from '../components/pagination.js';
 import { initCustomSelects, renderFilterSelect } from '../components/custom_select.js';
 import { errorMessage, isValidDateInput, previewText, textValue } from '../utils/format.js';
 import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
-import { formatZonedDateTime, formatZonedMonthDay, todayInUserTimeZone } from '../utils/timezone.js';
+import { formatDateTime, formatMonthDay, todayInUserTimeZone } from '../utils/timezone.js';
 import { bindEnterAction, createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
 const PAGE_SIZE       = 18;
@@ -517,7 +517,7 @@ function renderSpotlight(note) {
             <span class="notes-spotlight-side">
                 <span class="card notes-spotlight-stat">
                     <span class="notes-spotlight-stat-label">更新日期</span>
-                    <span class="readout notes-spotlight-stat-value">${escapeHtml(formatZonedMonthDay(note.updated_at))}</span>
+                    <span class="readout notes-spotlight-stat-value">${escapeHtml(formatMonthDay(note.updated_at))}</span>
                 </span>
                 <span class="card notes-spotlight-stat">
                     <span class="notes-spotlight-stat-label">内容长度</span>
@@ -530,7 +530,7 @@ function renderSpotlight(note) {
 
 function renderNoteRow(note, index) {
     const preview   = previewText(note.content, 96);
-    const date      = formatZonedMonthDay(note.updated_at);
+    const date      = formatMonthDay(note.updated_at);
     const wordCount = noteWordCount(note);
     const title     = note.title || '(无标题)';
     return `
@@ -728,7 +728,7 @@ export function openNoteViewModal(note) {
         <div class="note-view-meta">
             <span class="note-card-category">${escapeHtml(note.category)}</span>
             ${note.tags.map((tag) => `<span class="tag note-tag">#${escapeHtml(tag)}</span>`).join('')}
-            <span class="note-view-secondary">更新于 ${escapeHtml(formatZonedDateTime(note.updated_at))}</span>
+            <span class="note-view-secondary">更新于 ${escapeHtml(formatDateTime(note.updated_at))}</span>
         </div>
         <div class="note-view-content">${renderMarkdown(note.content)}</div>
         ${renderNoteReferences(note)}

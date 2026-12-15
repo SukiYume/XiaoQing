@@ -2,7 +2,7 @@ import { api } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { renderPagination } from '../components/pagination.js';
 import { errorMessage, previewText } from '../utils/format.js';
-import { formatZonedDateTime } from '../utils/timezone.js';
+import { formatDateTime } from '../utils/timezone.js';
 import { createLatestGate, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 import { openEventDetail } from './events.js';
 import { openTaskModal } from './tasks.js';
@@ -83,7 +83,7 @@ function itemPreview(item) {
 function itemMeta(item) {
     if (item.type === 'event') {
         return [
-            item.start_time ? formatZonedDateTime(item.start_time, '') : '',
+            item.start_time ? formatDateTime(item.start_time) : '',
             item.location || item.collection?.location || '',
             item.category,
         ].filter(Boolean);
@@ -92,8 +92,8 @@ function itemMeta(item) {
         return [
             TASK_STATUS_LABELS[item.status],
             `优先级 ${item.priority}`,
-            item.plan_date ? `计划 ${formatZonedDateTime(item.plan_date, '')}` : '',
-            item.deadline_at ? `截止 ${formatZonedDateTime(item.deadline_at, '')}` : '',
+            item.plan_date ? `计划 ${item.plan_date}` : '',
+            item.deadline_at ? `截止 ${formatDateTime(item.deadline_at)}` : '',
             item.category,
         ].filter(Boolean);
     }
@@ -105,7 +105,7 @@ function itemMeta(item) {
         return [amount, item.ledger_category, account, item.merchant, item.ledger_date].filter(Boolean);
     }
     if (item.type === 'diary') {
-        const entryTime = item.entry_time ? formatZonedDateTime(item.entry_time, '') : '';
+        const entryTime = item.entry_time ? formatDateTime(item.entry_time) : '';
         return [
             entryTime || item.diary_date || '',
             item.weather || '',
@@ -114,7 +114,7 @@ function itemMeta(item) {
             item.is_favorite ? '收藏' : '',
         ].filter(Boolean);
     }
-    return [item.category, formatZonedDateTime(item.updated_at, '')].filter(Boolean);
+    return [item.category, formatDateTime(item.updated_at)].filter(Boolean);
 }
 
 function resultCounts() {

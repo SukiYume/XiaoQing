@@ -11,14 +11,7 @@ import {
 } from '../components/form.js';
 import { renderCustomSelect, initCustomSelects } from '../components/custom_select.js';
 import { errorMessage, isoDate, isValidDateInput, pad2, parseDate, previewText } from '../utils/format.js';
-import {
-    createInstantMemory,
-    fetchUserTimeZone,
-    todayInUserTimeZone,
-    zonedDateParts,
-    zonedDateTimeToInput,
-    zonedInputToUtcIso,
-} from '../utils/timezone.js';
+import { fromFormTime, nowInUserTimeZone, todayInUserTimeZone, toFormTime } from '../utils/timezone.js';
 import { MOOD_LABELS, moodIcon, pixelIcon, weatherIcon } from '../utils/icons.js';
 import { categoryColors } from '../utils/palette.js';
 import { createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
@@ -131,13 +124,11 @@ function itemEntryTimestamp(item) {
 }
 
 function formatEntryClock(item) {
-    const { hour, minute } = zonedDateParts(itemEntryTimestamp(item));
-    return `${pad2(hour)}:${pad2(minute)}`;
+    return itemEntryTimestamp(item).slice(11, 16);
 }
 
 function defaultEntryTime(dateStr) {
-    const nowInput = zonedDateTimeToInput(new Date().toISOString());
-    return `${dateStr}T${nowInput.slice(11, 16)}`;
+    return `${dateStr}T${nowInUserTimeZone().slice(11, 16)}`;
 }
 
 function compactDiaryCellLabel(entry) {
@@ -201,11 +192,7 @@ async function fetchItems(year, month) {
         page += 1;
     }
     // 同一天内按记录时间从新到旧排列。
-    return items.sort((a, b) => {
-        const keyA = `${a.diary_date}|${itemEntryTimestamp(a)}`;
-        const keyB = `${b.diary_date}|${itemEntryTimestamp(b)}`;
-        return keyB.localeCompare(keyA);
-    });
+    return items.sort((a, b) => b.diary_date.localeCompare(a.diary_date) || Date.parse(itemEntryTimestamp(b)) - Date.parse(itemEntryTimestamp(a)));
 }
 
 async function fetchOverview(year, month) {
@@ -694,20 +681,13 @@ async function openDiaryFormModal(diary = null, presetDate = null) {
     if (_formOpening) return;
     _formOpening = true;
     try {
-        await fetchUserTimeZone();
         const isEdit   = diary !== null;
         const formDate = diary?.diary_date || presetDate || _selectedDate || todayInUserTimeZone();
-        const instants = createInstantMemory();
         const fields   = DIARY_FIELDS.map((field) => {
             let value = '';
-            if (diary) value = diary[field.name] ?? '';
+            if (field.name === 'entry_time') value = diary ? toFormTime(diary.entry_time) : defaultEntryTime(formDate);
+            else if (diary) value = diary[field.name] ?? '';
             else if (field.name === 'diary_date') value = formDate;
-            else if (field.name === 'entry_time') value = defaultEntryTime(formDate);
-            if (field.name === 'entry_time') {
-                const inputValue = diary ? instants.display(value) : zonedDateTimeToInput(value);
-                if (value && !inputValue) throw new Error('记录时间格式无效，已阻止编辑以免覆盖原值');
-                value = inputValue;
-            }
             const nextField = { ...field, value };
             if (field.name === 'mood') nextField.options = MOOD_OPTIONS;
             return nextField;
@@ -810,19 +790,12 @@ async function openDiaryFormModal(diary = null, presetDate = null) {
             }
 
             data.diary_date = diaryDate;
+            // 记录时间的日期跟随日记日期，只取输入的钟点
             const rawEntryTime = String(data.entry_time || '').trim() || defaultEntryTime(diaryDate);
-            const timeMatch = rawEntryTime.match(/T(\d{2}:\d{2})(?::(\d{2}))?$/);
-            if (!timeMatch) {
+            const clock        = rawEntryTime.match(/T(\d{2}:\d{2}(?::\d{2})?)$/)?.[1];
+            data.entry_time    = clock ? fromFormTime(`${diaryDate}T${clock}`, diary?.entry_time) : '';
+            if (!data.entry_time) {
                 showToast('请输入有效的记录时间', 'warning');
-                return;
-            }
-            const wallTime = `${diaryDate}T${timeMatch[1]}:${timeMatch[2] || '00'}`;
-            const shownKey = `${diaryDate}T${timeMatch[1]}${timeMatch[2] ? `:${timeMatch[2]}` : ''}`;
-            try {
-                // 记录时间与日期都没改时沿用原来的绝对时刻（保留秒数，避开回拨歧义）。
-                data.entry_time = instants.resolve(shownKey) || zonedInputToUtcIso(wallTime);
-            } catch (error) {
-                showToast(errorMessage(error), 'warning');
                 return;
             }
             saveButton.disabled = true;

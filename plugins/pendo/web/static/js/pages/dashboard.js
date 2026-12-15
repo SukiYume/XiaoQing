@@ -1,8 +1,7 @@
 import { api } from '../api.js';
 import { trendChart } from '../components/charts.js';
 import { showToast } from '../components/toast.js';
-import { errorMessage, formatAmount, formatMoneyCompact, pad2 } from '../utils/format.js';
-import { formatZonedTime, zonedDateKey, zonedDateParts } from '../utils/timezone.js';
+import { errorMessage, formatAmount, formatMoneyCompact } from '../utils/format.js';
 import { createLatestGate, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
 const PRIORITY_LABELS = Object.freeze({
@@ -18,11 +17,11 @@ let _unsubscribeDataChanges = null;
 const _loadGate             = createLatestGate();
 
 function formatTime(value) {
-    return formatZonedTime(value, '--:--');
+    return value ? value.slice(11, 16) : '--:--';
 }
 
 function formatDateOnly(value) {
-    return zonedDateKey(value) || '未知日期';
+    return value ? value.slice(0, 10) : '未知日期';
 }
 
 function buildHero(summary, monthSummary) {
@@ -107,14 +106,13 @@ function renderEventSection(title, items, emptyTitle, emptyText) {
             <div class="dashboard-agenda-list">
                 ${items
                     .map((event) => {
-                        const date    = zonedDateParts(event.start_time);
                         const name    = event.title || '(无标题)';
                         const heading = event.entry_kind === 'multi_node' && event.display_subtitle ? `${name} · ${event.display_subtitle}` : name;
                         return `
                         <article class="card dashboard-event-card">
                             <div class="dashboard-event-date">
-                                <strong>${pad2(date.day)}</strong>
-                                <span>${date.month}月</span>
+                                <strong>${event.start_time.slice(8, 10)}</strong>
+                                <span>${Number(event.start_time.slice(5, 7))}月</span>
                             </div>
                             <div>
                                 <div class="dashboard-event-title">${escapeHtml(heading)}</div>
@@ -133,7 +131,7 @@ function renderEventSection(title, items, emptyTitle, emptyText) {
 function renderMonthlyAgenda(events) {
     const now         = Date.now();
     const timedEvents = events
-        .map((event) => ({ event, start: event.start_epoch_ms, end: event.end_epoch_ms ?? event.start_epoch_ms }))
+        .map((event) => ({ event, start: Date.parse(event.start_time), end: Date.parse(event.end_time || event.start_time) }))
         .sort((left, right) => left.start - right.start);
     const upcoming = timedEvents
         .filter(({ end }) => end >= now)

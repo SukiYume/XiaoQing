@@ -482,6 +482,8 @@ def test_confirm_modal_settles_once_and_escapes_all_visible_values():
 
 
 def _run_timezone_client(script: str) -> None:
+    """浏览器在洛杉矶时区，当前时刻固定为 2026-05-01T16:30:00Z，用户设置是上海。"""
+
     assert_node_esm_contract(
         TIMEZONE_CLIENT,
         script,
@@ -489,64 +491,51 @@ def _run_timezone_client(script: str) -> None:
         imports = {"../api.js": "export const api = globalThis.__api;"},
         setup   = (
             "process.env.TZ = 'America/Los_Angeles';\n"
+            "const RealDate = Date, NOW = RealDate.parse('2026-05-01T16:30:00Z');\n"
+            "globalThis.Date = class extends RealDate {\n"
+            "    constructor(...args) { super(...(args.length ? args : [NOW])); }\n"
+            "    static now() { return NOW; }\n"
+            "};\n"
             "globalThis.__api = { get: async () => "
             "({ data: { timezone: 'Asia/Shanghai' } }) };"
         ),
     )
 
 
-def test_timezone_client_round_trips_in_configured_zone_not_browser_zone():
-    """装载与回写必须成对使用用户配置的 IANA 时区，并把存储值统一为 UTC。"""
+def test_timezone_client_reads_now_in_the_configured_zone_not_the_browser_zone():
+    """“现在”和“今天”按设置里的时区取，改了时区立即按新时区取。"""
 
     _run_timezone_client(
         r"""
-        assert.equal(await client.fetchUserTimeZone(), 'Asia/Shanghai');
-        assert.equal(client.getUserTimeZone(), 'Asia/Shanghai');
-        assert.equal(
-            client.zonedDateTimeToInput('2026-05-01T10:00:00+00:00'),
-            '2026-05-01T18:00',
-        );
-        assert.equal(client.zonedDateTimeToInput('2026-05-01T10:00:00'), '2026-05-01T10:00');
-        assert.equal(
-            client.zonedInputToUtcIso('2026-05-01T18:00'),
-            '2026-05-01T10:00:00+00:00',
-        );
-        assert.equal(client.zonedInputToUtcIso('2026-02-30T18:00'), '');
-        assert.equal(
-            client.formatZonedDateTime('2026-05-01T10:00:00+00:00'),
-            '2026-05-01 18:00',
-        );
-        assert.equal(
-            client.formatZonedDateTime('2026-05-01T18:00:00'),
-            '2026-05-01 18:00',
-        );
-        assert.equal(client.formatZonedDateTime('2026-05-01'), '2026-05-01');
-        assert.equal(
-            client.zonedDateKey(new Date('2026-05-01T16:30:00Z')),
-            '2026-05-02',
-        );
-        assert.equal(
-            client.zonedInstantEpoch('2026-05-01T18:00:00'),
-            Date.parse('2026-05-01T10:00:00Z'),
-        );
-        assert.equal(
-            client.zonedInstantEpoch('2026-05-01T18:00:00.123456'),
-            Date.parse('2026-05-01T10:00:00.123Z'),
-        );
+        await client.fetchUserTimeZone();
+        assert.equal(client.nowInUserTimeZone(), '2026-05-02T00:30');
+        assert.equal(client.todayInUserTimeZone(), '2026-05-02');
+        client.setUserTimeZone('America/New_York');
+        assert.equal(client.nowInUserTimeZone(), '2026-05-01T12:30');
+        assert.throws(() => client.setUserTimeZone('Not/A_Zone'), RangeError);
         """
     )
 
 
-def test_timezone_client_rejects_dst_gaps_folds_and_invalid_settings():
-    """不存在或歧义墙钟不得交给浏览器猜测，非法设置也不得静默回退。"""
+def test_timezone_client_formats_api_times_and_returns_unchanged_form_times_verbatim():
+    """接口时间直接截取日期和钟点；表单里没改的时间换回接口原值，新输入的是墙钟时间。"""
 
     _run_timezone_client(
         r"""
-        client.setUserTimeZone('America/New_York');
-        assert.throws(() => client.zonedInputToUtcIso('2026-03-08T02:30'), /不存在/);
-        assert.throws(() => client.zonedInputToUtcIso('2026-11-01T01:30'), /两个时刻/);
-        __api.get = async () => ({ data: { timezone: 'Not/A_Zone' } });
-        await assert.rejects(client.fetchUserTimeZone(), /无效的用户时区/);
+        const original = '2026-11-01T01:30:45-04:00';
+        assert.equal(client.formatDateTime(original), '2026-11-01 01:30');
+        assert.equal(client.formatMonthDay(original), '11/1');
+        assert.equal(client.formatMonthDay('2026-05-09'), '5/9');
+        assert.equal(client.toFormTime(original), '2026-11-01T01:30');
+        assert.equal(client.toFormTime(null), '');
+
+        assert.equal(client.fromFormTime('2026-11-01T01:30', original), original);
+        assert.equal(client.fromFormTime(' 2026-11-01 01:30 ', original), original);
+        assert.equal(client.fromFormTime('2026-11-01 01:31', original), '2026-11-01T01:31');
+        assert.equal(client.fromFormTime('2026-11-01T01:31:05'), '2026-11-01T01:31:05');
+        for (const text of ['', '2026-02-30T10:00', '2026-05-01T24:00', '2026-05-01T9:00', '明天 9 点']) {
+            assert.equal(client.fromFormTime(text, original), '', text);
+        }
         """
     )
 

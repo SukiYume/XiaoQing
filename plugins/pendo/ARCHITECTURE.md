@@ -436,7 +436,8 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，成功时数据放在 `d
 接口和网页之间的时间只有用户时区这一种写法，网页不需要自己换算时区：
 
 - 接口发出的时间戳都是用户时区、带偏移、精确到秒的 ISO 字符串，例如 `2026-12-15T14:00:00+08:00`。网页用 `slice(0, 10)` 取日期，`slice(11, 16)` 取钟点；要和当前时刻比较时用 `Date.parse`。`web/utils.py` 的 `zoned_iso` 统一写出这种字符串，`item_to_dict` 和 `item_fields` 用它处理条目的时间字段，其他接口里单独拼出的时间字段也调用它。没有值的字段仍是 `null` 或空字符串。
-- 网页发来的新时间是用户时区的墙钟时间 `YYYY-MM-DDTHH:MM`（秒可以带上），不带偏移，条目和集合里的时间由 `item_operations` 按用户时区读。指向已有时刻的值原样发回接口给出的字符串，读出的是同一时刻：`PUT /api/events/{id}/reminders/confirmation` 的 `remind_time` 用详情里那条提醒的 `time`，路由用 `normalize_datetime_for_storage` 换成 UTC 后按这个时刻找提醒；表单里没改的时间字段也原样发回或不发。重新拼成只到分钟的墙钟时间会丢掉秒数，延后过的提醒因此对不上，夏令时回拨那一小时的钟点还会因为对应两个时刻被拒绝。
+- 网页发来的新时间是用户时区的墙钟时间 `YYYY-MM-DDTHH:MM`（秒可以带上），不带偏移，条目和集合里的时间由 `item_operations` 按用户时区读。指向已有时刻的值原样发回接口给出的字符串，读出的是同一时刻：`PUT /api/events/{id}/reminders/confirmation` 的 `remind_time` 用详情里那条提醒的 `time`，路由用 `normalize_datetime_for_storage` 换成 UTC 后按这个时刻找提醒；表单只显示到分钟，没改的时间字段由 `web/static/js/utils/timezone.js` 的 `fromFormTime` 换回这个字段的原值发回。重新拼成只到分钟的墙钟时间会丢掉秒数，延后过的提醒因此对不上，夏令时回拨那一小时的钟点还会因为对应两个时刻被拒绝。
+- 日程编辑器把提醒时间换成相对开始时间的提前量 `reminder_rules` 再提交。两边都是接口给出的时刻时按真实时刻相减；有一边是新输入的墙钟时间时按墙钟相减，所以在有夏令时的时区里，新输入的提醒和开始时间隔着夏令时切换时，提前量会差一小时。
 - 只表示日期的字段和参数是 `YYYY-MM-DD`：`plan_date`、`diary_date`、`ledger_date`、`today`，日程概览、统计和 Widget 日历的 `start_date`、`end_date`，以及按日期分组的键。`GET /api/items` 按时间戳字段筛选时，`start_date` 和 `end_date` 可以写日期，取用户时区这一天的 0 点到 23:59:59，也可以写墙钟时间，按用户时区读。
 - 用户时区的名字在 `GET /api/settings` 的 `timezone`。网页只在需要“现在”时用到它，例如新建表单的默认日期和标出今天，这时用 `Intl.DateTimeFormat` 按这个时区取当前日期和钟点。
 - Scriptable 读取的 `generated_at`、日程的 `start_time` 和 `end_time`、日历同步的 `window_start` 和 `window_end` 也是这种写法。

@@ -11,14 +11,8 @@ import {
 } from '../components/form.js';
 import { initCustomSelects, renderFilterSelect } from '../components/custom_select.js';
 import { derivePresetRange } from '../utils/date_ranges.js';
-import { errorMessage, isoDate, isValidDateInput, pad2, parseDate, trimmedTextValue } from '../utils/format.js';
-import {
-    createInstantMemory,
-    fetchUserTimeZone,
-    todayInUserTimeZone,
-    zonedDateKey,
-    zonedDateParts,
-} from '../utils/timezone.js';
+import { errorMessage, isoDate, isValidDateInput, parseDate, trimmedTextValue } from '../utils/format.js';
+import { formatMonthDay, fromFormTime, todayInUserTimeZone, toFormTime } from '../utils/timezone.js';
 import { createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
 const DEFAULT_FILTERS = Object.freeze({
@@ -90,21 +84,16 @@ function taskTextCategory(task) {
     return task.category === '未分类' ? '' : task.category;
 }
 
-// 计划日期优先，没有时取用户时区的截止日。
+// 计划日期优先，没有时取截止日。
 function taskPlanDateKey(task) {
-    return task.plan_date || zonedDateKey(task.deadline_at);
-}
-
-function formatPlanDate(value) {
-    const [, month, day] = value.split('-');
-    return `${Number(month)}/${Number(day)}`;
+    return task.plan_date || task.deadline_at?.slice(0, 10) || '';
 }
 
 function describePlanDate(value, todayKey = todayInUserTimeZone()) {
     if (!value) return '未安排日期';
-    if (value === todayKey) return `今天 · ${formatPlanDate(value)}`;
-    if (value < todayKey) return `已滞后 · ${formatPlanDate(value)}`;
-    return `计划 · ${formatPlanDate(value)}`;
+    if (value === todayKey) return `今天 · ${formatMonthDay(value)}`;
+    if (value < todayKey) return `已滞后 · ${formatMonthDay(value)}`;
+    return `计划 · ${formatMonthDay(value)}`;
 }
 
 function planDateMatches(task, todayKey) {
@@ -126,15 +115,15 @@ function planDateMatches(task, todayKey) {
 }
 
 function formatShortDate(value) {
-    const parts = zonedDateParts(value);
-    return `${parts.month}/${parts.day} ${pad2(parts.hour)}:${pad2(parts.minute)}`;
+    return `${formatMonthDay(value)} ${value.slice(11, 16)}`;
 }
 
-function buildTaskPayload(formData, instants) {
+// originalDeadline 是编辑前接口给出的截止时间，没改时按原值提交
+function buildTaskPayload(formData, originalDeadline) {
     const planDate = trimmedTextValue(formData.plan_date);
     if (planDate && !isValidDateInput(planDate)) throw new RangeError('请输入有效的计划日期，格式为 YYYY-MM-DD');
     const deadline   = trimmedTextValue(formData.deadline_at);
-    const deadlineAt = deadline ? instants.resolve(deadline) : '';
+    const deadlineAt = deadline ? fromFormTime(deadline, originalDeadline) : '';
     if (deadline && !deadlineAt) throw new RangeError('请输入有效的截止时间');
 
     return {
@@ -159,8 +148,8 @@ function sortTasks(tasks) {
         key: [
             task.priority,
             taskPlanDateKey(task) || '9999-12-31',
-            task.deadline_at || '9999-12-31T99:99:99',
-            task.created_at,
+            task.deadline_at ? Date.parse(task.deadline_at) : Infinity,
+            Date.parse(task.created_at),
         ],
     }));
     keyed.sort((a, b) => {
@@ -175,7 +164,7 @@ function sortTasks(tasks) {
 
 // 已结束的任务按结束时间从近到远。
 function sortDone(tasks) {
-    return [...tasks].sort((a, b) => taskEndedAt(b).localeCompare(taskEndedAt(a)));
+    return [...tasks].sort((a, b) => Date.parse(taskEndedAt(b)) - Date.parse(taskEndedAt(a)));
 }
 
 function filteredTasks() {
@@ -229,7 +218,7 @@ function deriveDisplayModel(tasks) {
         const day = new Date(today);
         day.setDate(day.getDate() - (6 - index));
         const key   = isoDate(day);
-        const count = done.filter((task) => zonedDateKey(taskEndedAt(task)) === key).length;
+        const count = done.filter((task) => taskEndedAt(task).slice(0, 10) === key).length;
         return { label: `${day.getMonth() + 1}/${day.getDate()}`, count };
     });
 
@@ -420,7 +409,7 @@ function taskRowHTML(task) {
     const pendingAttrs = pending ? ' disabled aria-busy="true"' : '';
     const content = task.content ? `<div class="task-row-note">${escapeHtml(task.content)}</div>` : '';
     const metaParts = [
-        planKey ? formatPlanDate(planKey) : '',
+        planKey ? formatMonthDay(planKey) : '',
         textCategory || (!planKey ? '未分类' : ''),
         scheduleText,
     ].filter(Boolean);
@@ -490,7 +479,7 @@ function boardCardHTML(task) {
             ${task.content ? `<p>${escapeHtml(task.content)}</p>` : ''}
             <div class="tasks-board-meta">
                 <span class="tag task-pill">${priorityFlag(priority)}${priority.label}</span>
-                ${planKey ? `<span class="tag task-pill">${formatPlanDate(planKey)}</span>` : ''}
+                ${planKey ? `<span class="tag task-pill">${formatMonthDay(planKey)}</span>` : ''}
                 ${textCategory ? `<span class="tag task-pill">${escapeHtml(textCategory)}</span>` : ''}
                 <span class="tag task-pill status" style="--task-pill-color:${status.tone};--task-pill-bg:${status.bg};">${status.label}</span>
             </div>
@@ -604,22 +593,15 @@ async function updateTaskStatus(taskId, status) {
 export async function openTaskModal(task = null) {
     let defaults = {};
     try {
-        await fetchUserTimeZone();
         if (!task) defaults = (await api.get('/items/defaults')).data;
     } catch (error) {
         showToast(`无法读取用户设置：${errorMessage(error)}`, 'error');
         return;
     }
-    const instants      = createInstantMemory();
-    const deadlineValue = task ? instants.display(task.deadline_at) : '';
-    if (task?.deadline_at && !deadlineValue) {
-        showToast('截止时间格式无效，已阻止编辑以免覆盖原值', 'error');
-        return;
-    }
     const fields = TASK_FIELDS.map((field) => {
         let value = field.value ?? '';
         if (task) {
-            if (field.name === 'deadline_at') value = deadlineValue;
+            if (field.name === 'deadline_at') value = toFormTime(task.deadline_at);
             else if (field.name === 'category') value = taskTextCategory(task);
             else value = task[field.name] ?? '';
         } else if (field.name === 'plan_date') {
@@ -673,7 +655,7 @@ export async function openTaskModal(task = null) {
         const form = content.querySelector('#task-form');
         let payload;
         try {
-            payload = buildTaskPayload(getFormData(form), instants);
+            payload = buildTaskPayload(getFormData(form), task?.deadline_at);
         } catch (error) {
             showToast(errorMessage(error), 'warning');
             return;

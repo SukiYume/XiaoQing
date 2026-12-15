@@ -86,7 +86,7 @@ def test_transfer_export_validates_dates_and_previews_selected_range():
         await preview.click();
         assert.deepEqual(calls.map(row => row.args), [['/transfer/export/preview', {
             selection: { types: ['event', 'task', 'ledger', 'note', 'diary'], preset: 'custom',
-                start: '2026-03-02', end: '2026-03-03', timezone: 'Asia/Shanghai' },
+                start: '2026-03-02', end: '2026-03-03' },
         }]]);
         resolve({data: {selection: {types: ['task', 'event_collection'], start: null, end: null},
             counts: {task: 3, event_collection: 1}, total: 4, warnings: ['<warning>']}});

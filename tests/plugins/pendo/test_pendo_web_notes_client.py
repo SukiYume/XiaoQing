@@ -52,6 +52,7 @@ SETUP = r"""
     });
     globalThis.__note = (fields) => ({
         id: 'note-1', title: '', content: '', category: '', tags: [], references: [], related_items: [],
+        updated_at: '2026-05-01T10:00:00+08:00',
         ...fields,
     });
     globalThis.__click = { preventDefault() {} };
