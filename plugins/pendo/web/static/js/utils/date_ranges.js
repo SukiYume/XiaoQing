@@ -20,16 +20,13 @@ function normalizeDateKey(value) {
     return isValidDateInput(key) ? key : '';
 }
 
-function resolveToday(today) {
-    const key = normalizeDateKey(today) || todayInUserTimeZone();
-    return { date: parseDate(key), key };
-}
-
+/** 预设时段在用户时区里的起止日期，以今天为基准。 */
 export function derivePresetRange(
     preset,
-    { today, customStart = '', customEnd = '', customFallback = 'month', allStart = '', allEnd = '' } = {},
+    { customStart = '', customEnd = '', customFallback = 'month', allStart = '', allEnd = '' } = {},
 ) {
-    const { date: base, key: todayKey } = resolveToday(today);
+    const todayKey = todayInUserTimeZone();
+    const base     = parseDate(todayKey);
 
     // 自然周期始终覆盖完整区间，不在今天提前截断。
     switch (preset) {
@@ -66,12 +63,7 @@ export function derivePresetRange(
             const end   = normalizeDateKey(customEnd);
             if (start && end) return { start, end };
             if (!customFallback) return { start: '', end: '' };
-            return derivePresetRange(customFallback, {
-                today: todayKey,
-                allStart,
-                allEnd,
-                customFallback: '',
-            });
+            return derivePresetRange(customFallback, { allStart, allEnd, customFallback: '' });
         }
         case 'all':
             return {
@@ -87,7 +79,7 @@ export function derivePresetRange(
 /** 服务端按用户时区独立聚合全部记录的首尾日期；没有记录时首尾都取 fallbackEnd（默认今天）。 */
 export async function fetchItemRangeBounds({ type, currency, filters = {}, fallbackEnd }) {
     const response = await api.get('/items/date-bounds', { ...filters, type, ...(currency ? { currency } : {}) });
-    const fallback = resolveToday(fallbackEnd).key;
+    const fallback = normalizeDateKey(fallbackEnd) || todayInUserTimeZone();
     return {
         start: normalizeDateKey(response.data.start) || fallback,
         end: normalizeDateKey(response.data.end) || fallback,

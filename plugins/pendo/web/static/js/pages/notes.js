@@ -13,7 +13,7 @@ import { renderPagination } from '../components/pagination.js';
 import { initCustomSelects, renderFilterSelect } from '../components/custom_select.js';
 import { errorMessage, isValidDateInput, previewText, textValue } from '../utils/format.js';
 import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
-import { formatDateTime, formatMonthDay, todayInUserTimeZone } from '../utils/timezone.js';
+import { formatDateTime, formatMonthDay } from '../utils/timezone.js';
 import { bindEnterAction, createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
 const PAGE_SIZE       = 18;
@@ -196,7 +196,6 @@ function categoryOptions() {
 
 function deriveRangeDates() {
     return derivePresetRange(_filters.range, {
-        today: todayInUserTimeZone(),
         customStart: _filters.customStart,
         customEnd: _filters.customEnd,
         customFallback: 'month',
@@ -852,7 +851,7 @@ function attachListeners() {
             if (nextRange === _filters.range) return;
             _filters.range = nextRange;
             if (nextRange === 'custom' && (!_filters.customStart || !_filters.customEnd)) {
-                const fallback = derivePresetRange('month', { today: todayInUserTimeZone() });
+                const fallback = derivePresetRange('month');
                 _filters.customStart = fallback.start;
                 _filters.customEnd = fallback.end;
             }

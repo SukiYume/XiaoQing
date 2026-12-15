@@ -86,7 +86,6 @@ let _unsubscribeDataChanges = null;
 
 function dateRangeForFilter(filter) {
     const range = derivePresetRange(filter, {
-        today: todayInUserTimeZone(),
         customStart: _customDateStart,
         customEnd: _customDateEnd,
         customFallback: '',

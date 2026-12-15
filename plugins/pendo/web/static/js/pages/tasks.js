@@ -106,12 +106,12 @@ function planDateMatches(task, todayKey) {
     if (!planKey) return false;
 
     if (plan === 'today') return planKey === todayKey;
-    if (plan === 'future') return planKey > derivePresetRange('month', { today: todayKey }).end;
+    if (plan === 'future') return planKey > derivePresetRange('month').end;
     if (plan === 'custom') {
         const [start, end] = [_filters.customStart, _filters.customEnd].sort();
         return planKey >= start && planKey <= end;
     }
-    const { start, end } = derivePresetRange(plan, { today: todayKey });
+    const { start, end } = derivePresetRange(plan);
     return planKey >= start && planKey <= end;
 }
 
@@ -701,7 +701,7 @@ function attachListeners() {
                 _filters.customEnd = '';
             }
             if (value === 'custom' && (!_filters.customStart || !_filters.customEnd)) {
-                const range = derivePresetRange('month', { today: todayInUserTimeZone() });
+                const range = derivePresetRange('month');
                 _filters.customStart = range.start;
                 _filters.customEnd = range.end;
             }

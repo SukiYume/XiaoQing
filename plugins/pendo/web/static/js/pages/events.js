@@ -140,7 +140,6 @@ function currentRange() {
         return { start: _state.allRangeStart, end: _state.allRangeEnd };
     }
     return derivePresetRange(_state.listRange, {
-        today: todayInUserTimeZone(),
         customStart: _state.customStart,
         customEnd: _state.customEnd,
         customFallback: '',
