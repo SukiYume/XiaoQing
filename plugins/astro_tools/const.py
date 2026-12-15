@@ -4,69 +4,80 @@
 
 from core.sdk.router import CommandCatalogNode
 
-_CONST_HELP = (
-    "🔢 可用常数列表\n\n"
-    "基本物理常数:\n"
-    "c, speed, light - 光速\n"
-    "g, gravity - 引力常数\n"
-    "h, planck - 普朗克常数\n"
-    "k, boltzmann - 玻尔兹曼常数\n"
-    "sigma, stefan - 斯特藩-玻尔兹曼常数\n"
-    "me, electron - 电子质量\n"
-    "mp, proton - 质子质量\n\n"
-    "天文常数:\n"
-    "m_sun, sun_mass - 太阳质量\n"
-    "r_sun, sun_radius - 太阳半径\n"
-    "l_sun, sun_luminosity - 太阳光度\n"
-    "au - 天文单位\n"
-    "pc, parsec - 秒差距\n"
-    "ly, light_year - 光年\n"
-    "h0, hubble - 哈勃常数\n\n"
-    "用法: /astro const <常数名>"
-)
+# 常数的中文名，按帮助里的分组；键是 plugin.json 里 /astro const 子命令的规范名，别名只写在 plugin.json
+_CONST_GROUPS = {
+    "基本物理常数": {
+        "c"    : "光速",
+        "g"    : "引力常数",
+        "h"    : "普朗克常数",
+        "k"    : "玻尔兹曼常数",
+        "sigma": "斯特藩-玻尔兹曼常数",
+        "me"   : "电子质量",
+        "mp"   : "质子质量",
+    },
+    "天文常数": {
+        "m_sun": "太阳质量",
+        "r_sun": "太阳半径",
+        "l_sun": "太阳光度",
+        "au"   : "天文单位",
+        "pc"   : "秒差距",
+        "ly"   : "光年",
+        "h0"   : "哈勃常数 (近似值)",
+    },
+}
+_CONST_LABELS = {name: label for labels in _CONST_GROUPS.values() for name, label in labels.items()}
+
+
+def _const_help(catalog: CommandCatalogNode) -> str:
+    """按分组列出每个常数的规范名、别名和中文名；不需要 Astropy。"""
+
+    aliases = {child.name: child.aliases for child in catalog.children}
+    lines   = ["🔢 可用常数列表"]
+    for title, labels in _CONST_GROUPS.items():
+        lines.extend(("", f"{title}:"))
+        lines.extend(
+            f"{', '.join((name, *aliases[name]))} - {label}" for name, label in labels.items()
+        )
+    lines.extend(("", "用法: /astro const <常数名>"))
+    return "\n".join(lines)
 
 
 def handle_const(args: str, catalog: CommandCatalogNode) -> str:
     """处理天文常数查询命令；常数的规范名和别名取自 ``catalog``（``/astro const`` 的命令目录）。"""
     args = args.strip().casefold()
     if not args:
-        return _CONST_HELP
+        return _const_help(catalog)
 
     from astropy import constants as const
     from astropy import units as u
 
-    # 这里只保存规范名；别名先按命令目录归一化，避免同一个常数对象重复登记。
-    const_map = {
-        # 基本物理常数
-        "c"    : ("光速", const.c),
-        "g"    : ("引力常数", const.G),
-        "h"    : ("普朗克常数", const.h),
-        "k"    : ("玻尔兹曼常数", const.k_B),
-        "sigma": ("斯特藩-玻尔兹曼常数", const.sigma_sb),
-        "me"   : ("电子质量", const.m_e),
-        "mp"   : ("质子质量", const.m_p),
-        # 天文常数 - 太阳
-        "m_sun": ("太阳质量", const.M_sun),
-        "r_sun": ("太阳半径", const.R_sun),
-        "l_sun": ("太阳光度", const.L_sun),
-        # 天文单位
-        "au": ("天文单位", const.au),
-        "pc": ("秒差距", const.pc),
-        "ly": ("光年", 1 * u.lightyear),
-        # 宇宙学
-        "h0": ("哈勃常数 (近似值)", 70.0 * (u.km / u.s / u.Mpc)),
+    # 取值只按规范名登记；别名先按命令目录归一化
+    values = {
+        "c"    : const.c,
+        "g"    : const.G,
+        "h"    : const.h,
+        "k"    : const.k_B,
+        "sigma": const.sigma_sb,
+        "me"   : const.m_e,
+        "mp"   : const.m_p,
+        "m_sun": const.M_sun,
+        "r_sun": const.R_sun,
+        "l_sun": const.L_sun,
+        "au"   : const.au,
+        "pc"   : const.pc,
+        "ly"   : 1 * u.lightyear,
+        "h0"   : 70.0 * (u.km / u.s / u.Mpc),
     }
 
-    node       = catalog.resolve_child(args)
-    const_info = const_map.get(node.name) if node is not None else None
-    if const_info is not None:
-        name, value = const_info
-        return f"🔢 {name}\n值: {value}\n单位: {value.unit}\n数值: {value.value:.6e}"
+    node = catalog.resolve_child(args)
+    if node is not None and node.name in values:
+        value = values[node.name]
+        return f"🔢 {_CONST_LABELS[node.name]}\n值: {value}\n单位: {value.unit}\n数值: {value.value:.6e}"
 
     available_names = sorted(
         word
         for child in catalog.children
-        if child.name in const_map
+        if child.name in _CONST_LABELS
         for word in (child.name, *child.aliases)
     )
     return f"未找到常数: {args}\n\n可用常数: {', '.join(available_names)}"
