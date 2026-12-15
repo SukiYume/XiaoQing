@@ -95,9 +95,10 @@ def build_messages(
     known: Sequence[Note],
     pages_text: str,
     zone: ZoneInfo,
-    today: str = "",
+    today: str,
 ) -> list[dict[str, str]]:
-    place      = "这个群" if is_group_scope(scope) else "这段私聊"
+    group      = is_group_scope(scope)
+    place      = "这个群" if group else "这段私聊"
     lines      = [event_line(event, zone, bot_name) for event in batch]
     known_rows = [
         {"id": note.id, "about": note.subject, "kind": note.kind, "text": note.text}
@@ -106,16 +107,13 @@ def build_messages(
     user = "\n\n".join(
         part
         for part in (
-            f"现在是 {today}" if today else "",
+            f"现在是 {today}",
             "你对这些人的了解（整理过的页面）：\n" + pages_text if pages_text else "",
-            "已有记忆：" + json.dumps(known_rows, ensure_ascii=False)
-            if known_rows
-            else "已有记忆：[]",
+            "已有记忆：" + json.dumps(known_rows, ensure_ascii=False),
             "聊天记录：\n" + "\n".join(lines),
         )
         if part
     )
-    group  = is_group_scope(scope)
     system = SYSTEM.format(
         bot          = bot_name,
         place        = place,
@@ -176,7 +174,7 @@ def parse(
     batch: Sequence[Event],
     known: Mapping[str, Note],
     now: float,
-    zone: ZoneInfo | None = None,
+    zone: ZoneInfo,
 ) -> ExtractResult:
     result       = ExtractResult()
     batch_by_seq = {event.seq: event for event in batch}
@@ -232,7 +230,7 @@ def parse(
             data["speaker"] = event.name
         if attribute:
             data["attribute"] = attribute
-        ends = day_end(str(item.get("until") or ""), zone, said_at=event.ts) if zone else 0.0
+        ends = day_end(str(item.get("until") or ""), zone, said_at=event.ts)
         if ends:
             data["ends_at"] = ends
         note = Note(
@@ -303,7 +301,7 @@ def parse(
             )
             continue
         # 改口时日子按新的说法算：没给新日子就不再算有日子的事。
-        ends = day_end(str(item.get("until") or ""), zone, said_at=event.ts) if zone else 0.0
+        ends = day_end(str(item.get("until") or ""), zone, said_at=event.ts)
         data = {key: value for key, value in old.data.items() if key != "ends_at"}
         if ends:
             data["ends_at"] = ends
@@ -358,8 +356,5 @@ def known_notes(notes: Mapping[str, Note], scope: str, batch: Sequence[Event]) -
     return {
         note_id: note
         for note_id, note in notes.items()
-        if note.scope == scope
-        and note.subject in subjects
-        and note.kind in EXTRACT_KINDS
-        and note.status == "active"
+        if note.subject in subjects and note.kind in EXTRACT_KINDS and note.status == "active"
     }

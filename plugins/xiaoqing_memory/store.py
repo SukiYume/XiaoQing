@@ -69,9 +69,7 @@ class MemoryStore:
     def _load_state(self) -> dict[str, Any]:
         raw: dict[str, Any] = load_json(self._state_path(), {})
         return {
-            "scopes": {
-                scope: {**_scope_state(), **value} for scope, value in raw.get("scopes", {}).items()
-            },
+            "scopes": raw.get("scopes", {}),
             "budget": raw.get("budget", {}),
             "stats" : raw.get("stats", {}),
             "verify": raw.get("verify", {}),
@@ -349,14 +347,19 @@ class MemoryStore:
         """这些笔记删掉了：这个范围的页面上引用它们的行和简介一起去掉，空了的页面删除。"""
 
         with self._lock:
-            pages = self._pages_locked(scope)
+            pages   = self._pages_locked(scope)
+            changed = False
             for subject, page in list(pages.items()):
                 kept = page.without_notes(note_ids)
+                if kept is page:
+                    continue
+                changed = True
                 if kept is None:
                     del pages[subject]
                 else:
                     pages[subject] = kept
-            self._write_pages(scope, pages)
+            if changed:
+                self._write_pages(scope, pages)
 
     # ── 清空 ──
 
@@ -479,7 +482,7 @@ class MemoryStore:
                         {
                             **ref,
                             "scope": target,
-                            "seq"  : seqs.get(ref["seq"], ref["seq"]) if "seq" in ref else None,
+                            "seq"  : seqs.get(ref["seq"], ref["seq"]),
                         }
                         if ref.get("scope") == source
                         else ref

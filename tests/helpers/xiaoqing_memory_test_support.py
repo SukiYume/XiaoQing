@@ -75,7 +75,10 @@ def record(
     ops: list[dict[str, Any]] | None    = None,
     now: float                          = T0,
 ) -> dict[str, Any]:
-    return apply_record(store, {"events": events or [], "ops": ops or []}, caller, scope, now=now)
+    payload = {"events": events or [], "ops": ops or []}
+    return apply_record(
+        store, payload, caller, scope, task_keep_days=MemoryConfig().task_note_days, now=now
+    )
 
 
 def new_store(path: Path) -> MemoryStore:

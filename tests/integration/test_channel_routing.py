@@ -810,6 +810,7 @@ async def check_group_sync(app, chat, chat_context, state, sync, memory, scope):
             batch = [event],
             known = {},
             now   = time.time(),
+            zone  = ZoneInfo("Asia/Shanghai"),
         )
         assert result.added and result.added[0].subject == "person:qq:123"
         memory.put_notes(scope, result.added)

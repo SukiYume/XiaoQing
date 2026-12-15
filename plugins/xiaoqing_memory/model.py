@@ -71,7 +71,7 @@ def supported(
         if note is None or not note.is_active(now):
             return False
         if note.kind == "work.task" and (
-            note.data.get("status") not in ("unfinished", "blocked", "needs_user")
+            note.data["status"] not in ("unfinished", "blocked", "needs_user")
             or section not in ("", "between_us")
         ):
             return False

@@ -143,12 +143,7 @@ def live_page(page: Page | None, notes: Mapping[str, Note], reader: str, now: fl
     shown = visible_page(page, notes, reader)
     if shown is None:
         return None
-    cited = {
-        key: notes[key]
-        for key in shown.note_ids()
-        if key in notes and note_visible(notes[key], reader)
-    }
-    return drop_dead_lines(shown, cited, now)
+    return drop_dead_lines(shown, notes, now)
 
 
 def person_pages(

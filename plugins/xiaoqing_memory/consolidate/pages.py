@@ -176,8 +176,8 @@ def build_messages(
     page: Page | None,
     notes: Sequence[Note],
     zone: ZoneInfo,
-    names: Sequence[str] = (),
-    today: str           = "",
+    names: Sequence[str],
+    today: str,
 ) -> list[dict[str, str]]:
     kind     = page_kind(subject)
     sections = SECTIONS[kind]
@@ -192,7 +192,7 @@ def build_messages(
     )
     who   = {"person": "这个人", "group": "这个群", "self": "你自己"}[kind]
     parts = [
-        *([f"今天是 {today}"] if today else []),
+        f"今天是 {today}",
         f"对象：{who}" + (f"（别人这样叫：{'、'.join(names)}）" if names else ""),
         "现有页面：" + json.dumps(_page_rows(page), ensure_ascii=False),
         "笔记：" + json.dumps([_note_row(note, zone) for note in notes], ensure_ascii=False),

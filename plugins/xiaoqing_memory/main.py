@@ -239,8 +239,6 @@ async def page(payload: dict[str, Any], context: PluginContextProtocol) -> dict[
     async def work(
         runtime: MemoryRuntime, cfg: MemoryConfig, data: Any, caller: Any, scope: str
     ) -> dict[str, Any]:
-        if not caller.is_user:
-            raise ScopeError("user_only")
         notes = visible_notes(runtime.store, scope)
         owner = scope_user(scope)
         now   = time.time()

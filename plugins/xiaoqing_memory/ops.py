@@ -68,7 +68,7 @@ def _work_task_note(event: Event, now: float, keep_days: int) -> Note | None:
     user = event.user_id
     if event.kind != "task" or not user:
         return None
-    summary = clip(event.refs.get("summary") or event.text.splitlines()[0], text_limit("work.task"))
+    summary = clip(event.refs.get("summary") or event.text, text_limit("work.task"))
     if not summary:
         return None
     return Note(
@@ -82,7 +82,7 @@ def _work_task_note(event: Event, now: float, keep_days: int) -> Note | None:
         confidence="verified",
         sources=({"type": "event", "scope": event.scope, "seq": event.seq, "origin": "tool"},),
         created_at=now,
-        observed_at=event.ts or now,
+        observed_at=event.ts,
         expires_at=now + keep_days * DAY,
     )
 
@@ -299,11 +299,7 @@ def _change(
         return "not_found"
     if not may_change_note(caller, note, scope):
         return "not_allowed"
-    if (
-        note.scope == GLOBAL
-        and note.data.get("origin_scope") not in (None, scope)
-        and caller.name == CHAT
-    ):
+    if caller.name == CHAT and note.scope == GLOBAL and note.data["origin_scope"] != scope:
         # 别的会话记下的、各处共用的近况：这里可以结束，但不能改写。
         if op.get("op") != "close":
             return "not_allowed"
@@ -336,8 +332,8 @@ def apply_record(
     caller: Caller,
     scope: str,
     *,
-    now: float | None   = None,
-    task_keep_days: int = 90,
+    task_keep_days: int,
+    now: float | None = None,
 ) -> dict[str, Any]:
     with store._lock:
         moment                         = time.time() if now is None else now
