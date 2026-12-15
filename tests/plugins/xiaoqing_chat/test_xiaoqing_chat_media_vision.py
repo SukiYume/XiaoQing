@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from plugins.xiaoqing_chat.media.event_media import render_event_media
 from plugins.xiaoqing_chat.runtime_state import get_state
 from tests.helpers.assertions import logged_events
 from tests.helpers.http import PNG_BYTES
@@ -150,6 +151,48 @@ async def test_render_event_media_text_defers_slow_emoji_refine_and_uses_detail(
 
     assert text == "[表情包：惊讶，警觉]"
     assert logged_events(caplog, "media.analyze.refine.background.timeout")
+
+
+async def test_background_emoji_refine_keeps_the_meme_hint(media_context, refine_tasks):
+    runtime = make_media_runtime(
+        enable_emoji_refine_background = True,
+        emoji_refine_timeout_seconds   = 5.0,
+        enable_meme_cultural_hint      = True,
+    )
+    segment = {
+        "type": "image",
+        "data": {"url": "https://example.com/sign_cat.jpg", "summary": "[动画表情]"},
+    }
+    # 依次回答：识图、问梗背景、后台精修
+    answers = iter(
+        [
+            {"kind": "emoji", "description": "猫举着写着“下班”的牌子", "emotion_tags": ["开心"]},
+            {"hint": "打工人下班梗"},
+            {
+                "description" : "橘猫举着写着“下班”的纸牌，眯眼笑",
+                "emotion_tags": ["开心", "解脱", "得意"],
+            },
+        ]
+    )
+
+    async def _fake_chat_raw(*, messages, **kwargs):
+        return raw_media_response(json.dumps(next(answers), ensure_ascii=False))
+
+    with (
+        serve_media(PNG_BYTES),
+        patch(VISION_GATEWAY, new=AsyncMock(side_effect=_fake_chat_raw)),
+    ):
+        (first,) = await render_event_media(
+            {"message": [segment]}, context=media_context, runtime=runtime
+        )
+        await asyncio.wait_for(asyncio.gather(*refine_tasks()), timeout=5)
+        # 下一条消息发来同一张表情：读的是精修后的缓存
+        (again,) = await render_event_media(
+            {"message": [segment]}, context=media_context, runtime=runtime
+        )
+
+    assert first.cultural_hint == "打工人下班梗"
+    assert "解脱" in again.emotion_tags and again.cultural_hint == "打工人下班梗"
 
 
 async def test_render_event_media_text_does_not_leak_download_query_into_fallback_label(

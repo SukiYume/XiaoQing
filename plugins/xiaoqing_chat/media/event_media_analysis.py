@@ -400,7 +400,7 @@ async def _refine_committed_emoji(
         write_render_cache_entry,
         context.data_dir,
         resolved,
-        refined_rendered,
+        replace(refined_rendered, cultural_hint=rendered.cultural_hint),
         source  = "llm",
         quality = quality,
     )
