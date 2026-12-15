@@ -1,12 +1,13 @@
 """群宠物养成系统的命令与定时任务入口。
 
-服务实例在插件初始化时统一创建，命令路由和定时任务复用同一组数据库服务。
+数据库在插件初始化时打开一次，命令路由和定时任务共用它。
 群级限流在频率记录之前执行，反脚本衰减因子则随产出型操作向下传递，避免被
 拒绝的请求污染计数或不同入口产生不一致的经济状态。
 """
 
 import logging
 import re
+import sqlite3
 from collections.abc import Callable
 from typing import Any
 
@@ -130,6 +131,7 @@ _INVOCATION_COMMANDS = frozenset({"admin", "task"})
 # 拿到自己命令目录的命令组：按 plugin.json 里的子命令和别名认参数的首词
 _CATALOG_COMMANDS = frozenset({"dress", "trade", "show", "game", "group_task", "activity"})
 _ADMIN_CATALOG_COMMANDS = frozenset({"config", "announce", "activity"})
+_ADMIN_COMMAND_NAMES = "开启, 关闭, 配置, 重置, 删除, 封禁, 解封, 日志, 统计, 公告, 活动"
 _ADMIN_HANDLERS: dict[str, Callable[..., tuple[bool, str]]] = {
     "enable"  : handle_manage_enable,
     "disable" : handle_manage_disable,
@@ -228,9 +230,6 @@ async def shutdown(context: PluginContextProtocol) -> None:
     if database is not None:
         await to_thread_owned(database.cleanup)
     log.info(LogEvent("plugin.cleaned_up"))
-
-
-# ──────────────────── 反脚本 & 群级限流中间件 ────────────────────
 
 
 # ──────────────────── 命令路由 ────────────────────
@@ -436,11 +435,7 @@ def _handle_admin_command(
     action = split_first_word(args)[0]
 
     if not action:
-        return (
-            True,
-            "用法: /宠物 管理 <子命令>\n"
-            "可用子命令: 开启, 关闭, 配置, 重置, 删除, 封禁, 解封, 日志, 统计, 公告, 活动",
-        )
+        return True, f"用法: /宠物 管理 <子命令>\n可用子命令: {_ADMIN_COMMAND_NAMES}"
 
     if len(command_invocation.chain) > 2:
         node    = command_invocation.chain[2]
@@ -450,10 +445,7 @@ def _handle_admin_command(
             return handler(user_id, group_id, rest, db, catalog=node)
         return handler(user_id, group_id, rest, db)
 
-    return (
-        False,
-        f"未知管理命令: {action}\n可用命令: 开启, 关闭, 配置, 重置, 删除, 封禁, 解封, 日志, 统计, 公告, 活动",
-    )
+    return False, f"未知管理命令: {action}\n可用命令: {_ADMIN_COMMAND_NAMES}"
 
 
 _COMMAND_HANDLERS: dict[str, Callable[..., tuple[bool, str]]] = {
@@ -494,46 +486,44 @@ _COMMAND_HANDLERS: dict[str, Callable[..., tuple[bool, str]]] = {
 # ──────────────────── 定时任务 ────────────────────
 
 
+def _apply_decay(db: Database) -> list[ScheduledDelivery]:
+    """给已开启的群里的宠物结算衰减，返回要发到各群的提醒，并清理过期的命令时间戳。"""
+
+    messages: list[ScheduledDelivery] = []
+    enabled_group_decay               = db.get_enabled_group_decay_map()
+    if not enabled_group_decay:
+        db.cleanup_old_timestamps()
+        return messages
+    pet_service  = PetService(db)
+    pets         = db.get_all_pets()
+    trustee_keys = db.get_active_trustee_keys()
+
+    for pet in pets:
+        decay_multiplier = enabled_group_decay.get(pet.group_id)
+        if decay_multiplier is None:
+            continue
+
+        alert_msg = pet_service.apply_decay(
+            pet,
+            decay_multiplier,
+            is_trustee_override=(pet.user_id, pet.group_id) in trustee_keys,
+        )
+        if alert_msg:
+            messages.append(
+                ScheduledDelivery(db.delivery_group(pet.group_id), tuple(segments(alert_msg)))
+            )
+
+    log.info(LogEvent("decay.applied", pets=len(pets)))
+    db.cleanup_old_timestamps()
+    return messages
+
+
 async def scheduled_decay(context: PluginContextProtocol) -> list[ScheduledDelivery]:
-    """
-    定时衰减任务（每分钟执行）。
-    复用初始化阶段的 PetService，确保定时任务与命令共享同一数据库状态。
-    """
+    """定时衰减任务（每分钟执行），与命令共用初始化时打开的数据库。"""
 
     if _db_instance is None:
         return []
-    db          = _db_instance
-    pet_service = PetService(db)
-
-    def _run_job() -> list[ScheduledDelivery]:
-        messages: list[ScheduledDelivery] = []
-        enabled_group_decay               = db.get_enabled_group_decay_map()
-        if not enabled_group_decay:
-            db.cleanup_old_timestamps()
-            return messages
-        pets         = db.get_all_pets()
-        trustee_keys = db.get_active_trustee_keys()
-
-        for pet in pets:
-            decay_multiplier = enabled_group_decay.get(pet.group_id)
-            if decay_multiplier is None:
-                continue
-
-            alert_msg = pet_service.apply_decay(
-                pet,
-                decay_multiplier,
-                is_trustee_override=(pet.user_id, pet.group_id) in trustee_keys,
-            )
-            if alert_msg:
-                messages.append(
-                    ScheduledDelivery(db.delivery_group(pet.group_id), tuple(segments(alert_msg)))
-                )
-
-        log.info(LogEvent("decay.applied", pets=len(pets)))
-        db.cleanup_old_timestamps()
-        return messages
-
-    return await to_thread_owned(_run_job)
+    return await to_thread_owned(_apply_decay, _db_instance)
 
 
 async def scheduled_trade_expiry(context: PluginContextProtocol) -> list[ScheduledDelivery]:
@@ -547,24 +537,23 @@ async def scheduled_trade_expiry(context: PluginContextProtocol) -> list[Schedul
     return []
 
 
+def _settle_pet_shows(db: Database) -> list[ScheduledDelivery]:
+    """结算各群已截止的展示会，返回要发到各群的结果。"""
+
+    social_service                    = SocialService(db)
+    messages: list[ScheduledDelivery] = []
+    for group_id in db.get_all_group_ids():
+        result = social_service.settle_pet_show(group_id, force=False)
+        if result:
+            messages.append(ScheduledDelivery(db.delivery_group(group_id), tuple(segments(result))))
+    return messages
+
+
 async def scheduled_pet_show_settlement(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """在展示会截止后结算有效票；事务 claim 保证并发调度只奖励一次。"""
     if _db_instance is None:
         return []
-    db             = _db_instance
-    social_service = SocialService(db)
-
-    def _run_job() -> list[ScheduledDelivery]:
-        messages: list[ScheduledDelivery] = []
-        for group_id in db.get_all_group_ids():
-            result = social_service.settle_pet_show(group_id, force=False)
-            if result:
-                messages.append(
-                    ScheduledDelivery(db.delivery_group(group_id), tuple(segments(result)))
-                )
-        return messages
-
-    return await to_thread_owned(_run_job)
+    return await to_thread_owned(_settle_pet_shows, _db_instance)
 
 
 def _settle_daily_reset(db: Database, *, scheduled: bool = True) -> None:
@@ -601,10 +590,39 @@ async def scheduled_daily_reset(context: PluginContextProtocol) -> list[Schedule
 
     if _db_instance is None:
         return []
-    db = _db_instance
-
-    await to_thread_owned(_settle_daily_reset, db)
+    await to_thread_owned(_settle_daily_reset, _db_instance)
     return []
+
+
+def _settle_weekly_activity(db: Database) -> list[ScheduledDelivery]:
+    """结算各群本周的照顾排行奖励和称号，返回要发到各群的结果。"""
+
+    messages: list[ScheduledDelivery] = []
+    period                            = business_week()
+    settled_groups                    = 0
+
+    for group_id in db.get_enabled_group_ids(require_activity=True):
+        settlement = db.settle_weekly_activity_atomic(f"{period}:{group_id}", group_id)
+        if settlement is None:
+            continue
+        settled_groups += 1
+
+        if settlement.winners:
+            lines = ["🎉 本周活动结算", ""]
+            for index, winner in enumerate(settlement.winners):
+                line = f"{rank_label(index)} {winner.pet_name} ({winner.user_id}) - {winner.score}%"
+                if winner.coins_granted > 0:
+                    line += f" +{winner.coins_granted}金币"
+                if winner.title_granted:
+                    line += " 🏅本周之星"
+                lines.append(line)
+
+            messages.append(
+                ScheduledDelivery(db.delivery_group(group_id), tuple(segments("\n".join(lines))))
+            )
+
+    log.info(LogEvent("weekly_activity.settled", groups=settled_groups))
+    return messages
 
 
 async def scheduled_weekly_activity(context: PluginContextProtocol) -> list[ScheduledDelivery]:
@@ -615,49 +633,10 @@ async def scheduled_weekly_activity(context: PluginContextProtocol) -> list[Sche
 
     if _db_instance is None:
         return []
-    db = _db_instance
-
-    def _run_job() -> list[ScheduledDelivery]:
-        messages: list[ScheduledDelivery] = []
-        group_ids = db.get_enabled_group_ids(require_activity=True)
-        period         = business_week()
-        settled_groups = 0
-
-        for group_id in group_ids:
-            period_key = f"{period}:{group_id}"
-            settlement = db.settle_weekly_activity_atomic(period_key, group_id)
-            if settlement is None:
-                continue
-            settled_groups += 1
-
-            if settlement.winners:
-                lines = ["🎉 本周活动结算", ""]
-                for index, winner in enumerate(settlement.winners):
-                    line = (
-                        f"{rank_label(index)} {winner.pet_name} "
-                        f"({winner.user_id}) - {winner.score}%"
-                    )
-                    if winner.coins_granted > 0:
-                        line += f" +{winner.coins_granted}金币"
-                    if winner.title_granted:
-                        line += " 🏅本周之星"
-                    lines.append(line)
-
-                messages.append(
-                    ScheduledDelivery(
-                        db.delivery_group(group_id), tuple(segments("\n".join(lines)))
-                    )
-                )
-
-        log.info(LogEvent("weekly_activity.settled", groups=settled_groups))
-        return messages
-
-    return await to_thread_owned(_run_job)
+    return await to_thread_owned(_settle_weekly_activity, _db_instance)
 
 
 def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
-    import sqlite3
-
     conn = migration.conn
     path = context.data_dir / "qingpet" / "qingpet.db"
     if not path.is_file():

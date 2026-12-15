@@ -130,7 +130,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             self._commit_operation(conn, entry)
             return True
 
-    # ──────────────────── 每日任务（使用日期范围查询）──────────────────
+    # ──────────────────── 每日任务 ────────────────────
 
     @staticmethod
     def _ensure_daily_task_templates(

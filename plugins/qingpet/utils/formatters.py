@@ -1,4 +1,4 @@
-"""生成青宠状态卡、提醒、排行榜和帮助文本。"""
+"""生成青宠状态卡、照料提醒和排行榜文本。"""
 
 from ..models import Pet, User
 from . import utc_now

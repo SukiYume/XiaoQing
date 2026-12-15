@@ -1,4 +1,4 @@
-"""用户在单个群内的道具背包及乐观并发合并状态。"""
+"""用户在单个群内的道具背包及并发合并状态。"""
 
 from dataclasses import dataclass, field
 

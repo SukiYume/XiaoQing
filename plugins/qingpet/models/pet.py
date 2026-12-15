@@ -1,4 +1,4 @@
-"""宠物状态、装扮和乐观并发合并模型。"""
+"""宠物状态、装扮和并发合并模型。"""
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -26,7 +26,7 @@ DRESS_SLOT_FIELDS = {
 
 @dataclass
 class Pet:
-    """保存宠物领域状态及从最近持久化版本产生的本地修改。"""
+    """保存宠物领域状态及相对最近一次持久化快照的本地修改。"""
 
     id      : int
     user_id : str

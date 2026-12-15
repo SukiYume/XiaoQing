@@ -61,7 +61,7 @@ class PetService:
 
     @staticmethod
     def _sync_state(target: Pet | User, source: Pet | User) -> None:
-        """数据库提交成功后，把候选模型的最终版本同步回调用方对象。"""
+        """数据库提交成功后，把候选模型的最终状态同步回调用方对象。"""
         target.__dict__.update(source.__dict__)
 
     @staticmethod

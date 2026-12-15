@@ -223,7 +223,7 @@ class SocialService:
             lines.append(f"• [{created}] 来自 {msg['from_user_id']}: {msg['message']}")
         return True, "\n".join(lines)
 
-    # ──────────────────── 排行榜（展示持久化 care_score）───────────
+    # ──────────────────── 排行榜 ────────────────────
 
     def get_ranking(
         self, group_id: int, ranking_type: str, limit: int
