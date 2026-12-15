@@ -139,6 +139,15 @@ class SessionManager:
     async def peek(self, user_id: PeerId, group_id: PeerId | None) -> Session | None:
         return await self._read(user_id, group_id, renew=False)
 
+    async def get_all_sessions(self, plugin_name: str) -> list[Session]:
+        """这个插件所有没过期的会话的副本，不续期；插件据此清理已经没有会话的资源。"""
+
+        return [
+            replace(session, data=deepcopy(session.data))
+            for session in self._sessions.values()
+            if session.plugin_name == plugin_name and not session.is_expired()
+        ]
+
     async def update(
         self,
         user_id: PeerId,

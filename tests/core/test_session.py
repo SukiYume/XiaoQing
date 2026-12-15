@@ -50,6 +50,8 @@ class TestSessionManager:
         await session_manager.create(12345, None, "private_game")
         assert (await session_manager.get(12345, None)).plugin_name == "private_game"
         assert (await session_manager.get(12345, 100)).plugin_name == "game_a"
+        listed = await session_manager.get_all_sessions("game_a")
+        assert [(session.group_id, session.get("score")) for session in listed] == [("100", 10)]
 
     async def test_cleanup_expired(self, session_manager: SessionManager, session_clock):
 
@@ -61,6 +63,7 @@ class TestSessionManager:
 
         # 等待第一个过期
         session_clock.return_value += 1
+        assert [s.user_id for s in await session_manager.get_all_sessions("test")] == ["2"]
 
         # 清理
         cleaned = await session_manager.cleanup_expired()
