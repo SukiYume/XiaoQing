@@ -79,7 +79,7 @@ def handle_adopt(user_id: str, group_id: int, args: str, db: Database) -> tuple[
 
 
 def handle_status(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    """群聊里看自己的宠物；私聊带群号时看那个群的宠物，不带时列出所有群的宠物。"""
+    """群聊里看自己的宠物；私聊带群号时看那个群的宠物，不带时列出各个能用的群里的宠物。"""
     requested_group = args.strip()
     private_group   = group_id == 0 and bool(requested_group)
     if private_group:
@@ -99,16 +99,23 @@ def handle_status(user_id: str, group_id: int, args: str, db: Database) -> tuple
         return False, error
     if pet is None:
         if group_id == 0:
-            pets = db.get_pets_by_user(user_id)
-            if pets:
+            # 和私聊选定群一样，跳过停用的群和本人被封禁的群；都跳过时回复第一个群的原因
+            pets    = db.get_pets_by_user(user_id)
+            errors  = [_private_access_error(db, user_id, user_pet.group_id) for user_pet in pets]
+            visible = [
+                user_pet for user_pet, error in zip(pets, errors, strict=True) if error is None
+            ]
+            if visible:
                 user_service = UserService(db)
                 cards        = []
-                for user_pet in pets:
+                for user_pet in visible:
                     user = user_service.get_or_create_user(user_id, user_pet.group_id)
                     cards.append(
                         f"🏠 群 {db.group_label(user_pet.group_id)}\n{format_pet_card(user_pet, user)}"
                     )
                 return True, "你在这些群里领养了宠物：\n\n" + "\n\n".join(cards)
+            if pets:
+                return False, next(error for error in errors if error is not None)
         return False, "你还没有宠物，使用 /宠物 领养 <名字> 来领养一只吧！"
 
     # 确保用户存在
