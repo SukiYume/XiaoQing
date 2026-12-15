@@ -189,18 +189,15 @@ def item_to_dict(item: Item, zone: tzinfo) -> dict[str, Any]:
     return result
 
 
-def parse_iso_date(value: str | None, zone: tzinfo | None = None) -> date | None:
-    """从 ISO 日期或日期时间中提取日期；非法值返回 ``None``。
-
-    给了 ``zone`` 时，带偏移的时间先换到这个时区再取日期。
-    """
+def parse_iso_date(value: str | None, zone: tzinfo) -> date | None:
+    """从 ISO 日期或日期时间中提取用户时区 ``zone`` 里的日期；带偏移的时间先换到 ``zone``，非法值返回 ``None``。"""
     if not value:
         return None
     try:
         parsed = datetime.fromisoformat(value.strip())
     except ValueError:
         return None
-    if zone is not None and parsed.tzinfo is not None:
+    if parsed.tzinfo is not None:
         parsed = parsed.astimezone(zone)
     return parsed.date()
 
@@ -253,15 +250,10 @@ def bucket_slots(
     return slots
 
 
-def resolve_today(db: Database, owner_id: str, today: str | None = None) -> date:
-    """显式给出的 ``today`` 优先（非法值抛 ``ValueError``），缺省是用户时区的今天。"""
+def resolve_today(db: Database, owner_id: str) -> date:
+    """用户时区的今天。"""
 
-    if today is None or not today.strip():
-        return cast(date, now_in_timezone(owner_id, db).date())
-    parsed = parse_iso_date(today)
-    if parsed is None:
-        raise ValueError("today must be a valid ISO date")
-    return parsed
+    return cast(date, now_in_timezone(owner_id, db).date())
 
 
 def preset_range(preset: str, today: date) -> tuple[date, date] | None:

@@ -155,7 +155,6 @@ def task_overview(
 
 @router.get("/stats/notes/overview")
 def notes_overview(
-    today: DateQuery      = None,
     start_date: DateQuery = None,
     end_date: DateQuery   = None,
     category: TextQuery   = None,
@@ -169,7 +168,6 @@ def notes_overview(
         data = build_notes_overview(
             db         = db,
             owner_id   = owner_id,
-            today      = today,
             start_date = start_date,
             end_date   = end_date,
             category   = category,

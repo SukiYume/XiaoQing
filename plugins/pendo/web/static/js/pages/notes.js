@@ -225,12 +225,6 @@ async function resolveActiveRange() {
     });
 }
 
-// 范围包含今天时以今天为参照，否则以范围结束日为参照。
-function overviewReferenceDay(range) {
-    const today = todayInUserTimeZone();
-    return range.start <= today && today <= range.end ? today : range.end;
-}
-
 function sharedFilterParams() {
     const params = {};
     if (_filters.category) params.category = _filters.category;
@@ -245,7 +239,6 @@ function visualLevel(value, maximum = 1) {
 // 分类下拉框按大小写不同的写法合并。
 async function fetchOverview(range) {
     const { data } = await api.get('/stats/notes/overview', {
-        today: overviewReferenceDay(range),
         start_date: range.start,
         end_date: range.end,
         ...sharedFilterParams(),

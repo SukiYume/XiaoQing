@@ -21,17 +21,16 @@ from ..utils import (
 JsonObject = dict[str, Any]
 
 _NOTE_CREATED_DAY_SQL = "pendo_local_date(i.created_at, :timezone)"
-# “近 7 天新增”含今天，窗口从 :week_start 到 :today，调用方传入这两个参数。
-_NOTE_WEEK_NEW_COUNT_SQL = f"""COALESCE(SUM(CASE WHEN {_NOTE_CREATED_DAY_SQL} BETWEEN :week_start AND :today
+# “近 7 天新增”含参照日，窗口从 :week_start 到 :week_end，调用方传入这两个参数。
+_NOTE_WEEK_NEW_COUNT_SQL = f"""COALESCE(SUM(CASE WHEN {_NOTE_CREATED_DAY_SQL} BETWEEN :week_start AND :week_end
                                  THEN 1 ELSE 0 END), 0) AS week_new_count"""
 _WEEK_NEW_WINDOW_DAYS = 7
 
 
 @dataclass(frozen=True, slots=True)
 class _NotePeriod:
-    """请求范围及其实际统计尾端。"""
+    """请求范围及其实际统计尾端；范围含今天时尾端是今天，“近 7 天新增”也以尾端为参照。"""
 
-    today        : date
     range_start  : date | None
     range_end    : date | None
     cadence_start: date
@@ -51,15 +50,14 @@ def _bucket_granularity(start: date, end: date) -> BucketGranularity:
 
 
 def _resolve_period(
-    db: Database, owner_id: str, today: str | None, start_date: str | None, end_date: str | None
+    db: Database, owner_id: str, start_date: str | None, end_date: str | None
 ) -> _NotePeriod:
     """校验请求范围，并为当前周期裁掉尚未发生的未来日期。"""
 
-    today_day = resolve_today(db, owner_id, today)
+    today_day = resolve_today(db, owner_id)
     start, end = clean_optional_text(start_date), clean_optional_text(end_date)
     if start is None and end is None:
         return _NotePeriod(
-            today       = today_day,
             range_start = None,
             range_end   = None,
             cadence_start=today_day - timedelta(days=13),
@@ -68,7 +66,6 @@ def _resolve_period(
         )
     range_start, range_end = parse_day_range(start, end)
     return _NotePeriod(
-        today         = today_day,
         range_start   = range_start,
         range_end     = range_end,
         cadence_start = range_start,
@@ -121,7 +118,6 @@ def _note_where(
 def build_notes_overview(
     db: Database,
     owner_id: str,
-    today: str | None      = None,
     start_date: str | None = None,
     end_date: str | None   = None,
     category: str | None   = None,
@@ -129,12 +125,12 @@ def build_notes_overview(
 ) -> JsonObject:
     """生成指定范围内的笔记数量、分类、标签、趋势和近期预览。"""
 
-    period              = _resolve_period(db, owner_id, today, start_date, end_date)
+    period              = _resolve_period(db, owner_id, start_date, end_date)
     normalized_category = clean_optional_text(category)
     tag_query           = (tags or "").strip().casefold()
     where, params = _note_where(period, owner_id, normalized_category, tag_query)
     params["timezone"] = TimezoneHelper.get_user_timezone(owner_id, db).key
-    week_start = period.today - timedelta(days=_WEEK_NEW_WINDOW_DAYS - 1)
+    week_start = period.cadence_end - timedelta(days=_WEEK_NEW_WINDOW_DAYS - 1)
     conn    = db.get_connection()
     summary = conn.execute(
         f"""
@@ -146,7 +142,11 @@ def build_notes_overview(
         FROM items AS i
         WHERE {where}
         """,
-        {**params, "week_start": week_start.isoformat(), "today": period.today.isoformat()},
+        {
+            **params,
+            "week_start": week_start.isoformat(),
+            "week_end"  : period.cadence_end.isoformat(),
+        },
     ).fetchone()
     total_count  = summary["total_count"]
     total_length = summary["total_length"]
