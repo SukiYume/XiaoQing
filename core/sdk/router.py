@@ -285,6 +285,13 @@ def resolve_context_subcommand(context: Any, code: str, args: str) -> tuple[str,
     return invocation.chain[1].name, invocation.remainder_after(1)
 
 
+def subcommand_name(node: CommandCatalogNode | None, word: str) -> str:
+    """``word`` 在 ``node`` 下对应的直接子命令规范名，名字和别名都认；不是子命令或没有目录时返回空串。"""
+
+    child = node.resolve_child(word) if node is not None else None
+    return child.name if child is not None else ""
+
+
 @dataclass
 class CommandSpec:
     plugin  : str

@@ -20,7 +20,7 @@ from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, run_sync, segments
 from core.sdk.public_errors import command_error, log_public_error
-from core.sdk.router import get_context_command_root
+from core.sdk.router import get_context_command_root, subcommand_name
 from core.shared.atomic_store import atomic_write_text
 from core.shared.lifecycle import await_owned
 from core.shared.log import LogEvent
@@ -298,8 +298,7 @@ def _is_help_word(context: PluginContextProtocol, command: str, word: str) -> bo
     """``word`` 是不是 plugin.json 里这条命令的 help 子命令或它的别名。"""
 
     root = get_context_command_root(context, f"smalltalk.{command}")
-    node = root.resolve_child(word) if root is not None else None
-    return node is not None and node.name == "help"
+    return subcommand_name(root, word) == "help"
 
 
 async def _add_qa(context: PluginContextProtocol, args: str) -> Segments:

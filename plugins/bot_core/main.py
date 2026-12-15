@@ -16,6 +16,7 @@ from core.sdk.router import (
     CommandCatalogNode,
     get_context_command_root,
     resolve_catalog_invocation,
+    subcommand_name,
 )
 from core.shared.log import LogEvent
 
@@ -209,30 +210,23 @@ def _help_not_found(query: str) -> list[dict[str, Any]]:
     )
 
 
-def _help_subcommand(root: CommandCatalogNode | None, word: str) -> str:
-    """``word`` 在 ``/help`` 的命令目录 ``root`` 下对应的子命令规范名；不是子命令或别名时返回空串。"""
-
-    node = root.resolve_child(word) if root is not None else None
-    return node.name if node is not None else ""
-
-
 def _parse_help_request(raw: str, root: CommandCatalogNode | None) -> tuple[str, str, int]:
     """解析帮助查询：``json`` 前缀选择导出格式，``page N`` 翻页，其余词作为查询。"""
 
     tokens        = raw.strip().split()
     output_format = "text"
-    if tokens and _help_subcommand(root, tokens[0]) == "json":
+    if tokens and subcommand_name(root, tokens[0]) == "json":
         output_format = "json"
         tokens.pop(0)
 
     page = 1
-    if tokens and _help_subcommand(root, tokens[0]) == "page":
+    if tokens and subcommand_name(root, tokens[0]) == "page":
         if len(tokens) > 2:
             raise ValueError("分页命令只接受一个页码")
         page = _parse_page_number(tokens[1]) if len(tokens) == 2 else 1
         return output_format, "", page
 
-    if tokens and _help_subcommand(root, tokens[0]) == "search":
+    if tokens and subcommand_name(root, tokens[0]) == "search":
         tokens.pop(0)
         if not tokens:
             raise ValueError("请提供插件名、命令码或关键词")

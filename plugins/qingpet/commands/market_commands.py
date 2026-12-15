@@ -3,14 +3,14 @@
 import re
 
 from core.sdk.args import parse_int
-from core.sdk.router import CommandCatalogNode
+from core.sdk.router import CommandCatalogNode, subcommand_name
 
 from ..models.pet import DRESS_SLOT_FIELDS
 from ..services.admin_service import log_admin_operation
 from ..services.database import Database
 from ..services.item_service import ITEMS
 from ..utils.constants import DEFAULT_DRESS_ITEMS, TRADE_CONFIG
-from . import split_first_word, subcommand_name
+from . import split_first_word
 
 # ──────────────────── 装扮系统 ────────────────────
 

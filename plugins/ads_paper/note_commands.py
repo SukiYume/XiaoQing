@@ -6,18 +6,11 @@ from datetime import datetime
 from core.sdk.address import owner_scope
 from core.sdk.delivery import command_result
 from core.sdk.plugin_base import PluginContextProtocol, Segments, retract_material, segments
-from core.sdk.router import CommandCatalogNode
+from core.sdk.router import CommandCatalogNode, subcommand_name
 
 from .constants import DATE_FORMAT
 from .daily_offers import identity_query, parse_identity
 from .storage import PaperStorage
-
-
-def _subcommand(catalog: CommandCatalogNode | None, word: str) -> str:
-    """``word`` 在 ``catalog``（``/paper`` 下这一项的命令目录）里对应的子命令规范名；不是子命令时返回空串。"""
-
-    node = catalog.resolve_child(word) if catalog is not None else None
-    return node.name if node is not None else ""
 
 
 def _parse_delete(raw_args: str, usage: str) -> tuple[str, int] | Segments:
@@ -56,7 +49,7 @@ async def cmd_note(
             "error",
         )
 
-    if _subcommand(catalog, parts[0]) == "del":
+    if subcommand_name(catalog, parts[0]) == "del":
         parsed = _parse_delete(raw_args, "❌ 用法: /paper note del <ID> <序号>")
         if not isinstance(parsed, tuple):
             return parsed
@@ -101,7 +94,7 @@ async def cmd_writing(
         ]
         return command_result("\n".join(lines))
 
-    if _subcommand(catalog, parts[0]) == "del":
+    if subcommand_name(catalog, parts[0]) == "del":
         parsed = _parse_delete(raw_args, "❌ 用法: /paper writing del <章节> <序号>")
         if not isinstance(parsed, tuple):
             return parsed
@@ -139,7 +132,7 @@ async def cmd_topics(
         lines = ["🏷️ 研究兴趣关键词:\n", *(f"  {i}. {topic}" for i, topic in enumerate(topics, 1))]
         return segments("\n".join(lines))
 
-    first = _subcommand(catalog, parts[0])
+    first = subcommand_name(catalog, parts[0])
 
     if first == "add":
         if len(parts) < 2:
@@ -194,7 +187,7 @@ async def cmd_deadline(
         )
         return segments("\n".join(lines))
 
-    first = _subcommand(catalog, parts[0])
+    first = subcommand_name(catalog, parts[0])
 
     if first == "add":
         if len(parts) != 2:

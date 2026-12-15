@@ -14,7 +14,7 @@ from core.sdk.delivery import CommandOutcome, command_result
 from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, segments
-from core.sdk.router import CommandCatalogNode, get_context_command_root
+from core.sdk.router import CommandCatalogNode, get_context_command_root, subcommand_name
 
 from .arxiv_summary import enqueue_arxiv_summary_service as enqueue_arxiv_summary_service
 from .config import MAX_INT64, load_plugin_config
@@ -153,13 +153,6 @@ def _cwd_from_args(parsed: ParsedArgs) -> tuple[str | None, str | None]:
     return (values[0] if values else None), None
 
 
-def _subcommand_name(root: CommandCatalogNode | None, word: str) -> str:
-    """``word`` 在 plugin.json 里对应的 ``/codex`` 子命令规范名；不是子命令或别名时返回空串。"""
-
-    node = root.resolve_child(word) if root is not None else None
-    return node.name if node is not None else ""
-
-
 def _parse_job_id(value: str) -> int | None:
     if _POSITIVE_INTEGER_RE.fullmatch(value) is None:
         return None
@@ -180,7 +173,7 @@ async def _handle_create(
         return CommandOutcome(
             "error", result_text=f"{error}\n用法: /codex create <name> [cwd:<path>]"
         )
-    if _subcommand_name(root, parsed.second):
+    if subcommand_name(root, parsed.second):
         # 任务入口优先把这些词解析为管理命令，用它们命名的会话之后无法提交任务。
         return CommandOutcome(
             "error", result_text=f"会话名 {parsed.second} 是 /codex 的管理命令，请换一个名字。"
@@ -223,12 +216,12 @@ async def _handle_delete(manager: CodexQueueManager, parsed: ParsedArgs) -> Comm
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     raw  = request.args.strip()
     root = get_context_command_root(context, "codex.codex")
-    if not raw or _subcommand_name(root, raw) == "help":
+    if not raw or subcommand_name(root, raw) == "help":
         return command_result(HELP_TEXT)
 
     # 管理命令按首个参数认，引号包着或后面多出参数时也是；带参数的 help 和其他首词都当会话名
     parsed     = parse(raw)
-    subcommand = _subcommand_name(root, parsed.first)
+    subcommand = subcommand_name(root, parsed.first)
     user_id, group_id = (request.user_id, request.group_id)
     manager = await get_manager(context)
 

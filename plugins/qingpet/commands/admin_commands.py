@@ -3,14 +3,14 @@
 import re
 
 from core.sdk.args import parse_int
-from core.sdk.router import CommandCatalogNode
+from core.sdk.router import CommandCatalogNode, subcommand_name
 
 from ..services.admin_service import log_admin_operation, set_group_config
 from ..services.database import Database
 from ..services.social_service import SocialService
 from ..utils import local_time_text
 from ..utils.constants import PET_ACTION_LABELS, PET_SHOW_CONFIG
-from . import parse_target_user, split_first_word, subcommand_name
+from . import parse_target_user, split_first_word
 
 _ACTIVITY_TYPES   = tuple(PET_ACTION_LABELS)
 _CONFIRMED_TARGET = re.compile(r"(\S+)(?:\s+(确认|confirm))?", re.IGNORECASE)

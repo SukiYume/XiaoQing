@@ -3,7 +3,7 @@
 import re
 
 from core.sdk.args import parse_int
-from core.sdk.router import CommandCatalogNode, CommandInvocation
+from core.sdk.router import CommandCatalogNode, CommandInvocation, subcommand_name
 
 from ..services.database import Database
 from ..services.item_service import ITEMS, buy_item, resolve_item
@@ -14,7 +14,7 @@ from ..utils import local_time_text
 from ..utils.constants import COOLDOWN_TIMES, DAILY_LIMITS, PET_SHOW_CONFIG, ItemType
 from ..utils.formatters import RANKING_TYPES, format_ranking_list, rank_label
 from ..utils.validators import validate_item_amount
-from . import parse_target_user, split_first_word, subcommand_name
+from . import parse_target_user, split_first_word
 from .basic_commands import action_reply, resolve_pet_for_self_command, with_pet_name
 
 _TRAINING_TYPES = {

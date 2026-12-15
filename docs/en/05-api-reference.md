@@ -1030,6 +1030,7 @@ These functions in `core.sdk.router` let a plugin reuse Core's parse result:
 | `resolve_context_command_invocation(context, code, args) -> CommandInvocation \| None` | Gets the command path of this call. If the Dispatcher already parsed it, it reuses that result. When a handler is called directly, it parses with the same catalog. It returns `None` if the catalog cannot be read |
 | `get_context_command_root(context, code) -> CommandCatalogNode \| None` | Gets the catalog node of a root command. Write `code` as `"<plugin name>.<command name>"` |
 | `resolve_catalog_invocation(root, args) -> CommandInvocation` | Starting at `root`, matches the longest chain of subcommands by whitespace and keeps the text left after each level. It stops at an `exact` command that still has text after it |
+| `subcommand_name(node, word) -> str` | The canonical name of the direct subcommand of `node` that `word` names, by name or alias, in any case. It returns an empty string when `word` is not a subcommand or `node` is `None` |
 | `format_command_catalog(root, *, title) -> str` | Renders a catalog subtree as readable help, keeping every command code and usage |
 
 ### `resolve_context_subcommand()`

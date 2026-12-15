@@ -1030,6 +1030,7 @@ node.to_dict() -> dict[str, Any]
 | `resolve_context_command_invocation(context, code, args) -> CommandInvocation \| None` | 取得这次调用的命令路径。Dispatcher 已经解析过时直接复用，直接调用处理器时按同一份目录解析。读不到命令目录时返回 `None` |
 | `get_context_command_root(context, code) -> CommandCatalogNode \| None` | 取得指定根命令的目录节点，`code` 写成 `"<插件名>.<命令名>"` |
 | `resolve_catalog_invocation(root, args) -> CommandInvocation` | 从 `root` 开始按空白逐级匹配最长的子命令，并保留每一级之后的文字。`exact` 命令后面还有文字时停在这一级 |
+| `subcommand_name(node, word) -> str` | `word` 在 `node` 下对应的直接子命令规范名，名字和别名都认，不分大小写。不是子命令或 `node` 为 `None` 时返回空串 |
 | `format_command_catalog(root, *, title) -> str` | 把一棵目录子树渲染成可读的帮助文字，命令码和用法完整保留 |
 
 ### `resolve_context_subcommand()`
