@@ -102,7 +102,8 @@ async def _europe_pmc_abstract(
         except _FALLBACK_FAILURES as exc:
             log.warning(LogEvent("abstract.source_failed", source="europe_pmc", error=exc))
             return ""
-    results = data.get("resultList", {}).get("result") if isinstance(data, dict) else None
+    found   = data.get("resultList") if isinstance(data, dict) else None
+    results = found.get("result") if isinstance(found, dict) else None
     if not isinstance(results, list):
         return ""
     for result in results:

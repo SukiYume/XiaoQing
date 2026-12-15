@@ -319,8 +319,13 @@ async def test_search_highlights_show_matching_sentences_from_abstract_and_body(
 # ──────────────────── 摘要 ────────────────────
 
 
-def _abstract_session(*, europe_pmc_status: int = 200) -> _RoutedSession:
-    """SciX 只给第一篇摘要；第二篇在 arXiv，第三篇在 Europe PMC，第四篇哪里都没有。"""
+def _abstract_session(
+    *, europe_pmc_status: int = 200, europe_pmc_body: Any = None
+) -> _RoutedSession:
+    """SciX 只给第一篇摘要；第二篇在 arXiv，第三篇在 Europe PMC，第四篇哪里都没有。
+
+    ``europe_pmc_body`` 给出时 Europe PMC 改回这份内容。
+    """
 
     with_abstract = {
         **TALK,
@@ -341,7 +346,8 @@ def _abstract_session(*, europe_pmc_status: int = 200) -> _RoutedSession:
             return aiohttp_text_response(_ARXIV_FEED, media_type="application/atom+xml")
         assert host == "www.ebi.ac.uk"
         return aiohttp_json_response(
-            {
+            europe_pmc_body
+            or {
                 "resultList": {
                     "result": [
                         {
@@ -396,8 +402,15 @@ async def test_abstract_command_fills_missing_abstracts_from_public_sources(tmp_
     assert "Authorization" not in by_host["www.ebi.ac.uk"]["headers"]
 
 
-async def test_a_failing_public_source_only_leaves_that_paper_without_abstract(tmp_path):
-    session = _abstract_session(europe_pmc_status=503)
+@pytest.mark.parametrize(
+    "europe_pmc",
+    [{"europe_pmc_status": 503}, {"europe_pmc_body": {"resultList": ["unexpected"]}}],
+    ids=["unavailable", "unexpected-shape"],
+)
+async def test_a_failing_public_source_only_leaves_that_paper_without_abstract(
+    tmp_path, europe_pmc
+):
+    session = _abstract_session(**europe_pmc)
 
     text, result = await _paper(
         _context(tmp_path, session), "abstract arXiv:2010.00870 10.1038/s41550-017-0377-9"
