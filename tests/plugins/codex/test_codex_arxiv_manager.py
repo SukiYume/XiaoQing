@@ -11,10 +11,10 @@ from core.sdk.interfaces import (
 )
 from plugins.codex import main as codex_main
 from plugins.codex import manager as codex_manager
+from plugins.codex.arxiv_summary import ArxivSummaryAddon
 from tests.helpers import group_scope, private_scope
 from tests.helpers.codex_test_support import (
     FakeRunner,
-    arxiv_addon,
     codex_context,
     install_fake_manager,
     valid_arxiv_summary,
@@ -38,7 +38,7 @@ async def test_system_arxiv_summary_fans_out_once_and_never_uses_old_session_own
     await manager.create_session("astro-ph", None, user_id=999, group_id=333)
     manager.sessions["astro-ph"].thread_id = "existing-thread"
 
-    result = await arxiv_addon(manager).enqueue_or_replay(
+    result = await ArxivSummaryAddon(manager).enqueue_or_replay(
         date             = "2026-07-11",
         links            = ["https://arxiv.org/abs/2607.00001"],
         user_id          = None,
@@ -61,7 +61,7 @@ async def test_system_arxiv_summary_fans_out_once_and_never_uses_old_session_own
 
     context.send_action.reset_mock()
     replay_targets = (DeliveryTarget("group", 44), DeliveryTarget("group", 55))
-    replay         = await arxiv_addon(manager).enqueue_or_replay(
+    replay         = await ArxivSummaryAddon(manager).enqueue_or_replay(
         date             = "2026-07-11",
         links            = ["https://arxiv.org/abs/2607.00001"],
         user_id          = None,
@@ -77,7 +77,7 @@ async def test_system_arxiv_summary_fans_out_once_and_never_uses_old_session_own
     ]
 
     context.send_action.reset_mock()
-    await arxiv_addon(manager).enqueue_or_replay(
+    await ArxivSummaryAddon(manager).enqueue_or_replay(
         date             = "2026-07-12",
         links            = ["https://arxiv.org/abs/2607.00002"],
         user_id          = None,
@@ -104,12 +104,14 @@ async def test_same_date_replays_only_when_canonical_link_set_matches(context):
         "delivery_targets": (DeliveryTarget("group", 2),),
     }
 
-    await arxiv_addon(manager).enqueue_or_replay(date="2026-08-06", links=[first_link], **origin)
+    await ArxivSummaryAddon(manager).enqueue_or_replay(
+        date="2026-08-06", links=[first_link], **origin
+    )
     await wait_manager_idle(manager)
     assert len(runner.calls) == 2  # 初始化 + 第一份摘要
 
     context.send_action.reset_mock()
-    replay = await arxiv_addon(manager).enqueue_or_replay(
+    replay = await ArxivSummaryAddon(manager).enqueue_or_replay(
         date="2026-08-06", links=["http://arxiv.org/pdf/2608.00001v3.pdf?download=1"], **origin
     )
     assert "已重发" in replay
@@ -117,7 +119,7 @@ async def test_same_date_replays_only_when_canonical_link_set_matches(context):
 
     runner.result_text = valid_arxiv_summary("2026-08-06", second_link, "updated listing summary")
     context.send_action.reset_mock()
-    updated = await arxiv_addon(manager).enqueue_or_replay(
+    updated = await ArxivSummaryAddon(manager).enqueue_or_replay(
         date="2026-08-06", links=[second_link], **origin
     )
     await wait_manager_idle(manager)
@@ -158,7 +160,7 @@ async def test_finished_summary_is_offered_to_the_ledger_of_every_chat_it_went_t
     manager = install_fake_manager(context, runner)
 
     async def summarize(day: str, link: str) -> None:
-        await arxiv_addon(manager).enqueue_or_replay(
+        await ArxivSummaryAddon(manager).enqueue_or_replay(
             date             = day,
             links            = [link],
             user_id          = None,

@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 
 from core.runtime.context import PluginContext
-from plugins.codex import arxiv_summary as codex_arxiv_summary
 from plugins.codex import manager as codex_manager_module
 from plugins.codex.config import load_plugin_config
 from plugins.codex.manager import CodexQueueManager
@@ -127,7 +126,3 @@ def install_fake_manager(
     )
     set_manager_singleton(manager)
     return manager
-
-
-def arxiv_addon(manager: CodexQueueManager) -> codex_arxiv_summary.ArxivSummaryAddon:
-    return codex_arxiv_summary.ArxivSummaryAddon(manager)
