@@ -13,7 +13,6 @@ from plugins.pendo.utils.validators import normalize_item_fields
 from plugins.pendo.web.api import items as items_api
 from tests.helpers.app_test_support import log_in
 from tests.helpers.assertions import assert_http_error as _assert_http_error
-from tests.helpers.pendo_test_support import assert_cny_aggregate
 
 
 def _normalized_item(
@@ -135,14 +134,11 @@ def test_amount_filters_use_integer_cents_for_list_total_and_aggregate(db):
     )
 
     assert listed_data["total"] == 2
-    assert_cny_aggregate(
-        summary["data"],
-        {"income": 1.23, "expense": 0.01, "transfer": 0.0, "balance": 1.22, "count": 2},
-    )
+    assert summary["data"] == {"income": 1.23, "expense": 0.01, "transfer": 0.0, "balance": 1.22}
 
 
 def test_aggregate_applies_category_and_counts_every_transaction_type(db):
-    """分类条件参与汇总；转账计入笔数和转账额，不影响结余。"""
+    """分类条件参与汇总；转账计入转账额，不影响结余。"""
 
     owner_id = "owner-aggregate"
     for item_id, fields in {
@@ -153,11 +149,13 @@ def test_aggregate_applies_category_and_counts_every_transaction_type(db):
         _insert_item(db, owner_id, item_id, "ledger", **fields)
 
     food = items_api.aggregate_items(category=" 餐饮 ", owner_id=owner_id, db=db)
-    assert (food["data"]["expense"], food["data"]["count"]) == (10.0, 1)
-    assert_cny_aggregate(
-        items_api.aggregate_items(owner_id=owner_id, db=db)["data"],
-        {"income": 0.0, "expense": 40.0, "transfer": 5.0, "balance": -40.0, "count": 3},
-    )
+    assert food["data"]["expense"] == 10.0
+    assert items_api.aggregate_items(owner_id=owner_id, db=db)["data"] == {
+        "income"  : 0,
+        "expense" : 40.0,
+        "transfer": 5.0,
+        "balance" : -40.0,
+    }
 
 
 @pytest.mark.parametrize(

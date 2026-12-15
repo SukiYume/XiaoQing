@@ -426,7 +426,7 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，成功时数据放在 `d
 | 路径 | 方法 | 文件 | 作用 |
 | --- | --- | --- | --- |
 | `/api/items`、`/api/items/{id}` | GET、POST、PUT、DELETE | `items.py` | 五类条目的查询、新建、修改和删除 |
-| `/api/items/aggregate`、`/api/items/defaults`、`/api/items/categories`、`/api/items/ledger/accounts`、`/api/items/date-bounds` | GET | `items.py` | 账目按币种汇总、新建表单默认值、分类、账户和日期边界 |
+| `/api/items/aggregate`、`/api/items/defaults`、`/api/items/categories`、`/api/items/ledger/accounts`、`/api/items/date-bounds` | GET | `items.py` | 所选币种的收支汇总、新建表单默认值、分类、账户和日期边界 |
 | `/api/events/overview` | GET | `events.py` | 日程页概览 |
 | `/api/events/collections`、`/api/events/collections/{id}` | POST、PUT、DELETE | `events.py` | 新建多节点日程，修改和删除集合 |
 | `/api/events/collections/{id}/detail`、`/api/events/{id}/detail` | GET | `events.py` | 集合和单条日程的详情 |

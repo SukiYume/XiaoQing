@@ -39,7 +39,7 @@ const DATE_FILTER_LABELS = Object.freeze(
     Object.fromEntries(DATE_FILTER_OPTIONS.map(({ value, label }) => [value, label])),
 );
 
-const EMPTY_SUMMARY = Object.freeze({ income: 0, expense: 0, transfer: 0, balance: 0, count: 0 });
+const EMPTY_SUMMARY = Object.freeze({ income: 0, expense: 0, transfer: 0, balance: 0 });
 
 const LEDGER_FIELDS = [
     { name: 'transaction_type', label: '类型', type: 'select', options: TRANSACTION_TYPE_OPTIONS },

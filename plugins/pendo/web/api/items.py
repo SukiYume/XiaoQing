@@ -237,7 +237,7 @@ def aggregate_items(
     db: Database                     = Depends(get_db),
     currency: str | None             = None,
 ) -> dict[str, object]:
-    """按完整过滤结果汇总账目收入、支出、转账和条目数。"""
+    """按完整过滤结果汇总所选币种账目的收入、支出、转账和结余。"""
 
     item_type = normalize_item_type_query(type or "ledger")
     if item_type != "ledger":
@@ -253,13 +253,12 @@ def aggregate_items(
     zone = TimezoneHelper.get_user_timezone(owner_id, db)
     filters.update(_resolve_date_filters(item_type, date_field, start_date, end_date, zone))
 
-    currency    = currency_query(currency) or "CNY"
-    by_currency = db.aggregate_ledger_by_currency(owner_id, filters)
-    empty       = dict.fromkeys(("income", "expense", "transfer", "balance", "count"), 0)
-    totals      = by_currency.get(currency, empty)
+    totals = db.aggregate_ledger_by_currency(owner_id, filters).get(
+        currency_query(currency) or "CNY", {}
+    )
     return {
-        "ok"     : True,
-        "data"   : {"currency": currency, "by_currency": by_currency, **totals},
+        "ok": True,
+        "data": {key: totals.get(key, 0) for key in ("income", "expense", "transfer", "balance")},
         "message": "",
     }
 

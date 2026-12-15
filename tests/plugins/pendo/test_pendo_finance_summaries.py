@@ -181,10 +181,7 @@ def test_currency_aggregation_keeps_independent_totals(db):
             transaction_type = "expense",
             ledger_date      = "2030-01-01",
         )
-    data = aggregate_items(owner_id="review", db=db)["data"]
-    assert data["expense"] == 100
-    assert data["by_currency"]["CNY"]["expense"] == 100
-    assert data["by_currency"]["USD"]["expense"] == 230
+    assert aggregate_items(owner_id="review", db=db)["data"]["expense"] == 100
     assert aggregate_items(owner_id="review", db=db, currency="usd")["data"]["expense"] == 230
     page = list_items(type="ledger", currency="USD", owner_id="review", db=db)["data"]
     assert page["total"] == 1

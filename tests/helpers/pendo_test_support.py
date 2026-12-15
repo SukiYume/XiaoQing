@@ -209,11 +209,6 @@ def read_scheduled_delivery(
     return dict(row) if row is not None else None
 
 
-def assert_cny_aggregate(actual: Any, expected: dict[str, int | float]) -> None:
-    """兼验选中币种、各币种汇总和已有整数分计算结果。"""
-    assert actual == {**expected, "currency": "CNY", "by_currency": {"CNY": expected}}
-
-
 # 写入一条完整记录，保留真实数据库的默认值、校验、事务和返回 ID；时间字段和聊天、网页写入一样，
 # 不带偏移的按用户时区读。
 def insert_record(db, record):
