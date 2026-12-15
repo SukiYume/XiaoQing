@@ -48,7 +48,7 @@ def pump(stream: BinaryIO, path: Path, max_bytes: int, backup_count: int) -> Non
     log.close()
 
 
-def main(argv: list[str] | None = None) -> int:
+def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--backup-count", required=True, type=int)
     parser.add_argument("--cwd", required=True, type=Path)
     parser.add_argument("command", nargs="+")
-    args = parser.parse_args(argv)
+    args = parser.parse_args()
 
     process = subprocess.Popen(
         args.command,

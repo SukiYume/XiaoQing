@@ -163,11 +163,11 @@ def compare(before: Mapping[str, Target], after: Mapping[str, Target]) -> list[s
     return changes
 
 
-def main(argv: list[str] | None = None) -> int:
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--remote-snapshot", required=True, type=Path)
     parser.add_argument("--root", type=Path, default=PROJECT_ROOT)
-    args = parser.parse_args(argv)
+    args = parser.parse_args()
     try:
         remote, local = parse_snapshot(args.remote_snapshot.read_bytes()), local_files(args.root)
         before, after = schedule_targets(remote), schedule_targets(local)

@@ -62,10 +62,10 @@ def migrate(db_path: Path) -> tuple[list[str], int]:
     return dropped, converted
 
 
-def main(argv: list[str] | None = None) -> int:
+def main() -> int:
     parser = argparse.ArgumentParser(description="把 Pendo 数据库改成只用用户时区")
     parser.add_argument("db_path", type=Path, help="Pendo 数据库，部署里是 data/pendo/pendo.db")
-    args = parser.parse_args(argv)
+    args = parser.parse_args()
     if sqlite3.sqlite_version_info < (3, 35, 0):
         print(
             f"删列需要 SQLite 3.35 或更新的版本，当前是 {sqlite3.sqlite_version}", file=sys.stderr
