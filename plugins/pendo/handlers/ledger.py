@@ -103,28 +103,8 @@ _SKIP_MERCHANT_WORDS: Final = _SKIP_WORDS | {"无", "-"}
 _SKIP_ACCOUNT_WORDS: Final = _SKIP_WORDS | {"现金"}
 _COMMON_LEDGER_ACCOUNTS: Final = ("现金", "微信", "支付宝", "银行卡", "信用卡")
 _FIELD_RE: Final = re.compile(r'(?<!\S)(?P<key>[A-Za-z_]{2,}):(?!//)(?P<value>"[^"]*"|“[^”]*”|\S+)')
-_QUICK_LEDGER_FIELDS: Final = frozenset(
-    {
-        "type",
-        "cat",
-        "category",
-        "date",
-        "account",
-        "from",
-        "to",
-        "counter",
-        "merchant",
-        "payee",
-        "currency",
-        "remark",
-    }
-)
-_LIST_LEDGER_FIELDS: Final = frozenset(
-    {"page", "type", "account", "to", "merchant", "cat", "amount"}
-)
-_EDIT_LEDGER_FIELD_MAP: Final = {
-    "amount"  : "amount",
-    "title"   : "title",
+# 记账和改账的字段名 → 账目字段；一个账目字段的几个写法里，靠前的写法优先
+_LEDGER_FIELD_ALIASES: Final = {
     "cat"     : "ledger_category",
     "category": "ledger_category",
     "date"    : "ledger_date",
@@ -137,8 +117,13 @@ _EDIT_LEDGER_FIELD_MAP: Final = {
     "remark"  : "remark",
     "currency": "currency",
 }
-_EDIT_LEDGER_FIELDS  : Final = frozenset(_EDIT_LEDGER_FIELD_MAP) | {"type"}
-_NONEMPTY_EDIT_FIELDS: Final = frozenset(
+_QUICK_LEDGER_FIELDS: Final = frozenset(_LEDGER_FIELD_ALIASES) | {"type"}
+_LIST_LEDGER_FIELDS : Final = frozenset(
+    {"page", "type", "account", "to", "merchant", "cat", "amount"}
+)
+_EDIT_LEDGER_FIELD_MAP: Final = {"amount": "amount", "title": "title", **_LEDGER_FIELD_ALIASES}
+_EDIT_LEDGER_FIELDS   : Final = frozenset(_EDIT_LEDGER_FIELD_MAP) | {"type"}
+_NONEMPTY_EDIT_FIELDS : Final = frozenset(
     {"amount", "cat", "category", "date", "account", "from", "currency", "type"}
 )
 _EDIT_LEDGER_LABELS: Final = {
@@ -700,19 +685,14 @@ class LedgerHandler(DbOpsMixin):
         if not title:
             return {}, "❌ 请提供账目描述"
 
-        data = {
-            "amount_cents"        : amount_cents,
-            "transaction_type"    : transaction_type,
-            "ledger_category"     : fields.get("cat") or fields.get("category"),
-            "ledger_date"         : fields.get("date"),
-            "account_name"        : fields.get("account") or fields.get("from"),
-            "counter_account_name": fields.get("to") or fields.get("counter"),
-            "merchant"            : fields.get("merchant") or fields.get("payee"),
-            "currency"            : fields.get("currency"),
-            "title"               : title,
-            "remark"              : fields.get("remark", ""),
+        data: dict[str, Any] = {
+            "amount_cents"    : amount_cents,
+            "transaction_type": transaction_type,
+            "title"           : title,
         }
-
+        # 同一个账目字段写了两个别名时，取第一个有值的
+        for source, target in _LEDGER_FIELD_ALIASES.items():
+            data[target] = data.get(target) or fields.get(source)
         return data, None
 
     @staticmethod
