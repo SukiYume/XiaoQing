@@ -246,20 +246,19 @@ If the target calendar is missing, the interface does not respond correctly, or 
 
 ### How events are matched and updated
 
-`Pendo-ID` identifies each event. If an event has both a sync marker and a `Pendo-ID`, the script always uses the ID to find it. If an event has a sync marker but no ID, the script can match it once by title and start time. After a match, the script adds the ID and uses that from then on.
+`Pendo-ID` identifies each event. If an event has both a sync marker and a `Pendo-ID`, the script always uses the ID to find it.
 
-User events without a sync marker are never changed or deleted. If one has the same title and start time as a Pendo event that needs to be added, the script skips the Pendo event to avoid a second copy. Each event without a marker makes the script skip at most one Pendo event.
+Events without a `Pendo-ID` (user events, and events with only an old sync marker) are never changed or deleted. If one has the same title and start time as a Pendo event that needs to be added, the script skips the Pendo event to avoid a second copy. Each such event makes the script skip at most one Pendo event.
 
-Timed events use ISO times with a UTC offset. Your phone adds each one to the calendar at that exact point in time. The server works out the offset from the event's actual time. This works even if your account and phone use different timezones. When daylight-saving time ends, clocks may show the same time twice. The offset tells those two times apart. All-day events use only the date.
+Events use ISO times with a UTC offset. Your phone adds each one to the calendar at that exact point in time. The server works out the offset from the event's actual time. This works even if your account and phone use different timezones. When daylight-saving time ends, clocks may show the same time twice. The offset tells those two times apart.
 
-Before it changes the calendar, the script checks the full response. If any event is not valid, a timed event has no UTC offset, or the date range does not match the request, the sync stops without making any changes.
+Before it changes the calendar, the script checks the full response. If any event is not valid, an event has no UTC offset, or the date range does not match the request, the sync stops without making any changes.
 
 If everything is correct, the script follows these rules:
 
-- Timed events use the end time from the interface if it is valid. Otherwise, they last 1 hour.
-- Events with only a date become all-day events that last 1 day.
+- The end time from the interface is used if it is valid. Otherwise, the event lasts 1 hour.
 - The location is added to the calendar event. The `[由 Pendo Widget 同步]` and `Pendo-ID` markers are added to its notes.
-- If an event with the same `Pendo-ID` already exists, its title, start and end times, all-day status, and location are updated. If nothing changed, it is not saved again.
+- If an event with the same `Pendo-ID` already exists, its title, start and end times, and location are updated. If nothing changed, it is not saved again.
 - If an event in the full sync range was deleted from the server or moved outside the range, the script deletes its calendar copy if it has both markers. It also deletes extra copies with the same `Pendo-ID`.
 - Only events with both a sync marker and a `Pendo-ID` can be deleted automatically. Events without markers, events without an ID that were not matched, and events outside the range stay the same.
 
