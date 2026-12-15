@@ -551,7 +551,7 @@ def _system_prompt(
     style: str,
     media_candidates: str,
     allocation: dict[str, str],
-    current_image_attached: bool | None,
+    current_image_attached: bool,
     history: Sequence[StoredMessage],
     tool_info_block: str,
     now: str,
@@ -627,26 +627,26 @@ def build_prompt_messages(
     personality: PersonalityConfig,
     keyword_rules: Sequence[Any],
     regex_rules: Sequence[Any],
-    current_parts: Sequence[dict[str, Any]] | None = None,
-    current_image_attached: bool | None            = None,
-    memory_block: str                              = "",
-    expression_habits_block: str                   = "",
-    jargon_explanation: str                        = "",
-    tool_info_block: str                           = "",
-    state_override: str                            = "",
+    current_parts: Sequence[dict[str, Any]],
+    current_image_attached: bool,
+    memory_block: str,
+    expression_habits_block: str,
+    jargon_explanation: str,
+    tool_info_block: str,
+    state_override: str,
     request_id: str,
-    earlier_context: str                     = "",
-    earlier_history: Sequence[StoredMessage] = (),
-    media_candidates: str                    = "",
-    life_block: str                          = "",
-    open_loop_block: str                     = "",
+    earlier_history: Sequence[StoredMessage],
+    media_candidates: str,
+    life_block: str,
+    open_loop_block: str,
 ) -> list[dict[str, str]]:
     """``addressed`` 为假时这句是群里没叫她的话：接不接由她，不接时只输出 ``SKIP_TURN_MARK``。"""
 
-    bot_name = resolve_bot_name(bot_name)
-    sender = sender_name.strip() if sender_name else "用户"
-    now = describe_now()
+    bot_name   = resolve_bot_name(bot_name)
+    sender     = sender_name.strip() if sender_name else "用户"
+    now        = describe_now()
     allocation = explicit_output_allocation(current_text)
+    earlier_context = build_earlier_context_block(earlier_history, bot_name=bot_name)
     parts = normalize_message_parts(current_parts) or _current_turn_fallback_parts(current_text)
     # 人物事实放在最前，说话方式和示例放在系统提示末尾、离对话最近。
     persona = _persona_section(

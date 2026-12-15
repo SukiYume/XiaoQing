@@ -67,10 +67,8 @@ def history_has_image(history: Sequence[StoredMessage]) -> bool:
     return any(part["kind"] in {"image", "emoji"} for message in history for part in message.parts)
 
 
-def image_evidence_block(attached: bool | None, *, history_available: bool = False) -> str:
+def image_evidence_block(attached: bool, *, history_available: bool) -> str:
     """说明可用证据来源，具体回答方式由当前问题决定。"""
-    if attached is None:
-        return ""
     current  = "已提供" if attached else "未提供"
     previous = "含实际图像记录，可依据对应摘要讨论" if history_available else "没有可用图像记录"
     return (

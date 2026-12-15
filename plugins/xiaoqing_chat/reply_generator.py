@@ -21,7 +21,6 @@ from .llm.media_evidence import event_has_current_image, media_part_is_readable
 from .llm.postprocess import check_reply, join_reply, process_llm_response
 from .llm.prompt_builder import (
     SKIP_TURN_RE,
-    build_earlier_context_block,
     build_prompt_messages,
 )
 from .media.marker_resolver import (
@@ -105,14 +104,11 @@ def _build_attempt_messages(
         tool_info_block         = plan.tool_info_block,
         state_override          = turn.mood_text,
         request_id              = turn.hctx.context.request_id or "",
-        earlier_context         = build_earlier_context_block(
-            plan.earlier_history, bot_name=turn.hctx.bot_name
-        ),
-        earlier_history  = plan.earlier_history,
-        media_candidates = plan.media_candidates,
-        life_block       = plan.life_block,
-        open_loop_block  = plan.open_loop_block,
-        addressed        = turn.forced or turn.follows_up,
+        earlier_history         = plan.earlier_history,
+        media_candidates        = plan.media_candidates,
+        life_block              = plan.life_block,
+        open_loop_block         = plan.open_loop_block,
+        addressed               = turn.forced or turn.follows_up,
     )
     if check_hint:
         messages.append({"role": "user", "content": check_hint})
