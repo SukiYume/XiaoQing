@@ -4,7 +4,7 @@
 
 ### 升级须知
 
-- **Pendo 数据库要先离线迁移一次。** 停掉小青，备份 `data/pendo/pendo.db`，在源码目录运行 `python scripts/migrate_pendo_single_timezone.py data/pendo/pendo.db`，再启动新版本。脚本删掉日程和日程集合各自的 `timezone` 列，把早期写入的、不带偏移的导入导出记录时间换成 UTC，用法写在脚本开头；各部署迁移完后脚本从仓库删掉。
+- **Pendo 数据库要先离线迁移一次。** 停掉小青，备份 `data/pendo/pendo.db`，运行迁移脚本 `scripts/migrate_pendo_single_timezone.py`，再启动新版本。脚本删掉日程和日程集合各自的 `timezone` 列，把早期写入的、不带偏移的导入导出记录时间换成 UTC。它只在提交 `a72a79fc` 里，用法写在脚本开头，各部署迁移完后就从仓库删掉了。
 - **升级前导出的 Pendo Bundle 里，日程和日程集合导不进新版。** 它们带着 `timezone` 字段，导入时按未知字段报错；勾选“跳过校验错误的记录”时只导入其他类型。要留作备份的，升级后用新版重新导出一份。
 - **公开站点的端口只从配置读。** `plugin.json` 的 `web` 用 `"public": true` 声明公开站点，不再写 `port`。端口写在 `plugins.<插件>.web_port`，示例配置按登录站点的 `web.port` 往后排，观测站是 `12002`。没写端口时这个站点不启动，并记一条 `web.port_missing` 错误日志。
 - **手机上的 Scriptable 小组件脚本要换成这一版**，接口字段的变化见下面的“网页代码清理”。
