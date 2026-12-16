@@ -252,21 +252,6 @@ def _create_log_monitor(
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
-    if request.command == "mc":
-        return await _dispatch_mc_command(request, context)
-
-    target = _target(request)
-    if target is None:
-        return command_result("❌ 无法识别有效的群或用户目标", "error")
-    if request.command == "mcconnect":
-        return await _handle_connect(request.args, target, context)
-    # 剩下的只有 mcdisconnect
-    if request.args.strip():
-        return command_result("用法: /mcdisconnect", "error")
-    return await _handle_disconnect(target)
-
-
-async def _dispatch_mc_command(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     # 只执行 Core 解析到并按 plugin.json 检查过权限的子命令：connect、disconnect、run 只给 Bot
     # 管理员。引号、``--`` 或多余文字让 Core 停在所有人可用的根命令时，这里按未知用法回复。
     subcommand, rest = resolve_context_subcommand(context, "minecraft.mc", request.args)

@@ -1124,8 +1124,6 @@ https://example.com/article
 | `jupyter` | `/jupyter`、`/py`、`/python` | Bot 管理员 | 私聊、群聊 |
 | `jupyter` | `/kernel`、`/内核` | Bot 管理员 | 私聊、群聊 |
 | `minecraft` | `/mc`、`/minecraft` | 公开（`connect`、`disconnect`、`run` 为 Bot 管理员） | 私聊、群聊 |
-| `minecraft` | `/mcconnect`、`/mc连接` | Bot 管理员 | 私聊、群聊 |
-| `minecraft` | `/mcdisconnect`、`/mc断开` | Bot 管理员 | 私聊、群聊 |
 | `pendo` | `/pendo` | 公开 | 私聊 |
 | `pendo` | `/日程` | 公开 | 私聊 |
 | `pendo` | `/待办` | 公开 | 私聊 |

@@ -361,8 +361,6 @@ def test_sensitive_command_surfaces_declare_their_boundaries():
         "minecraft.mc.connect",
         "minecraft.mc.disconnect",
         "minecraft.mc.run",
-        "minecraft.mcconnect",
-        "minecraft.mcdisconnect",
     ):
         assert nodes[code].permission == "bot_admin", code
 

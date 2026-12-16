@@ -81,6 +81,7 @@
 - 其他插件：
   - 子命令的写法和别名只写在各插件的 `plugin.json`，`/help` 里都能看到。随之的可见变化：`/ssh 列表 x` 这类精确子命令后多了文字时回复该子命令的用法；青宠和小爱的英文子命令不分大小写；`/flickr interesting` 回复“未知 Flickr 命令”；`/help` 翻页参数写错时提示页码要求；`/dict`、`/github`、`/earthquake`、`/猜数字`、`/alpha`、`/kernel`、`/color star` 参数里的制表符和换行按空白处理。
   - 青宠：私聊 `/宠物 状态` 遵守所选群的开关和封禁；不带群号时跳过停用的群和本人被封禁的群。
+  - Minecraft 删除和子命令重复的 `/mcconnect`（`/mc连接`）、`/mcdisconnect`（`/mc断开`），改用 `/mc connect`、`/mc disconnect`（`/mc 连接`、`/mc 断开`）。
   - codex 删除设置 `emergency_queue_limit`（它从不先于每会话上限触发，部署配置里留着会被忽略）。
   - arxiv_filter 的设置只从 `plugins/arxiv_filter/config.json` 读，缺键直接报错；`update_status.json` 不再写 `last_sent_time`。
   - `/paper summarize` 没给 `summary` route 配模型时显示摘要原文和启用提示；Europe PMC 返回结构异常时这篇论文按没有摘要处理，不再让整个查询失败。

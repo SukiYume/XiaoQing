@@ -1126,8 +1126,6 @@ Permissions here apply to top-level commands. Their subcommands might need more 
 | `jupyter` | `/jupyter`, `/py`, `/python` | Bot administrator | Private, Group |
 | `jupyter` | `/kernel`, `/内核` | Bot administrator | Private, Group |
 | `minecraft` | `/mc`, `/minecraft` | Public (`connect`, `disconnect`, `run` are for Bot administrators) | Private, Group |
-| `minecraft` | `/mcconnect`, `/mc连接` | Bot administrator | Private, Group |
-| `minecraft` | `/mcdisconnect`, `/mc断开` | Bot administrator | Private, Group |
 | `pendo` | `/pendo` | Public | Private |
 | `pendo` | `/日程` | Public | Private |
 | `pendo` | `/待办` | Public | Private |

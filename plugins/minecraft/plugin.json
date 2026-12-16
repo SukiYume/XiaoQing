@@ -97,34 +97,6 @@
                     "invalid_examples": ["/mc help extra"]
                 }
             ]
-        },
-        {
-            "name": "mcconnect",
-            "triggers": [
-                "mcconnect",
-                "mc连接"
-            ],
-            "help": "连接 MC 服务器 | /mcconnect <配置名>",
-            "permission": "bot_admin",
-            "priority": 1,
-            "usage": "/mcconnect <配置名>",
-            "effect": "write",
-            "examples": ["/mcconnect default"],
-            "invalid_examples": ["/mcconnect"]
-        },
-        {
-            "name": "mcdisconnect",
-            "triggers": [
-                "mcdisconnect",
-                "mc断开"
-            ],
-            "help": "断开当前 MC 服务器连接 | /mc disconnect",
-            "permission": "bot_admin",
-            "priority": 1,
-            "usage": "/mcdisconnect",
-            "effect": "write",
-            "examples": ["/mcdisconnect"],
-            "invalid_examples": ["/mcdisconnect extra"]
         }
     ],
     "schedule": [

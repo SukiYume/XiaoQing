@@ -170,8 +170,6 @@ def _server_config(**overrides: Any) -> dict[str, Any]:
         ("mc", "connect", "bot_admin"),
         ("mc", "disconnect", "bot_admin"),
         ("mc", "run", "bot_admin"),
-        ("mcconnect", "", "bot_admin"),
-        ("mcdisconnect", "", "bot_admin"),
     ],
 )
 def test_members_can_chat_and_admins_can_control_the_server(command, args, required):
