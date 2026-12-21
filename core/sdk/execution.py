@@ -105,8 +105,8 @@ class PluginSyncBroker:
             return tuple(future for future in jobs if not future.done())
 
     def submit(
-        self, callback: Callable[[], Any], scope: ExecutionScope | None
-    ) -> ConcurrentFuture[Any]:
+        self, callback: Callable[[], T], scope: ExecutionScope | None
+    ) -> ConcurrentFuture[T]:
         with self._lock:
             if self.closed or (
                 scope and (not scope.active or scope.gate.closed and not scope.allow_closed)
@@ -114,8 +114,8 @@ class PluginSyncBroker:
                 raise PluginExecutionClosed("plugin execution is closed")
             if len(self._slots) >= SYNC_WORKERS + self._limit:
                 raise PluginExecutionOverloaded("plugin sync queue is full")
-            future: ConcurrentFuture[Any] = ConcurrentFuture()
-            self._slots[future]           = scope
+            future: ConcurrentFuture[T] = ConcurrentFuture()
+            self._slots[future]         = scope
             try:
                 self._executor.submit(self._execute, future, callback)
             except BaseException:
@@ -123,7 +123,7 @@ class PluginSyncBroker:
                 raise
             return future
 
-    def _execute(self, future: ConcurrentFuture[Any], callback: Callable[[], Any]) -> None:
+    def _execute(self, future: ConcurrentFuture[T], callback: Callable[[], T]) -> None:
         try:
             if future.set_running_or_notify_cancel():
                 try:
@@ -159,9 +159,9 @@ def current_callback_deadline() -> float | None:
 
 
 async def offload_plugin_sync(callback: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-    scope  = current_scope.get()
-    broker = scope.gate.sync_broker if scope else default_sync_broker
-    run    = functools.partial(
+    scope                = current_scope.get()
+    broker               = scope.gate.sync_broker if scope else default_sync_broker
+    run: Callable[[], T] = functools.partial(
         contextvars.copy_context().run, functools.partial(callback, *args, **kwargs)
     )
     future = broker.submit(run, scope)

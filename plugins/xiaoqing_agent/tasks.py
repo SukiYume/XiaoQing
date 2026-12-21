@@ -232,10 +232,10 @@ def describe_record(
         status += "（结果没发出去）"
     elif record["delivery"] == "unknown":
         status += "（结果是否送达未确认）"
-    request   = record["request_text"].strip().replace("\n", " ")
-    result    = (record["result"] or record["error"]).strip().replace("\n", " ")
-    initiator = record_initiator(record)
-    line: str = f"[{record['task_id']}] {status} · "
+    request: str = record["request_text"].strip().replace("\n", " ")
+    result       = (record["result"] or record["error"]).strip().replace("\n", " ")
+    initiator    = record_initiator(record)
+    line: str    = f"[{record['task_id']}] {status} · "
     if initiator:
         line += f"{initiator} 发起 · "
     line += request[:120]
