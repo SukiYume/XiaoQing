@@ -24,6 +24,7 @@ from ..utils.time_utils import (
 )
 from ..utils.validators import (
     EVENT_COLLECTION_FIELDS,
+    LEDGER_TRANSACTION_TYPES,
     normalize_event_collection_fields,
     sanitize_search_keyword,
 )
@@ -85,11 +86,23 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         "category",
         "ledger_category",
         "transaction_type",
-        "counter_account_name",
-        "merchant",
         "status",
         "priority",
     )
+
+    _FILTER_FIELDS = frozenset(_EXACT_FILTER_FIELDS) | {
+        "tags",
+        "keyword",
+        "date_field",
+        "start_date",
+        "end_date",
+        "overdue_date",
+        "_user_timezone",
+        "amount_min_cents",
+        "amount_max_cents",
+        "sort_field",
+        "sort_order",
+    }
 
     # 按容器类型存取的 JSON 字段：列表字段和字典字段。
     _JSON_LIST_FIELDS = frozenset(
@@ -1068,37 +1081,32 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         )
         return int(row[0])
 
-    def aggregate_ledger_by_currency(
-        self, owner_id: str, filters: dict[str, Any]
-    ) -> dict[str, dict[str, float | int]]:
-        """单次 SQL 按币种和交易类型汇总账目（``filters`` 含 ``type=ledger``）；金额全程以整数分累计。"""
-        where, params = self._item_list_conditions(owner_id, filters)
-        rows = (
+    def aggregate_ledger(self, owner_id: str, filters: dict[str, Any]) -> dict[str, float | int]:
+        """按筛选条件累计收支分值，结余在换算成元之前计算。"""
+        where, params = self._item_list_conditions(owner_id, {**filters, "type": "ledger"})
+        income, expense, count = (
             self.get_connection()
             .execute(
-                f"""SELECT currency, transaction_type, SUM(amount_cents), COUNT(*)
-                FROM items WHERE {" AND ".join(where)}
-                GROUP BY currency, transaction_type ORDER BY currency""",
+                f"""SELECT COALESCE(SUM(amount_cents) FILTER (WHERE transaction_type = 'income'), 0),
+                       COALESCE(SUM(amount_cents) FILTER (WHERE transaction_type = 'expense'), 0),
+                       COUNT(*) FROM items WHERE {" AND ".join(where)}""",
                 params,
             )
-            .fetchall()
+            .fetchone()
         )
-        result: dict[str, dict[str, float | int]] = {}
-        for code, kind, cents, count in rows:
-            totals = result.setdefault(
-                code, {"income": 0, "expense": 0, "transfer": 0, "balance": 0, "count": 0}
-            )
-            totals[kind] = cents / 100
-            totals["count"] += count
-            totals["balance"] = round(totals["income"] - totals["expense"], 2)
-        return result
+        return {
+            "income" : income / 100,
+            "expense": expense / 100,
+            "balance": (income - expense) / 100,
+            "count"  : count,
+        }
 
     def aggregate_ledger_amounts_by_day(
         self, owner_id: str, filters: dict[str, Any] | None = None
     ) -> dict[str, tuple[int, int]]:
         """按账目日期汇总人民币收支分值，不物化账目行。"""
 
-        where, params = self._item_list_conditions(owner_id, {**(filters or {}), "currency": "CNY"})
+        where, params = self._item_list_conditions(owner_id, {**(filters or {}), "type": "ledger"})
         rows = (
             self.get_connection()
             .execute(
@@ -1302,24 +1310,24 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         """将常用过滤条件追加到 where / params"""
         if not filters:
             return
+        unknown = filters.keys() - self._FILTER_FIELDS
+        if unknown:
+            raise ValueError(f"Unsupported item filters: {', '.join(sorted(unknown))}")
+        if (
+            "transaction_type" in filters
+            and filters["transaction_type"] not in LEDGER_TRANSACTION_TYPES
+        ):
+            raise ValueError("Invalid ledger transaction type")
         if filters.get("overdue_date"):
             where.append(
                 f"COALESCE({column_prefix}plan_date, "
                 f"NULLIF(pendo_local_date({column_prefix}deadline_at, ?), '')) < ?"
             )
             params.extend([filters["_user_timezone"], filters["overdue_date"]])
-        if filters.get("currency"):
-            where.append(f"{column_prefix}currency = ?")
-            params.append(filters["currency"])
         for key in self._EXACT_FILTER_FIELDS:
             if key in filters:
                 where.append(f"{column_prefix}{key} = ?")
                 params.append(filters[key])
-        if "account_name" in filters:
-            where.append(
-                f"({column_prefix}account_name = ? OR {column_prefix}counter_account_name = ?)"
-            )
-            params.extend([filters["account_name"], filters["account_name"]])
         if "tags" in filters:
             where.append(f"{column_prefix}tags LIKE ? ESCAPE '\\'")
             tag = str(filters["tags"] or "").strip()
@@ -2010,10 +2018,6 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         "category",
         "tags",
         "ledger_category",
-        "account_name",
-        "counter_account_name",
-        "merchant",
-        "remark",
         "location",
         "notes",
         "weather",
@@ -2048,6 +2052,8 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
         if unknown:
             kind = "event collection" if collection else "item"
             raise ValueError(f"Unsupported {kind} field: {', '.join(sorted(unknown))}")
+        if "transaction_type" in data and data["transaction_type"] not in LEDGER_TRANSACTION_TYPES:
+            raise ValueError("Invalid ledger transaction type")
         require_canonical_utc_storage(data)
         prepared = dict(data)
         for key in data.keys() & json_fields:

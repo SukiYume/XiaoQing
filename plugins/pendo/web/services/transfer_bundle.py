@@ -113,6 +113,8 @@ def _business_fields(
         if item_type == EVENT_COLLECTION_TYPE
         else COMMON_FIELDS | TYPE_FIELDS[item_type]
     )
+    if item_type == "ledger":
+        allowed = allowed - {"content", "tags", "category"}
     if importing:
         unexpected = raw.keys() - allowed - RESERVED_IMPORT_FIELDS
         if unexpected:

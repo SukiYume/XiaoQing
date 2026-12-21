@@ -22,9 +22,13 @@ from core.shared.log import LogEvent
 
 from ..config import PendoConfig
 from ..models.item import DiaryItem, EventItem, Item, LedgerItem, NoteItem, TaskItem
-from ..utils.currency import currency_label
 from ..utils.error_handlers import error_result, success_result
-from ..utils.formatters import PRIORITY_NAMES, SECTION_LABELS, collection_node_title
+from ..utils.formatters import (
+    PRIORITY_NAMES,
+    SECTION_LABELS,
+    TRANSACTION_TYPE_LABELS,
+    collection_node_title,
+)
 from ..utils.identifiers import new_internal_id, public_id
 from ..utils.time_utils import TimezoneHelper, looks_like_time_range, parse_time_range
 from ..utils.validators import shell_tokens
@@ -384,14 +388,19 @@ class ExporterService:
     def _build_common_meta_rows(
         self, item: Item, collection: dict[str, Any] | None, zone: tzinfo
     ) -> list[tuple[str, str]]:
-        category = item.ledger_category if isinstance(item, LedgerItem) else item.category
+        dates = [
+            ("创建时间", self._format_time_value(item.created_at, zone)),
+            ("更新时间", self._format_time_value(item.updated_at, zone)),
+        ]
+        if isinstance(item, LedgerItem):
+            return [("分类", self._value_or_dash(item.ledger_category)), *dates]
+        category = item.category
         if collection and category == PendoConfig.DEFAULT_CATEGORY:
             category = collection["category"]
         return [
             ("分类", self._value_or_dash(category)),
             ("标签", " ".join(f"`#{tag}`" for tag in item.tags) or "无"),
-            ("创建时间", self._format_time_value(item.created_at, zone)),
-            ("更新时间", self._format_time_value(item.updated_at, zone)),
+            *dates,
         ]
 
     def _build_type_specific_rows(
@@ -417,17 +426,11 @@ class ExporterService:
                 ("提醒", self._format_reminders(item.remind_times, zone)),
             ]
         if isinstance(item, LedgerItem):
-            kinds = {"income": "收入", "expense": "支出", "transfer": "转账"}
-            kind  = kinds[item.transaction_type]
+            kind = TRANSACTION_TYPE_LABELS[item.transaction_type]
             return [
                 ("记账日期", self._format_time_value(item.ledger_date, zone)),
                 ("交易类型", kind),
-                ("金额", f"{kind} {currency_label(item.currency)}{item.amount_cents / 100:.2f}"),
-                ("币种", item.currency),
-                ("账户", self._value_or_dash(item.account_name)),
-                ("转入账户", self._value_or_dash(item.counter_account_name)),
-                ("商户", self._value_or_dash(item.merchant)),
-                ("备注", self._value_or_dash(item.remark)),
+                ("金额", f"{kind} ¥{item.amount_cents / 100:.2f}"),
             ]
         if isinstance(item, DiaryItem):
             return [
@@ -447,6 +450,8 @@ class ExporterService:
         return collection_node_title(collection["title"], title) if collection else title
 
     def _build_body_sections(self, item: Item, collection: dict[str, Any] | None) -> list[str]:
+        if isinstance(item, LedgerItem):
+            return []
         sections: list[str] = []
         content             = item.content.strip()
         self._append_body_section(sections, "**正文**", [content] if content else [])

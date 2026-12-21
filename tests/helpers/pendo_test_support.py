@@ -214,7 +214,7 @@ def read_scheduled_delivery(
 
 
 # 按给出的字段写入一条条目，返回它的 ID；没给的字段取条目模型的默认值。时间字段和聊天、网页写入
-# 一样，不带偏移的按用户时区读；账目的整数分、币种和账户由账目规范化补齐。
+# 一样，不带偏移的按用户时区读；账目的整数分和元值由账目规范化补齐。
 def insert_record(db, record):
     zone      = TimezoneHelper.get_user_timezone(record["owner_id"], db)
     data      = normalize_item_datetimes_for_storage(record, record["type"], zone)

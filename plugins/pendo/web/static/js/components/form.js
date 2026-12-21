@@ -40,7 +40,7 @@ export function buildFormHTML(fields) {
                     break;
                 }
                 case 'textarea':
-                    input = `<textarea id="${fieldId}" name="${name}" class="form-input" rows="${escapeHtml(field.rows || 4)}" placeholder="${placeholder}" aria-labelledby="${labelId}" data-text-limit="${rawName === 'remark' ? 2000 : 50000}"${required}>${escapeHtml(value)}</textarea><small class="form-text-count" aria-live="polite"></small>`;
+                    input = `<textarea id="${fieldId}" name="${name}" class="form-input" rows="${escapeHtml(field.rows || 4)}" placeholder="${placeholder}" aria-labelledby="${labelId}" data-text-limit="50000"${required}>${escapeHtml(value)}</textarea><small class="form-text-count" aria-live="polite"></small>`;
                     break;
                 case 'date':
                 case 'datetime': {

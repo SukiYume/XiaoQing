@@ -5,8 +5,7 @@ from __future__ import annotations
 import asyncio
 import calendar
 import logging
-from collections import defaultdict
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Final, Literal, cast
@@ -23,9 +22,8 @@ from ..models.item import EventItem, ItemType, LedgerItem, TaskItem
 from ..services.db import Database
 from ..services.db_reminders import catch_up_start
 from ..services.reminder import ReminderService
-from ..utils.currency import currency_label, group_by_currency
 from ..utils.db_ops import get_database
-from ..utils.formatters import collection_node_title
+from ..utils.formatters import LedgerTotals, collection_node_title, summarize_ledger
 from ..utils.time_utils import (
     CN_WEEKDAYS,
     TimezoneHelper,
@@ -71,31 +69,6 @@ class _FinanceSchedule:
     marker_name: str
     component  : str
     title      : str
-
-
-def _amounts() -> defaultdict[str, float]:
-    return defaultdict(float)
-
-
-@dataclass(slots=True)
-class _FinanceMetrics:
-    """单次遍历账目后得到的财务总结指标。"""
-
-    currency           : str = "CNY"
-    by_currency        : dict[str, _FinanceMetrics] = field(default_factory=dict)
-    item_count         : int   = 0
-    total_income       : float = 0.0
-    total_expense      : float = 0.0
-    total_transfer     : float = 0.0
-    transfer_count     : int   = 0
-    expense_by_category: defaultdict[str, float] = field(default_factory=_amounts)
-    income_by_category : defaultdict[str, float] = field(default_factory=_amounts)
-    account_flow       : defaultdict[str, dict[str, float]] = field(
-        default_factory=lambda: defaultdict(lambda: {"income": 0.0, "expense": 0.0})
-    )
-    transfer_flow     : defaultdict[str, float] = field(default_factory=_amounts)
-    top_expense       : LedgerItem | None = None
-    top_expense_amount: float             = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -618,106 +591,32 @@ async def _generate_finance_summary_content(
             },
         ),
     )
-    metrics = _summarize_finance_items(items)
-    return _format_finance_summary(metrics, period) if metrics.item_count else ""
-
-
-def _summarize_finance_items(items: Sequence[LedgerItem]) -> _FinanceMetrics:
-    """单次遍历账目，汇总金额、分类、账户和转账流向。"""
-
-    groups = group_by_currency(items)
-    if len(groups) > 1:
-        return _FinanceMetrics(
-            item_count  = sum(len(rows) for rows in groups.values()),
-            by_currency = {code: _summarize_finance_items(rows) for code, rows in groups.items()},
-        )
-    metrics = _FinanceMetrics(currency=next(iter(groups), "CNY"))
-    for item in items:
-        metrics.item_count += 1
-        amount = item.amount_cents / 100
-
-        if item.transaction_type == "transfer":
-            metrics.total_transfer += amount
-            metrics.transfer_count += 1
-            metrics.transfer_flow[f"{item.account_name} → {item.counter_account_name}"] += amount
-            continue
-
-        metrics.account_flow[item.account_name][item.transaction_type] += amount
-        if item.transaction_type == "income":
-            metrics.total_income += amount
-            metrics.income_by_category[item.ledger_category] += amount
-            continue
-        metrics.total_expense += amount
-        metrics.expense_by_category[item.ledger_category] += amount
-        if amount > metrics.top_expense_amount:
-            metrics.top_expense        = item
-            metrics.top_expense_amount = amount
-
-    return metrics
-
-
-def _format_finance_summary(metrics: _FinanceMetrics, period: _FinancePeriod) -> str:
-    """把已经聚合的财务指标格式化为稳定的中文摘要。"""
-
-    if metrics.by_currency:
-        return "\n\n".join(
-            f"【{code}】\n{_format_finance_summary(group, period)}"
-            for code, group in metrics.by_currency.items()
-        )
-    label          = currency_label(metrics.currency)
-    balance        = metrics.total_income - metrics.total_expense
+    if not items:
+        return ""
+    metrics        = summarize_ledger(items)
+    balance        = metrics.income_cents - metrics.expense_cents
     balance_prefix = "+" if balance >= 0 else ""
     lines          = [
         period.title,
         f"📅 范围: {period.label}",
-        f"🧾 共 {metrics.item_count} 笔流水",
+        f"🧾 共 {len(items)} 笔流水",
         "",
-        f"💰 收入: {label}{metrics.total_income:.2f}",
-        f"💸 支出: {label}{metrics.total_expense:.2f}",
-        f"📊 结余: {balance_prefix}{label}{balance:.2f}",
+        f"💰 收入: ¥{metrics.income_cents / 100:.2f}",
+        f"💸 支出: ¥{metrics.expense_cents / 100:.2f}",
+        f"📊 结余: {balance_prefix}¥{balance / 100:.2f}",
     ]
     _append_finance_highlights(lines, metrics)
 
     if metrics.expense_by_category:
         lines.extend(("", "支出前 3 分类:"))
-        ranked_categories = sorted(
-            metrics.expense_by_category.items(), key=lambda pair: pair[1], reverse=True
-        )
-        for index, (category, amount) in enumerate(ranked_categories[:3], 1):
-            lines.append(f"  {index}. {category} {label}{amount:.2f}")
-
-    if metrics.account_flow:
-        lines.extend(("", "账户收支:"))
-        ranked_accounts = sorted(
-            metrics.account_flow.items(),
-            key     = lambda pair: pair[1]["income"] + pair[1]["expense"],
-            reverse = True,
-        )
-        for index, (account, flow) in enumerate(ranked_accounts[:5], 1):
-            net        = flow["income"] - flow["expense"]
-            net_prefix = "+" if net >= 0 else ""
-            lines.append(
-                f"  {index}. {account} 收入{label}{flow['income']:.2f} "
-                f"支出{label}{flow['expense']:.2f} 净额{net_prefix}{label}{net:.2f}"
-            )
-
-    if metrics.transfer_flow:
-        lines.extend(("", "转账流向:"))
-        ranked_transfers = sorted(
-            metrics.transfer_flow.items(), key=lambda pair: pair[1], reverse=True
-        )
-        for index, (flow_name, amount) in enumerate(ranked_transfers[:5], 1):
-            lines.append(f"  {index}. {flow_name} {label}{amount:.2f}")
+        for index, (category, cents) in enumerate(metrics.expense_by_category.most_common(3), 1):
+            lines.append(f"  {index}. {category} ¥{cents / 100:.2f}")
 
     return "\n".join(lines)
 
 
-def _append_finance_highlights(lines: list[str], metrics: _FinanceMetrics) -> None:
-    """追加转账合计、主要分类和最大单笔支出。"""
-
-    label = currency_label(metrics.currency)
-    if metrics.transfer_count:
-        lines.append(f"🔁 转账: {label}{metrics.total_transfer:.2f}")
+def _append_finance_highlights(lines: list[str], metrics: LedgerTotals) -> None:
+    """追加主要分类和最大单笔支出。"""
 
     top_expense_category = max(
         metrics.expense_by_category.items(), key=lambda pair: pair[1], default=None
@@ -727,16 +626,16 @@ def _append_finance_highlights(lines: list[str], metrics: _FinanceMetrics) -> No
     )
     if top_expense_category:
         lines.append(
-            f"📂 最大支出分类: {top_expense_category[0]} {label}{top_expense_category[1]:.2f}"
+            f"📂 最大支出分类: {top_expense_category[0]} ¥{top_expense_category[1] / 100:.2f}"
         )
     if top_income_category:
         lines.append(
-            f"📥 主要收入来源: {top_income_category[0]} {label}{top_income_category[1]:.2f}"
+            f"📥 主要收入来源: {top_income_category[0]} ¥{top_income_category[1] / 100:.2f}"
         )
     if metrics.top_expense is not None:
         title = metrics.top_expense.title or "未命名支出"
         lines.append(
-            f"🔥 最大单笔支出: {title} {label}{metrics.top_expense_amount:.2f} "
+            f"🔥 最大单笔支出: {title} ¥{metrics.top_expense.amount_cents / 100:.2f} "
             f"({metrics.top_expense.ledger_date})"
         )
 

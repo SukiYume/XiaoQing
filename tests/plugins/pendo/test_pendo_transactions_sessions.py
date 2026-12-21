@@ -27,7 +27,7 @@ from tests.helpers.pendo_test_support import (
 async def test_qq_crud_and_operation_log_share_one_transaction(db, operation: str):
     ledger    = LedgerHandler(db)
     owner     = "owner"
-    create    = 'record {"amount_cents":1037,"title":"午餐","currency":"USD"}'
+    create    = 'record {"amount_cents":1037,"title":"午餐","category":"餐饮"}'
     entry     = await ledger.handle(owner, create, pendo_context())
     canonical = entry["item_id"]
     command   = {
@@ -39,7 +39,7 @@ async def test_qq_crud_and_operation_log_share_one_transaction(db, operation: st
     with pytest.raises(sqlite3.Error, match="injected QQ audit failure"):
         await ledger.handle(owner, command, pendo_context())
     rows = db.get_all_items(owner)
-    assert [(r.id, r.amount_cents, r.currency) for r in rows] == [(canonical, 1037, "USD")]
+    assert [(r.id, r.amount_cents, r.ledger_category) for r in rows] == [(canonical, 1037, "餐饮")]
     assert db.undo_latest(owner, 5) is None
 
 

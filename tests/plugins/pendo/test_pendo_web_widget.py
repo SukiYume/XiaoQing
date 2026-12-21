@@ -344,30 +344,23 @@ def test_widget_endpoints_reject_invalid_or_oversized_query_values(
     assert response.status_code == 422
 
 
-def test_widget_ledger_panel_marks_transfer_transactions(db):
-    """转账条目使用中性箭头，不伪装成收入或支出。"""
-
-    owner_id = "u-widget-transfer"
+def test_widget_ledger_income_has_positive_sign_and_preserves_expense_total(db):
+    owner_id = "u-widget-income"
     _seed_widget_data(db, owner_id)
     insert_item(
         db,
         owner_id,
         "ledger",
-        "转到储蓄卡",
-        id                   = "ledger_transfer",
-        amount               = 1200,
-        transaction_type     = "transfer",
-        ledger_category      = "转账",
-        ledger_date          = "2026-03-22",
-        account_name         = "现金",
-        counter_account_name = "储蓄卡",
+        "稿费",
+        amount_cents     = 120000,
+        transaction_type = "income",
+        ledger_category  = "兼职",
+        ledger_date      = "2026-03-22",
     )
-
-    data = widget_api.build_widget_summary(db, owner_id, section="ledger")
-    transfer = next(item for item in data["panel"]["items"] if item["title"] == "转到储蓄卡")
-
-    assert transfer["transaction_type"] == "transfer"
-    assert transfer["amount_text"] == "↔ ¥1200"
+    panel = widget_api.build_widget_summary(db, owner_id, section="ledger")["panel"]
+    income = next(item for item in panel["items"] if item["title"] == "稿费")
+    assert income == {"title": "稿费", "transaction_type": "income", "amount_text": "+¥1200"}
+    assert panel["summary"]["primary"] == "支出 ¥36"
 
 
 def test_widget_token_is_read_only_and_revocable(client, db):

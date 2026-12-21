@@ -6,19 +6,18 @@ from datetime import tzinfo
 from typing import Annotated, Any, Final, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from ...core.exceptions import ItemNotFoundException, ItemVersionConflictException
 from ...models.item import Item, ItemType
 from ...services import item_operations
 from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper
-from ...utils.validators import TASK_STATUSES
+from ...utils.validators import LEDGER_FIELDS, TASK_STATUSES
 from ..deps import get_current_user, get_db
 from ..utils import (
     category_column,
     clean_optional_text,
-    currency_query,
     day_bounds,
     infer_item_query_type,
     item_categories,
@@ -26,9 +25,10 @@ from ..utils import (
     ledger_filters,
     normalize_choice_query,
     normalize_item_type_query,
+    validate_query_fields,
 )
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(validate_query_fields)])
 
 ALLOWED_DATE_FIELDS_BY_TYPE: Final[dict[str | None, frozenset[str]]] = {
     "event" : frozenset({"created_at", "start_time", "end_time"}),
@@ -104,28 +104,15 @@ MUTABLE_FIELDS_BY_TYPE: Final[dict[str, frozenset[str]]] = {
             "is_favorite",
         }
     ),
-    "ledger": frozenset(
-        {
-            "title",
-            "content",
-            "amount",
-            "amount_cents",
-            "currency",
-            "transaction_type",
-            "ledger_category",
-            "ledger_date",
-            "account_name",
-            "counter_account_name",
-            "merchant",
-            "remark",
-        }
-    ),
+    "ledger": frozenset(LEDGER_FIELDS),
 }
 
 
 # 当前 Pydantic 运行依赖没有向 Mypy 暴露基类类型，请求字段仍由 FastAPI 校验。
 class _ItemPayload(BaseModel):  # type: ignore[misc]
     """创建与更新接口共用的可写字段。"""
+
+    model_config = ConfigDict(extra="forbid")
 
     title   : str | None       = None
     content : str | None       = None
@@ -156,16 +143,11 @@ class _ItemPayload(BaseModel):  # type: ignore[misc]
     template_answers: list[dict[str, Any]] | None = None
     is_favorite     : bool | None                 = None
     # 账目字段
-    amount              : float | None     = None
-    amount_cents        : StrictInt | None = None
-    currency            : str | None       = None
-    transaction_type    : str | None       = None
-    ledger_category     : str | None       = None
-    ledger_date         : str | None       = None
-    account_name        : str | None       = None
-    counter_account_name: str | None       = None
-    merchant            : str | None       = None
-    remark              : str | None       = None
+    amount          : float | None     = None
+    amount_cents    : StrictInt | None = None
+    transaction_type: str | None       = None
+    ledger_category : str | None       = None
+    ledger_date     : str | None       = None
     # 笔记字段
     references   : list[dict[str, Any]] | None = None
     related_items: list[str] | None            = None
@@ -228,45 +210,32 @@ def _resolve_date_filters(
 
 @router.get("/items/aggregate")
 def aggregate_items(
-    type: str | None                 = None,
-    transaction_type: str | None     = None,
-    account_name: str | None         = None,
-    counter_account_name: str | None = None,
-    merchant: str | None             = None,
-    category: str | None             = None,
-    date_field: str | None           = None,
-    start_date: str | None           = None,
-    end_date: str | None             = None,
-    amount_min: float | None         = None,
-    amount_max: float | None         = None,
-    owner_id: str                    = Depends(get_current_user),
-    db: Database                     = Depends(get_db),
-    currency: str | None             = None,
+    type: str | None             = None,
+    transaction_type: str | None = None,
+    category: str | None         = None,
+    date_field: str | None       = None,
+    start_date: str | None       = None,
+    end_date: str | None         = None,
+    amount_min: float | None     = None,
+    amount_max: float | None     = None,
+    owner_id: str                = Depends(get_current_user),
+    db: Database                 = Depends(get_db),
 ) -> dict[str, object]:
-    """按完整过滤结果汇总所选币种账目的收入、支出、转账和结余。"""
+    """按完整过滤结果汇总账目的收入、支出、结余和笔数。"""
 
     item_type = normalize_item_type_query(type or "ledger")
     if item_type != "ledger":
         raise HTTPException(status_code=422, detail="Aggregate endpoint requires type=ledger")
     filters: dict[str, Any] = {
         "type": item_type,
-        **ledger_filters(
-            transaction_type, account_name, counter_account_name, merchant, amount_min, amount_max
-        ),
+        **ledger_filters(transaction_type, amount_min, amount_max),
     }
     if category := clean_optional_text(category):
         filters["ledger_category"] = category
     zone = TimezoneHelper.get_user_timezone(owner_id, db)
     filters.update(_resolve_date_filters(item_type, date_field, start_date, end_date, zone))
 
-    totals = db.aggregate_ledger_by_currency(owner_id, filters).get(
-        currency_query(currency) or "CNY", {}
-    )
-    return {
-        "ok": True,
-        "data": {key: totals.get(key, 0) for key in ("income", "expense", "transfer", "balance")},
-        "message": "",
-    }
+    return {"ok": True, "data": db.aggregate_ledger(owner_id, filters), "message": ""}
 
 
 @router.get("/items/defaults")
@@ -290,36 +259,12 @@ def list_categories(
     return {"ok": True, "data": {"categories": categories}, "message": ""}
 
 
-@router.get("/items/ledger/accounts")
-def list_ledger_accounts(
-    owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
-) -> dict[str, object]:
-    """返回账目两侧出现过的账户名；空数据提供现金默认项。"""
-
-    conn = db.get_connection()
-    rows = conn.execute(
-        """
-        SELECT account_name AS account FROM items
-        WHERE owner_id = ? AND type = 'ledger' AND deleted = 0
-        UNION
-        SELECT counter_account_name AS account FROM items
-        WHERE owner_id = ? AND type = 'ledger' AND deleted = 0 AND counter_account_name != ''
-        ORDER BY account
-        """,
-        (owner_id, owner_id),
-    ).fetchall()
-    accounts = [str(row[0]) for row in rows] or ["现金"]
-    return {"ok": True, "data": {"accounts": accounts}, "message": ""}
-
-
 @router.get("/items/date-bounds")
 def item_date_bounds(
     type: str,
-    currency: str | None         = None,
     category: str | None         = None,
     tags: str | None             = None,
     keyword: str | None          = None,
-    account_name: str | None     = None,
     transaction_type: str | None = None,
     amount_min: float | None     = None,
     amount_max: float | None     = None,
@@ -328,56 +273,47 @@ def item_date_bounds(
 ) -> dict[str, object]:
     """返回当前所有者数据的本地自然日边界，覆盖未来记录。"""
     item_type = cast(str, normalize_item_type_query(type))
-    filters   = ledger_filters(transaction_type, account_name, None, None, amount_min, amount_max)
+    filters   = ledger_filters(transaction_type, amount_min, amount_max)
     for key, value in (("tags", tags), ("keyword", keyword)):
         if value := clean_optional_text(value):
             filters[key] = value
     if category := clean_optional_text(category):
         filters[category_column(item_type)] = category
-    if currency := currency_query(currency):
-        filters["currency"] = currency
     bounds = db.get_item_date_bounds(owner_id, item_type, filters)
     return {"ok": True, "data": bounds, "message": ""}
 
 
 @router.get("/items")
 def list_items(
-    type: str | None                 = None,
-    status: str | None               = None,
-    category: str | None             = None,
-    tags: str | None                 = None,
-    keyword: str | None              = None,
-    priority: int | None             = None,
-    transaction_type: str | None     = None,
-    account_name: str | None         = None,
-    counter_account_name: str | None = None,
-    merchant: str | None             = None,
-    date_field: str | None           = None,
-    start_date: str | None           = None,
-    end_date: str | None             = None,
-    amount_min: float | None         = None,
-    amount_max: float | None         = None,
-    sort: str                        = "created_at",
-    order: str                       = "desc",
+    type: str | None             = None,
+    status: str | None           = None,
+    category: str | None         = None,
+    tags: str | None             = None,
+    keyword: str | None          = None,
+    priority: int | None         = None,
+    transaction_type: str | None = None,
+    date_field: str | None       = None,
+    start_date: str | None       = None,
+    end_date: str | None         = None,
+    amount_min: float | None     = None,
+    amount_max: float | None     = None,
+    sort: str                    = "created_at",
+    order: str                   = "desc",
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
-    owner_id: str        = Depends(get_current_user),
-    db: Database         = Depends(get_db),
-    currency: str | None = None,
+    owner_id: str = Depends(get_current_user),
+    db: Database  = Depends(get_db),
 ) -> dict[str, object]:
     """按同一过滤契约返回当前页条目和完整匹配总数。"""
 
-    currency = currency_query(currency)
-    status   = normalize_choice_query(status, TASK_STATUSES, "status")
+    status = normalize_choice_query(status, TASK_STATUSES, "status")
     if priority is not None and not 1 <= priority <= 5:
         raise HTTPException(status_code=422, detail="priority must be between 1 and 5")
-    ledger = ledger_filters(
-        transaction_type, account_name, counter_account_name, merchant, amount_min, amount_max
-    )
+    ledger    = ledger_filters(transaction_type, amount_min, amount_max)
     item_type = infer_item_query_type(
         normalize_item_type_query(type),
         has_task_filters   = status is not None or priority is not None,
-        has_ledger_filters = bool(ledger) or currency is not None,
+        has_ledger_filters = bool(ledger),
     )
     if sort not in ALLOWED_SORT_FIELDS:
         raise HTTPException(status_code=422, detail=f"Invalid sort field: {sort}")
@@ -392,7 +328,6 @@ def list_items(
             ("status", status),
             ("tags", clean_optional_text(tags)),
             ("keyword", clean_optional_text(keyword)),
-            ("currency", currency),
             ("priority", priority),
         )
         if value is not None
@@ -484,7 +419,7 @@ def update_item(
         "note"  : {"title", "content"},
         "diary" : {"diary_date", "content"},
         "event" : {"title", "start_time"},
-        "ledger": {"title", "amount"},
+        "ledger": {"title", "amount_cents" if "amount_cents" in requested_fields else "amount"},
     }.get(item_type, set())
     if form_fields and form_fields <= requested_fields and body.version is None:
         raise HTTPException(status_code=422, detail="Full item edits require version")

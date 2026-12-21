@@ -122,7 +122,8 @@ def _export_record_warning(record: JsonObject) -> str | None:
 
     item_type = record["_type"]
     try:
-        ITEM_NORMALIZERS[item_type](record, partial=True)
+        fields = {key: value for key, value in record.items() if key not in {"_type", "_schema"}}
+        ITEM_NORMALIZERS[item_type](fields, partial=True)
     except ValueError:
         return f"{item_type}/{record['id']}: 记录字段校验失败"
     return None

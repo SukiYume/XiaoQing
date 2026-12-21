@@ -69,24 +69,24 @@ def test_item_date_bounds_use_local_dates_and_independent_event_end(
         assert client.get("/items/date-bounds", params={"type": "invalid"}).status_code == 422
 
 
-def test_ledger_list_aggregate_insights_share_future_and_currency_bounds(db):
+def test_ledger_list_aggregate_insights_share_future_and_category_bounds(db):
     owner = "range-ledger"
     today = date.today()
     start, end = (today - timedelta(days=3)).isoformat(), (today + timedelta(days=3)).isoformat()
-    for currency, amount, day in [("CNY", 10, start), ("CNY", 20, end), ("USD", 80, end)]:
+    for category, amount, day in [("餐饮", 10, start), ("餐饮", 20, end), ("交通", 80, end)]:
         insert_item(
             db,
             owner,
             "ledger",
-            currency,
+            category,
             amount           = amount,
-            currency         = currency,
+            ledger_category  = category,
             transaction_type = "expense",
             ledger_date      = day,
         )
     with api_client(db, owner, items_api.router, stats_api.router) as client:
-        for currency, total in [("CNY", 30), ("USD", 80)]:
-            params = {"start_date": start, "end_date": end, "currency": currency}
+        for category, total in [("餐饮", 30), ("交通", 80)]:
+            params = {"start_date": start, "end_date": end, "category": category}
             listed = client.get("/items", params={"type": "ledger", **params}).json()["data"]
             aggregate = client.get("/items/aggregate", params={"type": "ledger", **params}).json()[
                 "data"
@@ -96,7 +96,7 @@ def test_ledger_list_aggregate_insights_share_future_and_currency_bounds(db):
             assert aggregate["expense"] == total
             assert insights["summary"]["focus_total"] == total
         bounds = client.get(
-            "/items/date-bounds", params={"type": "ledger", "currency": "USD"}
+            "/items/date-bounds", params={"type": "ledger", "category": "交通"}
         ).json()["data"]
         assert bounds == {"start": end, "end": end}
 
@@ -152,13 +152,17 @@ def test_stats_range_requires_paired_explicit_bounds(db):
     assert "同时提供" in response.text
 
 
-def test_insights_keep_currency_trends_separate(currency_db):
-    result = build_ledger_insights(
-        currency_db, "owner", start_date="2026-03-01", end_date="2026-03-02", currency="USD"
-    )
-    assert result["currency"] == "USD"
-    assert result["summary"]["focus_total"] == 200
-    assert sum(point["total"] for point in result["expense_timeline"]) == 200
+def test_insights_keep_income_and_expense_trends_separate(ledger_db):
+    for kind, amount in (("expense", 100), ("income", 200)):
+        result = build_ledger_insights(
+            ledger_db,
+            "owner",
+            start_date       = "2026-03-01",
+            end_date         = "2026-03-02",
+            transaction_type = kind,
+        )
+        assert result["summary"]["focus_total"] == amount
+        assert sum(point["total"] for point in result["expense_timeline"]) == amount
 
 
 def test_insights_category_filter_uses_the_ledger_category(db):
@@ -202,7 +206,6 @@ def test_five_summaries_apply_owner_and_local_dates(db):
             (
                 "ledger",
                 {
-                    "currency"        : "USD",
                     "ledger_date"     : day,
                     "transaction_type": "income",
                     "amount"          : 25.50,
@@ -210,21 +213,22 @@ def test_five_summaries_apply_owner_and_local_dates(db):
             ),
             (
                 "ledger",
-                {"currency": "CNY", "ledger_date": day, "transaction_type": "expense", "amount": 6},
+                {"ledger_date": day, "transaction_type": "expense", "amount": 6},
             ),
         ):
             insert_item(db, user, kind, "合成条目", **fields)
     with api_client(db, owner, stats_api.router) as client:
         period = {"start_date": day, "end_date": day}
-        overview = client.get("/stats/overview", params={**period, "currency": "USD"}).json()[
-            "data"
-        ]
+        overview = client.get("/stats/overview", params=period).json()["data"]
         assert overview["tasks"]["totals"] == {"created": 1, "done": 1, "cancelled": 1, "open": 0}
         assert overview["events"]["total"] == 1
-        assert overview["currencies"] == ["CNY", "USD"]
-        assert overview["ledger"]["totals"]["balance"] == 25.5
-        cny = client.get("/stats/overview", params=period).json()["data"]["ledger"]["totals"]
-        assert cny["balance"] == -6
+        assert overview["ledger"]["totals"] == {
+            "income" : 25.5,
+            "expense": 6,
+            "balance": 19.5,
+            "count"  : 2,
+        }
+        assert overview["ledger"]["expense_categories"] == [{"name": "其他", "value": 6}]
         activity = {row[0]: row[1:] for row in overview["activity"]["days"]}
         assert overview["activity"]["kinds"] == ["event", "task", "ledger", "note", "diary"]
         assert activity[day] == [1, 1, 2, 1, 1]

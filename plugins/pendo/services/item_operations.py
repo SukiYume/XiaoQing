@@ -18,6 +18,7 @@ from ..utils.identifiers import new_internal_id
 from ..utils.settings_utils import resolve_default_category
 from ..utils.time_utils import TimezoneHelper, normalize_item_datetimes_for_storage, now_in_timezone
 from ..utils.validators import (
+    LEDGER_FIELDS,
     build_remind_times_from_rules,
     default_task_plan_date,
     derive_reminder_rules,
@@ -42,10 +43,7 @@ _LINKED_FIELDS: Final[dict[str, tuple[tuple[set[str], set[str]], ...]]] = {
         ({"status"}, {"completed_at", "cancelled_at"}),
     ),
     "note"  : (({"references", "related_items"}, {"references", "related_items"}),),
-    "ledger": (
-        ({"amount", "amount_cents"}, {"amount", "amount_cents"}),
-        ({"transaction_type"}, {"ledger_category", "counter_account_name"}),
-    ),
+    "ledger": (({"amount", "amount_cents"}, {"amount", "amount_cents"}),),
 }
 
 # 集合头和它的节点共用的字段。
@@ -102,7 +100,6 @@ def _fill_defaults(
             fields["title"] = derive_title(str(fields.get("content") or ""))
     elif kind == "ledger":
         fields["ledger_date"] = fields.get("ledger_date") or f"{now:%Y-%m-%d}"
-        fields["content"]     = fields.get("remark") or ""
     elif kind == "diary":
         fields["category"]   = _DIARY_CATEGORY
         fields["diary_date"] = fields.get("diary_date") or f"{now:%Y-%m-%d}"
@@ -115,14 +112,25 @@ def _fill_defaults(
 # ──────────────────── 条目 ────────────────────
 
 
+def _validate_ledger_input(fields: dict[str, Any]) -> None:
+    """账目只接受账本字段，通用存储元数据由服务层补齐。"""
+    invalid = fields.keys() - LEDGER_FIELDS
+    if invalid:
+        raise ValueError(f"Unsupported ledger fields: {', '.join(sorted(invalid))}")
+
+
 def create_item(db: Database, owner_id: str, item_type: ItemType, fields: dict[str, Any]) -> Item:
     """新建一个条目，没写的字段取默认值。返回写入的内容。"""
 
     kind = item_type.value
+    if kind == "ledger":
+        _validate_ledger_input(fields)
     zone = TimezoneHelper.get_user_timezone(owner_id, db)
     now  = TimezoneHelper.now(zone)
     data = {
-        name: value for name, value in fields.items() if value is not None or name == "plan_date"
+        name: value
+        for name, value in fields.items()
+        if value is not None or name in {"plan_date", "transaction_type"}
     }
     _fill_defaults(db, owner_id, kind, data, now)
     stamp = now.astimezone(UTC).isoformat(timespec="seconds")
@@ -147,7 +155,9 @@ def create_item(db: Database, owner_id: str, item_type: ItemType, fields: dict[s
 def update_item(db: Database, item: Item, changes: dict[str, Any]) -> Item | None:
     """修改条目，受影响的字段一起更新，可以撤销。没有变化时返回 ``None``。"""
 
-    kind    = item.type.value
+    kind = item.type.value
+    if kind == "ledger":
+        _validate_ledger_input(changes)
     before  = item.to_dict()
     current = dict(before)
     changes = normalize_item_datetimes_for_storage(
@@ -155,8 +165,8 @@ def update_item(db: Database, item: Item, changes: dict[str, Any]) -> Item | Non
     )
     if kind == "event":
         _link_event_changes(current, changes)
-    elif kind == "ledger":
-        _link_ledger_changes(current, changes)
+    elif kind == "ledger" and "amount" in changes and "amount_cents" not in changes:
+        del current["amount_cents"]
     elif kind == "note":
         if "title" in changes and not str(changes["title"] or "").strip():
             changes["title"] = derive_title(str(changes.get("content", current["content"])))
@@ -212,23 +222,6 @@ def _link_event_changes(current: dict[str, Any], changes: dict[str, Any]) -> Non
         current["reminder_rules"] = derive_reminder_rules(
             current["start_time"], current["remind_times"]
         )
-
-
-def _link_ledger_changes(current: dict[str, Any], changes: dict[str, Any]) -> None:
-    """转账和收支互换时，换掉不再适用的分类和转入账户。备注同时写进正文，才能被搜索到。"""
-
-    if "remark" in changes:
-        changes["content"] = changes["remark"]
-    if "amount" in changes and "amount_cents" not in changes:
-        del current["amount_cents"]
-    was_transfer = current["transaction_type"] == "transfer"
-    is_transfer  = (changes.get("transaction_type") or current["transaction_type"]) == "transfer"
-    if not is_transfer:
-        if str(changes.get("counter_account_name") or "").strip():
-            raise ValueError("只有转账账目可以设置转入账户")
-        current["counter_account_name"] = ""
-    if was_transfer != is_transfer:
-        current["ledger_category"] = "转账" if is_transfer else "其他"
 
 
 # ──────────────────── 笔记引用 ────────────────────

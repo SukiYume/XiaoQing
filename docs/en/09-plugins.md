@@ -132,7 +132,7 @@ Aliases, the replies to each command, and the accepted secret paths and values a
 
 ### `pendo`: Personal time and information management
 
-Keep track of events, tasks, notes, journals, and accounts in chat. Pendo reminds you when something is due, and you can search, import, and export your data. Use the web console when you want to organize everything, a Scriptable widget for a quick look on your iPhone, or subscribe to your events in the system calendar. Everyone can use Pendo, but its commands work only in private chat. Each user's data is kept separate.
+Keep track of events, tasks, notes, journals, income, and expenses in chat. Pendo reminds you when something is due, and you can search, import, and export your data. Use the web console when you want to organize everything, a Scriptable widget for a quick look on your iPhone, or subscribe to your events in the system calendar. Everyone can use Pendo, but its commands work only in private chat. Each user's data is kept separate.
 
 Send `/pendo` to see the modules, and `/pendo help event` to see the commands of the event module. Other modules work the same way. `/日程`, `/待办`, and `/日记` are shortcuts for `/pendo event`, `/pendo todo`, and `/pendo diary`. Try these:
 
@@ -141,7 +141,7 @@ Send `/pendo` to see the modules, and `/pendo help event` to see the commands of
 /pendo todo add 写周报 plan:2030-05-01 cat:工作 p:2
 /pendo note add title:会议纪要 content 讨论部署方案 cat:工作 #复盘
 /pendo diary add 今天完成了项目复盘 mood:happy score:8
-/pendo ledger quick 35.5 午饭 cat:餐饮 account:微信
+/pendo ledger quick 35.5 午饭 cat:餐饮
 /pendo search 组会 type=event range=last30d
 /pendo web token
 /pendo undo
@@ -153,7 +153,7 @@ When a command succeeds, XiaoQing shows what she saved and its 8-character ID. U
 - Reminders go to the private chat of your primary account. If you don't confirm one, Pendo sends it again every 5 minutes, up to 3 more times. Quiet hours are 23:00 to 07:00 by default. Ordinary reminders wait until they end, and reminders for important items still arrive. Use `/pendo confirm <id>` to confirm a reminder.
 - You can undo a deletion or edit with `/pendo undo` for 5 minutes. Deleting an event collection, or all tasks or notes in a category, has no confirmation step, so check what you are deleting first.
 - Journal text is not sent to external AI by default. Send `/pendo settings ai_consent on` to allow it. This setting covers only journals. Natural-language parsing of events and similar text may use the external AI you have configured.
-- Accounts are totaled per currency, and Pendo does not convert exchange rates.
+- The ledger stores amounts in integer cents and displays totals in yuan (¥).
 - When several accounts are linked, they share one set of data, which belongs to the primary account.
 - Due events, tasks, and the daily briefing are also offered to XiaoQing, who may bring them up in private chat. Without `xiaoqing_companion`, reminders and briefings are still sent directly.
 - In the web console, a one-time login code is valid for 7 days and works once, and the browser session lasts 7 days after login. Don't share your login code, Widget Token, or calendar subscription link. Anyone who has one can read your events. If a token leaks, send `/pendo web widget-revoke` to revoke it.

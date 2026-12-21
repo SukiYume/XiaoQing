@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, Self, cast
 
@@ -20,7 +20,6 @@ from ..config import LEDGER_EXPENSE_CATEGORIES, LEDGER_INCOME_CATEGORIES, PendoC
 from ..core.router import help_section
 from ..core.types import CommandMessage
 from ..models.item import ItemType, LedgerItem
-from ..utils.currency import currency_label, group_by_currency
 from ..utils.db_ops import DbOpsMixin
 from ..utils.error_handlers import validation_details
 from ..utils.formatters import (
@@ -28,6 +27,7 @@ from ..utils.formatters import (
     TRANSACTION_TYPE_LABELS,
     ItemFormatter,
     ListPage,
+    summarize_ledger,
 )
 from ..utils.time_utils import (
     CALENDAR_KEYWORDS,
@@ -36,9 +36,6 @@ from ..utils.time_utils import (
     parse_time_range,
 )
 from ..utils.validators import (
-    LEDGER_DEFAULT_ACCOUNT,
-    MAX_LEDGER_ACCOUNT_CHARS,
-    MAX_LEDGER_MERCHANT_CHARS,
     MAX_TITLE_CHARS,
     ledger_amount_to_cents,
     parse_ledger_transaction_type,
@@ -52,39 +49,25 @@ _CATEGORY_PHRASE = re.compile(r"(.+?)(?:类(?:收入|支出|消费)?|收入|支�
 class LedgerRecord(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
-    amount_cents: int = Field(
-        gt=0, description="金额的最小货币单位，人民币为分。例如99.47元填9947。"
-    )
-    title: str = Field(
+    amount_cents: int = Field(gt=0, description="金额以分为单位。例如 99.47 元填 9947。")
+    title       : str = Field(
         min_length  = 1,
         max_length  = MAX_TITLE_CHARS,
-        description = "交易对象或用途，保留原词；分类、账户分别填写独立字段。",
+        description = "账目摘要，保留交易对象或用途的原词。",
     )
-    transaction_type: Literal["expense", "income", "transfer"] = "expense"
-    category        : str                                      = Field(
+    transaction_type: Literal["expense", "income"] = "expense"
+    category        : str                          = Field(
         default="", description="分类名称；收支类型单独用transaction_type填写。留空采用其他。"
     )
-    account      : str = Field(default="", description=f"账户名称。留空采用{LEDGER_DEFAULT_ACCOUNT}。")
     category_from: str = Field(
         default="", description="用户要求沿用历史分类时填写已查询到的账目ID，category留空。"
     )
-    account_from: str = Field(
-        default="", description="用户要求沿用历史账户时填写已查询到的账目ID，account留空。"
-    )
-    to_account: str = Field(default="", description="转账的转入账户，转账时必填。")
-    merchant  : str = Field(default="", description="明确提供的商户，可留空。")
-    date      : str = Field(default="", description="YYYY-MM-DD，留空采用用户当地今天。")
-    currency  : str = Field(default="CNY", description="币种代码，例如CNY、USD。")
-    remark    : str = ""
+    date: str = Field(default="", description="YYYY-MM-DD，留空采用用户当地今天。")
 
     @model_validator(mode="after")
     def check_fields(self) -> Self:
-        if self.transaction_type == "transfer" and not self.to_account:
-            raise ValueError("转账需要填写转入账户 to_account，本次没有保存账目。")
-        if self.category_from and self.category or self.account_from and self.account:
-            raise ValueError(
-                "字段值与历史来源分别选用一种：category/category_from，account/account_from。"
-            )
+        if self.category_from and self.category:
+            raise ValueError("category 和 category_from 只能填写一个。")
         # “餐饮类支出”“工资收入”这类写法归到已有分类，不另建一个分类。
         phrase = _CATEGORY_PHRASE.fullmatch(self.category)
         if phrase and phrase[1] in _CATEGORIES:
@@ -100,45 +83,25 @@ _CATEGORY_ICONS: Final = {
     str(category["name"]): str(category["icon"])
     for category in LEDGER_EXPENSE_CATEGORIES + LEDGER_INCOME_CATEGORIES
 }
-_TRANSACTION_TYPE_ICONS: Final = {"income": "💰", "expense": "💸", "transfer": "🔁"}
+_TRANSACTION_TYPE_ICONS: Final = {"income": "💰", "expense": "💸"}
 # 交互记账里表示“用默认值/跳过这一步”的输入。
 _SKIP_WORDS: Final = frozenset({"0", "跳过", "默认"})
-_SKIP_MERCHANT_WORDS: Final = _SKIP_WORDS | {"无", "-"}
-_SKIP_ACCOUNT_WORDS: Final = _SKIP_WORDS | {LEDGER_DEFAULT_ACCOUNT}
-_COMMON_LEDGER_ACCOUNTS: Final = (LEDGER_DEFAULT_ACCOUNT, "微信", "支付宝", "银行卡", "信用卡")
-_FIELD_RE: Final = re.compile(r'(?<!\S)(?P<key>[A-Za-z_]{2,}):(?!//)(?P<value>"[^"]*"|“[^”]*”|\S+)')
+_FIELD_RE: Final = re.compile(r'(?<!\S)(?P<key>[A-Za-z_]{2,}):(?!//)(?P<value>"[^"]*"|“[^”]*”|\S*)')
 # 记账和改账的字段名 → 账目字段；一个账目字段的几个写法里，靠前的写法优先
 _LEDGER_FIELD_ALIASES: Final = {
     "cat"     : "ledger_category",
     "category": "ledger_category",
     "date"    : "ledger_date",
-    "account" : "account_name",
-    "from"    : "account_name",
-    "to"      : "counter_account_name",
-    "counter" : "counter_account_name",
-    "merchant": "merchant",
-    "payee"   : "merchant",
-    "remark"  : "remark",
-    "currency": "currency",
 }
-_QUICK_LEDGER_FIELDS: Final = frozenset(_LEDGER_FIELD_ALIASES) | {"type"}
-_LIST_LEDGER_FIELDS : Final = frozenset(
-    {"page", "type", "account", "to", "merchant", "cat", "amount"}
-)
+_QUICK_LEDGER_FIELDS  : Final = frozenset(_LEDGER_FIELD_ALIASES) | {"type"}
+_LIST_LEDGER_FIELDS   : Final = frozenset({"page", "type", "cat", "amount"})
 _EDIT_LEDGER_FIELD_MAP: Final = {"amount": "amount", "title": "title", **_LEDGER_FIELD_ALIASES}
 _EDIT_LEDGER_FIELDS   : Final = frozenset(_EDIT_LEDGER_FIELD_MAP) | {"type"}
-_NONEMPTY_EDIT_FIELDS : Final = frozenset(
-    {"amount", "cat", "category", "date", "account", "from", "currency", "type"}
-)
-_EDIT_LEDGER_LABELS: Final = {
-    "title"               : "摘要",
-    "ledger_category"     : "分类",
-    "ledger_date"         : "日期",
-    "account_name"        : "账户",
-    "counter_account_name": "转入",
-    "merchant"            : "商户",
-    "remark"              : "备注",
-    "currency"            : "币种",
+_NONEMPTY_EDIT_FIELDS : Final = frozenset({"amount", "cat", "category", "date", "type"})
+_EDIT_LEDGER_LABELS   : Final = {
+    "title"          : "摘要",
+    "ledger_category": "分类",
+    "ledger_date"    : "日期",
 }
 
 
@@ -152,34 +115,12 @@ class LedgerListFilters:
     page            : int        = 1
     transaction_type: str | None = None
     category        : str | None = None
-    account         : str | None = None
-    counter_account : str | None = None
-    merchant        : str | None = None
     amount_min_cents: int | None = None
     amount_max_cents: int | None = None
 
 
-@dataclass(slots=True)
-class LedgerTotals:
-    """账目汇总；所有计算使用整数分，避免浮点累计误差。"""
-
-    income_cents       : int = 0
-    expense_cents      : int = 0
-    transfer_cents     : int = 0
-    income_by_category : dict[str, int] = field(default_factory=dict)
-    expense_by_category: dict[str, int] = field(default_factory=dict)
-
-
 def _get_category_icon(name: str) -> str:
     return _CATEGORY_ICONS.get(name, "📌")
-
-
-def _account_text(item: LedgerItem) -> str:
-    """账户展示：转账显示“转出 → 转入”，其余只显示账户。"""
-
-    if item.transaction_type == "transfer":
-        return f"{item.account_name} → {item.counter_account_name}"
-    return item.account_name
 
 
 def _collect_fields(
@@ -238,7 +179,7 @@ def _tokenize_outside_quotes(text: str) -> tuple[list[tuple[str, bool]], dict[st
     """按引号边界切分快速记账输入，返回 (词, 是否来自引号) 序列与引号外的字段参数。
 
     字段参数和交易类型词只在引号外识别：``30 "Dinner in Paris"`` 的描述原样保留，
-    引号里的 ``account:cash``、``--`` 这类文本也不会被当成参数。
+    引号里的 ``cat:餐饮``、``--`` 这类文本也不会被当成参数。
     """
 
     quoted = _quoted_description_spans(text)
@@ -329,28 +270,19 @@ class LedgerHandler(DbOpsMixin):
             record = LedgerRecord.model_validate(payload)
         except ValidationError as exc:
             return {"status": "error", "message": "❌ 记账字段校验失败：" + validation_details(exc)}
-        for source_id, field_name, attribute in (
-            (record.category_from, "category", "ledger_category"),
-            (record.account_from, "account", "account_name"),
-        ):
-            if source_id:
-                source = await self._typed_item(source_id, user_id, LedgerItem)
-                if isinstance(source, dict):
-                    return source
-                setattr(record, field_name, getattr(source, attribute))
+        if record.category_from:
+            source = await self._typed_item(record.category_from, user_id, LedgerItem)
+            if isinstance(source, dict):
+                return source
+            record.category = source.ledger_category
         return await self._save_ledger_item(
             user_id,
             {
-                "amount_cents"        : record.amount_cents,
-                "title"               : record.title,
-                "transaction_type"    : record.transaction_type,
-                "ledger_category"     : record.category or None,
-                "account_name"        : record.account or None,
-                "counter_account_name": record.to_account or None,
-                "merchant"            : record.merchant,
-                "ledger_date"         : record.date,
-                "currency"            : record.currency,
-                "remark"              : record.remark,
+                "amount_cents"    : record.amount_cents,
+                "title"           : record.title,
+                "transaction_type": record.transaction_type,
+                "ledger_category" : record.category or None,
+                "ledger_date"     : record.date,
             },
         )
 
@@ -372,8 +304,8 @@ class LedgerHandler(DbOpsMixin):
             "message": (
                 "📝 开始记账，请先输入金额：\n\n"
                 "例如：28.5 / ¥88 / 1,200\n"
-                "后面只需要输入描述，类型、账户和分类可直接选数字。\n\n"
-                "💡 如果想一条命令完成，也可以用：/pendo ledger add 28.5 午饭 cat:餐饮 account:微信\n"
+                "后面只需要输入描述，类型和分类可直接选数字。\n\n"
+                "💡 如果想一条命令完成，也可以用：/pendo ledger add 28.5 午饭 cat:餐饮\n"
                 '💡 输入"退出"可取消'
             ),
         }
@@ -386,15 +318,12 @@ class LedgerHandler(DbOpsMixin):
         # 复制一份：保存失败时会话里的草稿保持原样。
         data = dict(session.get("data"))
         text = text.strip()
-        if step == "merchant":
-            return await self._step_merchant(user_id, text, data, context)
+        if step == "category":
+            return await self._step_category(user_id, text, data, context)
         steps = {
             "amount"          : self._step_amount,
             "description"     : self._step_description,
             "transaction_type": self._step_transaction_type,
-            "account"         : self._step_account,
-            "counter_account" : self._step_counter_account,
-            "category"        : self._step_category,
         }
         return steps[step](text, data, session)
 
@@ -426,78 +355,31 @@ class LedgerHandler(DbOpsMixin):
         session.set("data", data)
         session.set("step", "transaction_type")
         return {
-            "status": "success",
-            "message": (
-                "📌 请选择收支类型：\n\n"
-                "1️⃣ 支出\n"
-                "2️⃣ 收入\n"
-                "3️⃣ 转账\n\n"
-                '(输入 1/2/3，或直接输入"支出"/"收入"/"转账")'
-            ),
+            "status" : "success",
+            "message": "📌 请选择收支类型\n\n1️⃣ 支出\n2️⃣ 收入\n\n输入编号或收支类型。",
         }
 
     def _step_transaction_type(
         self, text: str, data: dict[str, Any], session: Session
     ) -> CommandMessage:
-        """步骤3: 选择交易类型"""
-        parsed_type = parse_ledger_transaction_type(text)
-        if text == "1":
-            parsed_type = "expense"
-        elif text == "2":
-            parsed_type = "income"
-        elif text == "3":
-            parsed_type = "transfer"
+        """步骤 3，选择收支方向。"""
+        kind = {"1": "expense", "2": "income"}.get(text) or parse_ledger_transaction_type(text)
+        if kind is None:
+            return {"status": "info", "message": "请输入 1（支出）或 2（收入）"}
 
-        if parsed_type is not None:
-            data["transaction_type"] = parsed_type
-        else:
-            return {"status": "info", "message": "请输入 1(支出)、2(收入) 或 3(转账)"}
-
+        data["transaction_type"] = kind
         session.set("data", data)
-        session.set("step", "account")
-        return {"status": "success", "message": self._build_account_prompt(default_allowed=True)}
-
-    def _step_account(self, text: str, data: dict[str, Any], session: Session) -> CommandMessage:
-        """步骤4: 输入账户。"""
-        account, error = self._parse_account_choice(text, default_allowed=True)
-        if error:
-            return {"status": "info", "message": error}
-        data["account_name"] = account
-        session.set("data", data)
-
-        if data.get("transaction_type") == "transfer":
-            session.set("step", "counter_account")
-            return {
-                "status" : "success",
-                "message": self._build_account_prompt(
-                    default_allowed=False, title="➡️ 请选择转入账户（必须和转出账户不同）："
-                ),
-            }
-
         session.set("step", "category")
         return {
             "status" : "success",
             "message": self._build_category_prompt(data["transaction_type"]),
         }
 
-    def _step_counter_account(
-        self, text: str, data: dict[str, Any], session: Session
+    async def _step_category(
+        self, user_id: str, text: str, data: dict[str, Any], context: PluginContextProtocol
     ) -> CommandMessage:
-        """步骤5（转账）: 输入转入账户。"""
-        counter, error = self._parse_account_choice(text, default_allowed=False)
-        if error:
-            return {"status": "info", "message": error}
-        if counter == data.get("account_name"):
-            return {"status": "info", "message": "❌ 转入账户不能和转出账户相同，请重新输入："}
-        data["counter_account_name"] = counter
-        data["ledger_category"]      = "转账"
-        session.set("data", data)
-        session.set("step", "merchant")
-        return {"status": "success", "message": "🏷️ 请输入商户/对方（可输入 0 或 跳过）："}
-
-    def _step_category(self, text: str, data: dict[str, Any], session: Session) -> CommandMessage:
-        """步骤5（收支）: 选择分类"""
-        tx_type    = data.get("transaction_type", "expense")
+        """步骤 4，选定分类后保存，保存失败时保留草稿。"""
+        tx_type    = data["transaction_type"]
         categories = LEDGER_EXPENSE_CATEGORIES if tx_type == "expense" else LEDGER_INCOME_CATEGORIES
 
         value                     = text.strip()
@@ -519,29 +401,10 @@ class LedgerHandler(DbOpsMixin):
         if not category_name:
             return {"status": "info", "message": "❌ 无效的分类，请输入编号或分类名："}
 
+        # 所有者始终取当前会话身份，草稿只提供账目字段。
+        data.pop("owner_id", None)
         data["ledger_category"] = category_name
-        session.set("data", data)
-        session.set("step", "merchant")
-        return {"status": "success", "message": "🏷️ 请输入商户/对方（可输入 0 或 跳过）："}
-
-    async def _step_merchant(
-        self,
-        user_id: str,
-        text: str,
-        data: dict[str, Any],
-        context: PluginContextProtocol,
-    ) -> CommandMessage:
-        """最后一步: 输入商户/对方并保存。"""
-        merchant = text.strip()
-        if len(merchant) > MAX_LEDGER_MERCHANT_CHARS:
-            return {
-                "status" : "info",
-                "message": f"❌ 商户不能超过 {MAX_LEDGER_MERCHANT_CHARS} 个字符，请重新输入：",
-            }
-        if merchant and merchant not in _SKIP_MERCHANT_WORDS:
-            data["merchant"] = merchant
-        # 先校验并持久化，成功后再结束会话：校验或保存失败时草稿保留，用户只需改有问题的字段。
-        result = await self._save_ledger_item(user_id, data)
+        result                  = await self._save_ledger_item(user_id, data)
         if result.get("status") == "success":
             await context.end_session()
         else:
@@ -551,7 +414,7 @@ class LedgerHandler(DbOpsMixin):
                 "status": "info",
                 "message": (
                     f"{result.get('message', '')}\n\n"
-                    '草稿已保留，可以重新输入商户；输入"退出"放弃本次记账。'
+                    '草稿已保留，可以重新输入分类。输入"退出"放弃本次记账。'
                 ),
             }
         return result
@@ -572,36 +435,6 @@ class LedgerHandler(DbOpsMixin):
         lines.append("\n(输入编号或分类名)")
         return "\n".join(lines)
 
-    @staticmethod
-    def _build_account_prompt(default_allowed: bool, title: str = "🏦 请选择账户/钱包：") -> str:
-        lines = [title, ""]
-        if default_allowed:
-            lines.append(f"0. {LEDGER_DEFAULT_ACCOUNT}（默认）")
-        for index, account in enumerate(_COMMON_LEDGER_ACCOUNTS, 1):
-            lines.append(f"{index}. {account}")
-        lines.append("\n(输入编号，或直接输入自定义账户名)")
-        return "\n".join(lines)
-
-    @staticmethod
-    def _parse_account_choice(text: str, default_allowed: bool) -> tuple[str, str | None]:
-        value = text.strip()
-        if default_allowed and (not value or value in _SKIP_ACCOUNT_WORDS):
-            return LEDGER_DEFAULT_ACCOUNT, None
-        if not value or value in _SKIP_WORDS:
-            return "", "❌ 转账必须填写转入账户，可输入编号或账户名："
-
-        try:
-            index = int(value)
-        except ValueError:
-            # 在账户这一步就校验长度：到最后一步才失败会让用户重填全部字段。
-            if len(value) > MAX_LEDGER_ACCOUNT_CHARS:
-                return "", f"❌ 账户名不能超过 {MAX_LEDGER_ACCOUNT_CHARS} 个字符，请重新输入："
-            return value, None
-
-        if 1 <= index <= len(_COMMON_LEDGER_ACCOUNTS):
-            return _COMMON_LEDGER_ACCOUNTS[index - 1], None
-        return "", "❌ 无效账户编号，请输入列表编号或账户名："
-
     async def _save_ledger_item(self, user_id: str, data: dict[str, Any]) -> CommandMessage:
         """保存记账条目"""
         try:
@@ -609,15 +442,11 @@ class LedgerHandler(DbOpsMixin):
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
-        account_line  = f"🏦 账户：{_account_text(item)}"
-        merchant_line = f"🏷️ 商户：{item.merchant}\n" if item.merchant else ""
-        message       = (
+        message = (
             f"✅ 记账成功！\n\n"
-            f"{_TRANSACTION_TYPE_ICONS[item.transaction_type]} {TRANSACTION_TYPE_LABELS[item.transaction_type]} {currency_label(item.currency)}{item.amount:.2f}\n"
+            f"{_TRANSACTION_TYPE_ICONS[item.transaction_type]} {TRANSACTION_TYPE_LABELS[item.transaction_type]} ¥{_format_cents(item.amount_cents)}\n"
             f"{_get_category_icon(item.ledger_category)} 分类：{item.ledger_category}\n"
-            f"{account_line}\n"
             f"📝 摘要：{item.title}\n"
-            f"{merchant_line}"
             f"📅 日期：{item.ledger_date}\n"
             f"🔖 ID：{item.display_id}"
         )
@@ -629,8 +458,8 @@ class LedgerHandler(DbOpsMixin):
     async def quick_add(self, user_id: str, text: str) -> CommandMessage:
         """快速记账
 
-        格式: /pendo ledger quick <金额> <描述> [cat:分类] [in|out|transfer] [account:账户] [to:账户]
-        默认为支出；引号外写 in 为收入、out 为支出、transfer 为转账，也可以用 type:xxx 指定
+        格式: /pendo ledger quick <金额> <描述> [cat:分类] [in|out] [date:YYYY-MM-DD]
+        默认记支出。用 in 或 out 标记方向，也可以写 type:income 或 type:expense。
         """
         data, error = self._parse_quick_ledger_data(text)
         if error:
@@ -642,8 +471,7 @@ class LedgerHandler(DbOpsMixin):
     def _parse_quick_ledger_data(text: str) -> tuple[dict[str, Any], str | None]:
         if not text:
             return {}, (
-                "❌ 用法: /pendo ledger quick <金额> <描述> "
-                "[cat:分类] [in|out|transfer] [account:账户] [to:账户]"
+                "❌ 用法: /pendo ledger quick <金额> <描述> [cat:分类] [in|out] [date:YYYY-MM-DD]"
             )
 
         try:
@@ -663,7 +491,7 @@ class LedgerHandler(DbOpsMixin):
         remaining_tokens: list[str] = []
         bare_types      : set[str]  = set()
         for token, quoted in tokens:
-            # 类型词只在引号外识别；引号内的 in/out/transfer/收入 属于描述。
+            # 类型词只在引号外识别；引号内的 in/out/收入 属于描述。
             parsed_type = (
                 parse_ledger_transaction_type(token) if raw_type is None and not quoted else None
             )
@@ -731,11 +559,8 @@ class LedgerHandler(DbOpsMixin):
         unknown_fields = sorted(fields.keys() - _LIST_LEDGER_FIELDS)
         if unknown_fields:
             raise ValueError(f"不支持的筛选字段: {', '.join(unknown_fields)}")
-        empty_fields = sorted(
-            key for key in ("account", "to", "merchant", "cat") if key in fields and not fields[key]
-        )
-        if empty_fields:
-            raise ValueError(f"筛选字段不能为空: {', '.join(empty_fields)}")
+        if "cat" in fields and not fields["cat"]:
+            raise ValueError("筛选字段不能为空: cat")
 
         tokens     = residual.split()
         flags      = {token.lower() for token in tokens}
@@ -755,9 +580,6 @@ class LedgerHandler(DbOpsMixin):
             page             = parse_page(fields.get("page", "1")),
             transaction_type = transaction_type,
             category         = fields.get("cat"),
-            account          = fields.get("account"),
-            counter_account  = fields.get("to"),
-            merchant         = fields.get("merchant"),
             amount_min_cents = amount_min,
             amount_max_cents = amount_max,
         )
@@ -787,16 +609,6 @@ class LedgerHandler(DbOpsMixin):
             items = [item for item in items if item.transaction_type == filters.transaction_type]
         if filters.category:
             items = [item for item in items if item.ledger_category == filters.category]
-        if filters.account:
-            items = [
-                item
-                for item in items
-                if filters.account in {item.account_name, item.counter_account_name}
-            ]
-        if filters.counter_account:
-            items = [item for item in items if item.counter_account_name == filters.counter_account]
-        if filters.merchant:
-            items = [item for item in items if item.merchant == filters.merchant]
         if filters.amount_min_cents is not None:
             items = [item for item in items if item.amount_cents >= filters.amount_min_cents]
         if filters.amount_max_cents is not None:
@@ -810,12 +622,6 @@ class LedgerHandler(DbOpsMixin):
             labels.append(TRANSACTION_TYPE_LABELS[filters.transaction_type])
         if filters.category:
             labels.append(f"分类:{filters.category}")
-        if filters.account:
-            labels.append(f"账户:{filters.account}")
-        if filters.counter_account:
-            labels.append(f"转入:{filters.counter_account}")
-        if filters.merchant:
-            labels.append(f"商户:{filters.merchant}")
         if filters.amount_min_cents is not None and filters.amount_max_cents is not None:
             labels.append(
                 f"金额 {_format_filter_cents(filters.amount_min_cents)}"
@@ -826,60 +632,38 @@ class LedgerHandler(DbOpsMixin):
         return f" [{', '.join(labels)}]" if labels else ""
 
     @staticmethod
-    def _summarize_items(items: list[LedgerItem]) -> LedgerTotals:
-        totals = LedgerTotals()
-        for item in items:
-            category = item.ledger_category
-            if item.transaction_type == "income":
-                totals.income_cents += item.amount_cents
-                totals.income_by_category[category] = (
-                    totals.income_by_category.get(category, 0) + item.amount_cents
-                )
-            elif item.transaction_type == "expense":
-                totals.expense_cents += item.amount_cents
-                totals.expense_by_category[category] = (
-                    totals.expense_by_category.get(category, 0) + item.amount_cents
-                )
-            elif item.transaction_type == "transfer":
-                totals.transfer_cents += item.amount_cents
-        return totals
-
-    @staticmethod
     def _format_list_item(item: LedgerItem) -> str:
         transaction_type = item.transaction_type
-        account_text     = _account_text(item)
-        merchant_text    = f" | 🏷️ {item.merchant}" if item.merchant else ""
         title_text       = f" {item.title}" if item.title else ""
         return (
             f"• {_TRANSACTION_TYPE_ICONS[transaction_type]} "
-            f"{TRANSACTION_SIGNS[transaction_type]}{currency_label(item.currency)}{_format_cents(item.amount_cents)}  "
+            f"{TRANSACTION_SIGNS[transaction_type]}¥{_format_cents(item.amount_cents)}  "
             f"{_get_category_icon(item.ledger_category)}{item.ledger_category}{title_text}\n"
-            f"  📅 {item.ledger_date or ''} | 🏦 {account_text}{merchant_text} | "
+            f"  📅 {item.ledger_date or ''} | "
             f"ID {item.display_id}"
         )
 
     @staticmethod
     def _format_category_maxima(items: list[LedgerItem]) -> str:
-        maxima: dict[tuple[str, str], LedgerItem] = {}
+        maxima: dict[str, LedgerItem] = {}
         for item in items:
             category = item.ledger_category
-            key      = (item.currency, category)
-            current  = maxima.get(key)
+            current  = maxima.get(category)
             if current is None or item.amount_cents > current.amount_cents:
-                maxima[key] = item
+                maxima[category] = item
         if not maxima:
             return ""
 
         lines = ["📊 各分类最大单笔"]
-        for (_code, category), item in sorted(
-            maxima.items(), key=lambda pair: (pair[0][0], -pair[1].amount_cents, pair[0][1])
+        for category, item in sorted(
+            maxima.items(), key=lambda pair: (-pair[1].amount_cents, pair[0])
         ):
             transaction_type = item.transaction_type
             title_text       = f" {item.title}" if item.title else ""
             lines.append(
                 f"  • {_get_category_icon(category)}{category}: "
                 f"{_TRANSACTION_TYPE_ICONS[transaction_type]}"
-                f"{TRANSACTION_SIGNS[transaction_type]}{currency_label(item.currency)}{_format_cents(item.amount_cents)}"
+                f"{TRANSACTION_SIGNS[transaction_type]}¥{_format_cents(item.amount_cents)}"
                 f"{title_text} ({item.ledger_date or ''})"
             )
         return "\n".join(lines)
@@ -898,8 +682,7 @@ class LedgerHandler(DbOpsMixin):
         - /pendo ledger list 2026-03-01..2026-03-15 -> 范围
 
         过滤参数 (可组合使用):
-        - type:expense/income/transfer          -> 按交易类型筛选
-        - account:账户 / to:账户 / merchant:商户 -> 按账户/对方账户/商户筛选
+        - type:expense/income                   -> 按交易类型筛选
         - cat:分类名                             -> 按分类筛选
         - amount:N                              -> 金额 >= N
         - amount:N..M                           -> 金额在 N 到 M 之间
@@ -942,16 +725,11 @@ class LedgerHandler(DbOpsMixin):
         if not display_items and filters.page > 1:
             return {"status": "error", "message": f"❌ 第 {filters.page} 页没有账目"}
 
-        currency_totals = []
-        for code, rows in group_by_currency(items).items():
-            totals = self._summarize_items(rows)
-            label  = currency_label(code)
-            currency_totals.append(
-                f"💸 支出 {label}{_format_cents(totals.expense_cents)} | "
-                f"💰 收入 {label}{_format_cents(totals.income_cents)} | "
-                f"🔁 转账 {label}{_format_cents(totals.transfer_cents)}"
-            )
-        totals_text     = "\n".join(currency_totals)
+        totals      = summarize_ledger(items)
+        totals_text = (
+            f"💸 支出 ¥{_format_cents(totals.expense_cents)} | "
+            f"💰 收入 ¥{_format_cents(totals.income_cents)}"
+        )
         formatted_items = "\n\n".join(self._format_list_item(item) for item in display_items)
         message         = (
             f"💰 {range_label}账目{filter_suffix}\n"
@@ -1006,27 +784,20 @@ class LedgerHandler(DbOpsMixin):
             return item
         zone = await self._user_zone(user_id)
 
-        tx_type      = item.transaction_type
-        icon         = _TRANSACTION_TYPE_ICONS[tx_type]
-        cat_icon     = _get_category_icon(item.ledger_category)
-        account_text = _account_text(item)
+        tx_type  = item.transaction_type
+        icon     = _TRANSACTION_TYPE_ICONS[tx_type]
+        cat_icon = _get_category_icon(item.ledger_category)
 
         message = (
             f"💰 账目详情\n\n"
             f"{icon} {TRANSACTION_TYPE_LABELS[tx_type]} "
-            f"{currency_label(item.currency)}{_format_cents(item.amount_cents)} {item.currency}\n"
+            f"¥{_format_cents(item.amount_cents)}\n"
             f"{cat_icon} 分类：{item.ledger_category}\n"
-            f"🏦 账户：{account_text}\n"
             f"📝 描述：{item.title or '无'}\n"
             f"📅 日期：{item.ledger_date or '未知'}\n"
             f"🔖 ID：{item.display_id}\n"
             f"⏰ 创建：{ItemFormatter.format_datetime(item.created_at, tz=zone)}"
         )
-
-        if item.merchant:
-            message += f"\n🏷️ 商户：{item.merchant}"
-        if item.remark:
-            message += f"\n💬 备注：{item.remark}"
 
         return {"status": "success", "message": message}
 
@@ -1071,7 +842,7 @@ class LedgerHandler(DbOpsMixin):
         if after.transaction_type != before.transaction_type:
             labels.append(f"类型 → {TRANSACTION_TYPE_LABELS[after.transaction_type]}")
         if after.amount_cents != before.amount_cents:
-            labels.append(f"金额 → {currency_label(after.currency)}{after.amount:.2f}")
+            labels.append(f"金额 → ¥{_format_cents(after.amount_cents)}")
         for name, label in _EDIT_LEDGER_LABELS.items():
             if getattr(after, name) != getattr(before, name):
                 labels.append(f"{label} → {getattr(after, name)}")
@@ -1082,7 +853,7 @@ class LedgerHandler(DbOpsMixin):
     async def edit_ledger(self, user_id: str, args: str) -> CommandMessage:
         """编辑账目
 
-        格式: /pendo ledger edit <id> [amount:金额] [title:描述] [cat:分类] [type:expense/income/transfer] [account:账户] [to:账户] [merchant:商户] [date:日期] [remark:备注] [currency:CNY]
+        格式: /pendo ledger edit <id> [amount:金额] [title:描述] [cat:分类] [type:expense/income] [date:日期]
         所有字段均通过 key:value 显式指定
         """
         parts = args.split(maxsplit=1)
@@ -1095,11 +866,8 @@ class LedgerHandler(DbOpsMixin):
                     "• amount:金额 - 修改金额\n"
                     "• title:描述 - 修改描述\n"
                     "• cat:分类 - 修改分类\n"
-                    "• type:expense/income/transfer - 修改交易类型\n"
-                    "• account:账户 / to:账户 - 修改账户/转入账户\n"
-                    "• merchant:商户 - 修改商户\n"
+                    "• type:expense/income - 修改交易类型\n"
                     "• date:YYYY-MM-DD - 修改日期\n"
-                    "• remark:备注 / currency:CNY - 修改备注或币种\n\n"
                     "示例: /pendo ledger edit abc123 amount:50 cat:交通"
                 ),
             }
@@ -1149,15 +917,13 @@ class LedgerHandler(DbOpsMixin):
             "status": "success",
             "message": (
                 f"🗑️ 已删除: {TRANSACTION_TYPE_LABELS[item.transaction_type]} "
-                f"{currency_label(item.currency)}{_format_cents(item.amount_cents)} {item.title or ''}\n\n"
+                f"¥{_format_cents(item.amount_cents)} {item.title or ''}\n\n"
                 f"{PendoConfig.UNDO_HINT}"
             ),
         }
 
     @staticmethod
-    def _format_category_breakdown(
-        title: str, amounts: dict[str, int], total_cents: int, label: str
-    ) -> str:
+    def _format_category_breakdown(title: str, amounts: dict[str, int], total_cents: int) -> str:
         if not amounts:
             return ""
         lines = [title]
@@ -1167,7 +933,7 @@ class LedgerHandler(DbOpsMixin):
             percentage = amount_cents / total_cents * 100 if total_cents else 0.0
             lines.append(
                 f"  {index}. {_get_category_icon(category)} {category}  "
-                f"{label}{_format_cents(amount_cents)} ({percentage:.1f}%)"
+                f"¥{_format_cents(amount_cents)} ({percentage:.1f}%)"
             )
         return "\n".join(lines)
 
@@ -1186,50 +952,40 @@ class LedgerHandler(DbOpsMixin):
         if not items:
             return {"status": "success", "message": f"📊 {range_label}收支汇总\n\n暂无记录"}
 
-        groups  = group_by_currency(items)
-        message = "\n\n".join(
-            self._format_currency_summary(rows, range_label, code) for code, rows in groups.items()
-        )
-        return {"status": "success", "message": message}
-
-    def _format_currency_summary(self, items: list[LedgerItem], range_label: str, code: str) -> str:
-        """每段报告只统计一种币种，所有金额与分类保持同一单位。"""
-        label         = currency_label(code)
-        totals        = self._summarize_items(items)
+        totals        = summarize_ledger(items)
         balance_cents = totals.income_cents - totals.expense_cents
         balance_sign  = "+" if balance_cents >= 0 else ""
         message       = (
             f"📊 {range_label}收支汇总\n"
             f"━━━━━━━━━━━━━━━━━━\n"
-            f"💸 总支出: {label}{_format_cents(totals.expense_cents)}\n"
-            f"💰 总收入: {label}{_format_cents(totals.income_cents)}\n"
-            f"🔁 转账流量: {label}{_format_cents(totals.transfer_cents)}\n"
-            f"📊 结余: {balance_sign}{label}{_format_cents(balance_cents)}\n"
+            f"💸 总支出: ¥{_format_cents(totals.expense_cents)}\n"
+            f"💰 总收入: ¥{_format_cents(totals.income_cents)}\n"
+            f"📊 结余: {balance_sign}¥{_format_cents(balance_cents)}\n"
         )
 
         if totals.expense_by_category:
             top_category, top_cents = sorted(
                 totals.expense_by_category.items(), key=lambda pair: (-pair[1], pair[0])
             )[0]
-            message += f"📂 最大支出分类: {top_category} {label}{_format_cents(top_cents)}\n"
+            message += f"📂 最大支出分类: {top_category} ¥{_format_cents(top_cents)}\n"
         if totals.income_by_category:
             top_category, top_cents = sorted(
                 totals.income_by_category.items(), key=lambda pair: (-pair[1], pair[0])
             )[0]
-            message += f"📥 主要收入来源: {top_category} {label}{_format_cents(top_cents)}\n"
+            message += f"📥 主要收入来源: {top_category} ¥{_format_cents(top_cents)}\n"
 
         message += "━━━━━━━━━━━━━━━━━━\n"
         expense_breakdown = self._format_category_breakdown(
-            "📂 支出分类", totals.expense_by_category, totals.expense_cents, label
+            "📂 支出分类", totals.expense_by_category, totals.expense_cents
         )
         income_breakdown = self._format_category_breakdown(
-            "📂 收入分类", totals.income_by_category, totals.income_cents, label
+            "📂 收入分类", totals.income_by_category, totals.income_cents
         )
         message += "\n\n".join(
             breakdown for breakdown in (expense_breakdown, income_breakdown) if breakdown
         )
 
-        return message
+        return {"status": "success", "message": message}
 
     # 工具方法
 

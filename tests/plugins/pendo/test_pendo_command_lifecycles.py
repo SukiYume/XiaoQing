@@ -255,14 +255,13 @@ async def test_diary_analysis_uses_only_the_writers_current_consent(db):
 
 
 async def test_ledger_same_id_covers_every_edit_field_and_all_transaction_types(db):
-    """一条账目在同一 ID 上覆盖支出、转账、收入及全部可编辑字段。"""
+    """一条账目在同一 ID 上覆盖支出、收入及全部可编辑字段。"""
 
     owner   = "lifecycle-ledger"
     handler = LedgerHandler(db)
     created = await handler.handle(
         owner,
-        'add 35.50 "初始支出" type:expense cat:餐饮 account:微信 '
-        'merchant:"一号食堂" date:2035-04-02 remark:"午餐" currency:CNY',
+        'add 35.50 "初始支出" type:expense cat:餐饮 date:2035-04-02',
         pendo_context(),
     )
 
@@ -272,51 +271,36 @@ async def test_ledger_same_id_covers_every_edit_field_and_all_transaction_types(
     assert item.amount_cents == 3550
     assert item.transaction_type == "expense"
     assert item.ledger_category == "餐饮"
-    assert item.account_name == "微信"
-    assert item.counter_account_name == ""
-    assert item.merchant == "一号食堂"
     assert item.ledger_date == "2035-04-02"
-    assert item.remark == "午餐"
-    assert item.currency == "CNY"
 
     before_invalid = _snapshot(item)
     invalid        = await handler.handle(owner, f"edit {ledger_id} to:银行卡", pendo_context())
     assert invalid["status"] == "error"
     assert _snapshot(db.get_item(ledger_id, owner)) == before_invalid
 
-    to_transfer = await handler.handle(
+    edited = await handler.handle(
         owner,
-        f'edit {ledger_id} amount:99.99 title:"资金调拨" cat:转账 type:transfer '
-        'account:微信 to:银行卡 merchant:"本人" date:2035-04-03 '
-        'remark:"全字段修改" currency:CNY',
+        f'edit {ledger_id} amount:99.99 title:"交通补贴" cat:报销 type:income date:2035-04-03',
         pendo_context(),
     )
-    assert to_transfer["status"] == "success"
+    assert edited["status"] == "success"
     item = db.get_item(ledger_id, owner)
     assert item.amount_cents == 9999
-    assert item.title == "资金调拨"
-    assert item.transaction_type == "transfer"
-    assert item.ledger_category == "转账"
-    assert item.account_name == "微信"
-    assert item.counter_account_name == "银行卡"
-    assert item.merchant == "本人"
+    assert item.title == "交通补贴"
+    assert item.transaction_type == "income"
+    assert item.ledger_category == "报销"
     assert item.ledger_date == "2035-04-03"
-    assert item.remark == "全字段修改"
-    assert item.currency == "CNY"
 
-    to_income = await handler.handle(
-        owner, f"edit {ledger_id} type:income cat:工资 account:银行卡 merchant:单位", {}
-    )
-    assert to_income["status"] == "success"
+    recategorized = await handler.handle(owner, f"edit {ledger_id} cat:工资", {})
+    assert recategorized["status"] == "success"
     item = db.get_item(ledger_id, owner)
     assert item.transaction_type == "income"
     assert item.ledger_category == "工资"
-    assert item.counter_account_name == ""
 
     viewed = await handler.handle(owner, f"view {ledger_id}", pendo_context())
     assert viewed["status"] == "success"
     assert "99.99" in viewed["message"]
-    listed = await handler.handle(owner, "list 2035-04 type:income account:银行卡", pendo_context())
+    listed = await handler.handle(owner, "list 2035-04 type:income cat:工资", pendo_context())
     assert listed["status"] == "success"
     assert ledger_id[:8] in listed["message"]
     assert ledger_id not in listed["message"]
@@ -326,7 +310,6 @@ async def test_ledger_same_id_covers_every_edit_field_and_all_transaction_types(
     foreign_copy = {
         "title"        : "报销",
         "amount_cents" : 99,
-        "account_from" : ledger_id,
         "category_from": ledger_id,
     }
     with pytest.raises(ItemNotFoundException):
@@ -339,14 +322,14 @@ async def test_ledger_same_id_covers_every_edit_field_and_all_transaction_types(
     assert (await handle_undo("other", "", db))["status"] == "error"
     assert (await handle_undo(owner, "", db))["status"] == "success"
     restored = db.get_item(ledger_id, owner)
-    assert (restored.title, restored.amount_cents, restored.currency) == ("资金调拨", 9999, "CNY")
+    assert (restored.title, restored.amount_cents, restored.ledger_category) == (
+        "交通补贴",
+        9999,
+        "工资",
+    )
     history   = await handler.handle(owner, "record " + json.dumps(foreign_copy), pendo_context())
     inherited = db.get_item(history["item_id"], owner)
-    assert (inherited.amount_cents, inherited.ledger_category, inherited.account_name) == (
-        99,
-        restored.ledger_category,
-        restored.account_name,
-    )
+    assert (inherited.amount_cents, inherited.ledger_category) == (99, restored.ledger_category)
     invalid_cents = await handler.handle(
         owner, 'record {"title":"错误分值","amount_cents":true}', {}
     )
@@ -683,44 +666,35 @@ async def test_chat_command_projects_tasks_and_notes_into_owner_export(pendo_cha
     assert "时间预算" in exported and "申请观测时间" in exported and "其他人的内容" not in exported
 
 
-async def test_chat_command_books_expense_and_transfer_with_recoverable_inputs(pendo_chat, db):
+async def test_chat_command_books_expense_and_income_with_recoverable_inputs(pendo_chat, db):
     send, _context = pendo_chat
     await send("ledger add")
     # 夹在中间的无效输入都停在原来那一步，重新输入后继续。
-    for answer in ("-1", "28.50", "车票", "不确定", "1", "99", "2", "没有这个分类", "交通"):
+    for answer in ("-1", "28.50", "车票", "不确定", "1", "99", "没有这个分类"):
         await send(answer, followup=True)
     assert db.get_all_items("qq:1001", {"type": "ledger"}) == []
-    await send("售票处", followup=True)
+    await send("交通", followup=True)
     (expense,) = db.get_all_items("qq:1001", {"type": "ledger"})
     assert (expense.amount_cents, expense.title, expense.transaction_type) == (
         2850,
         "车票",
         "expense",
     )
-    assert (expense.account_name, expense.ledger_category, expense.merchant) == (
-        "微信",
-        "交通",
-        "售票处",
-    )
-    assert "售票处" in await send(f"ledger view {expense.display_id}")
-    assert "车票" in await send("ledger list month type:expense account:微信")
+    assert expense.ledger_category == "交通"
+    assert "交通" in await send(f"ledger view {expense.display_id}")
+    assert "车票" in await send("ledger list month type:expense cat:交通")
     assert "28.50" in await send("ledger summary month")
 
     await send("ledger add")
-    # 第二个 4 把转入账户选成了转出账户，要重新选。
-    for answer in ("100", "备用金", "3", "4", "4", "1", "跳过"):
+    for answer in ("100", "周末兼职", "3", "2", "兼职"):
         await send(answer, followup=True)
-    (transfer,) = [
-        item
-        for item in db.get_all_items("qq:1001", {"type": "ledger"})
-        if item.transaction_type == "transfer"
-    ]
-    assert (transfer.account_name, transfer.counter_account_name, transfer.amount_cents) == (
-        "银行卡",
-        "现金",
+    (income,) = db.get_all_items("qq:1001", {"type": "ledger", "transaction_type": "income"})
+    assert (income.title, income.ledger_category, income.amount_cents) == (
+        "周末兼职",
+        "兼职",
         10000,
     )
-    assert transfer.title in await send("ledger list month type:transfer")
+    assert income.title in await send("ledger list month type:income")
 
 
 async def test_chat_command_edits_a_series_reminder_without_losing_other_occurrences(

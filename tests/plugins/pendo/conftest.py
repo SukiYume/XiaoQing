@@ -30,21 +30,17 @@ def pendo_db(tmp_path: Path):
 
 
 @pytest.fixture
-def currency_db(db):
-    """为看板、统计与小组件提供独立的人民币和美元账目。"""
-
-    for currency, amount in [("CNY", 100), ("USD", 200)]:
+def ledger_db(db):
+    """同日的一笔收入和一笔支出。"""
+    for kind, amount in [("expense", 100), ("income", 200)]:
         insert_item(
             db,
             "owner",
             "ledger",
-            currency,
-            id               = currency,
-            currency         = currency,
+            kind,
             amount           = amount,
-            amount_cents     = amount * 100,
-            transaction_type = "expense",
-            ledger_category  = "餐饮",
+            transaction_type = kind,
+            ledger_category  = "餐饮" if kind == "expense" else "工资",
             ledger_date      = "2026-03-01",
         )
     return db

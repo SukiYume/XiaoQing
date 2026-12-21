@@ -7,6 +7,7 @@ from typing import Any
 
 from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper, month_bounds
+from ...utils.validators import LEDGER_FIELDS
 from ..utils import daterange, day_bounds, item_fields
 from .event_schedule import build_event_schedule, event_display_fields
 
@@ -16,14 +17,6 @@ ScheduledEvent = tuple[date, JsonObject]
 # 看板页每类条目只读取这些字段。
 _ACTIVE_TASK_FIELDS    = ("id", "title", "priority", "category", "deadline_at", "plan_date")
 _COMPLETED_TASK_FIELDS = ("title", "completed_at")
-_LEDGER_FIELDS         = (
-    "title",
-    "ledger_category",
-    "ledger_date",
-    "amount",
-    "currency",
-    "transaction_type",
-)
 
 
 def _scheduled_events(
@@ -129,7 +122,6 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
         owner_id, {**month_filters, "sort_field": "ledger_date", "sort_order": "DESC"}, limit=5
     )
     month_ledger = db.aggregate_ledger_amounts_by_day(owner_id, month_filters)
-    by_currency  = db.aggregate_ledger_by_currency(owner_id, month_filters)
 
     spending_trend = [
         {"date": day.isoformat(), "amount": month_ledger.get(day.isoformat(), (0, 0))[0] / 100}
@@ -165,8 +157,8 @@ def build_dashboard_overview(db: Database, owner_id: str) -> JsonObject:
             ],
         },
         "recent_ledger": [
-            item_fields(item, _LEDGER_FIELDS, user_timezone) for item in recent_ledger
+            item_fields(item, LEDGER_FIELDS, user_timezone) for item in recent_ledger
         ],
-        "spending_trend"    : spending_trend,
-        "ledger_by_currency": by_currency,
+        "spending_trend": spending_trend,
+        "ledger_summary": db.aggregate_ledger(owner_id, month_filters),
     }

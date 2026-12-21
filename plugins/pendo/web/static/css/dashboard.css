@@ -58,7 +58,6 @@
 .dashboard-ledger-amount { font-size: 14px; font-weight: 800; text-align: right; }
 .dashboard-ledger-amount.income, .dashboard-finance-value.income, .dashboard-finance-value.positive { color: var(--color-success); }
 .dashboard-ledger-amount.expense, .dashboard-finance-value.expense, .dashboard-finance-value.negative { color: var(--color-ledger); }
-.dashboard-ledger-amount.transfer { color: var(--text); }
 .dashboard-ledger-empty { margin-top: 14px; }
 .dashboard-diary-panel { display: grid; grid-template-columns: 1fr auto; gap: 14px; align-items: center; padding: 18px 20px; }
 .dashboard-diary-copy .dashboard-panel-title { color: var(--cream); }

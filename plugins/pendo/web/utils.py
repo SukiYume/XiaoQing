@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, tzinfo
 from math import isfinite
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from ..models.item import Item, ItemType
 from ..utils.identifiers import public_id
@@ -21,7 +21,11 @@ from ..utils.time_utils import (
     months_in_range,
     parse_strict_day,
 )
-from ..utils.validators import LEDGER_TRANSACTION_TYPES, ledger_amount_filter_to_cents
+from ..utils.validators import (
+    LEDGER_FIELDS,
+    LEDGER_TRANSACTION_TYPES,
+    ledger_amount_filter_to_cents,
+)
 
 if TYPE_CHECKING:
     from ..services.db import Database
@@ -47,7 +51,6 @@ _HIDDEN_ITEM_FIELDS: Final = frozenset(
         "event_node_key",
         "source_item_id",
         "repeat_rule",
-        "amount_cents",
         "last_viewed",
     }
 )
@@ -79,15 +82,14 @@ def normalize_item_type_query(value: str | None) -> str | None:
         raise HTTPException(status_code=422, detail=f"Invalid type: {value}") from exc
 
 
-def currency_query(value: str | None) -> str | None:
-    """请求里的币种写成大写三字母代码；空白视为未提供，其他写法返回 422。"""
-
-    code = (value or "").strip().upper()
-    if not code:
-        return None
-    if len(code) != 3 or not code.isascii() or not code.isalpha():
-        raise HTTPException(status_code=422, detail="currency 必须为三个字母的币种代码")
-    return code
+def validate_query_fields(request: Request) -> None:
+    """按路由声明的公开参数名校验筛选，避免错误的查询条件悄悄扩大结果集。"""
+    declared = {field.alias for field in request.scope["route"].dependant.query_params}
+    unknown  = request.query_params.keys() - declared
+    if unknown:
+        raise HTTPException(
+            status_code=422, detail=f"Unknown query fields: {', '.join(sorted(unknown))}"
+        )
 
 
 def normalize_choice_query(
@@ -147,11 +149,8 @@ def amount_range_cents(
 
 def ledger_filters(
     transaction_type: str | None,
-    account_name: str | None,
-    counter_account_name: str | None,
-    merchant: str | None,
-    amount_min: float | None,
-    amount_max: float | None,
+    amount_min: float | None = None,
+    amount_max: float | None = None,
 ) -> dict[str, Any]:
     """规范账目专属筛选；缺省或空白的条件不进入结果。"""
 
@@ -160,12 +159,9 @@ def ledger_filters(
     )
     minimum_cents, maximum_cents = amount_range_cents(amount_min, amount_max)
     filters = {
-        "transaction_type"    : transaction_type,
-        "account_name"        : clean_optional_text(account_name),
-        "counter_account_name": clean_optional_text(counter_account_name),
-        "merchant"            : clean_optional_text(merchant),
-        "amount_min_cents"    : minimum_cents,
-        "amount_max_cents"    : maximum_cents,
+        "transaction_type": transaction_type,
+        "amount_min_cents": minimum_cents,
+        "amount_max_cents": maximum_cents,
     }
     return {key: value for key, value in filters.items() if value is not None}
 
@@ -217,7 +213,10 @@ def item_fields(item: Item, names: Iterable[str], zone: tzinfo) -> dict[str, Any
 
 def item_to_dict(item: Item, zone: tzinfo) -> dict[str, Any]:
     """把条目转成 API 返回的字典，去掉网页不读的内部字段，并给引用的条目补上展示 ID。"""
-    names  = [name for name in item.__dataclass_fields__ if name not in _HIDDEN_ITEM_FIELDS]
+    if item.type == ItemType.LEDGER:
+        names = ["id", "type", *LEDGER_FIELDS, "created_at", "updated_at", "version"]
+    else:
+        names = [name for name in item.__dataclass_fields__ if name not in _HIDDEN_ITEM_FIELDS]
     result = item_fields(item, names, zone)
     if references := result.get("references"):
         result["references"] = [

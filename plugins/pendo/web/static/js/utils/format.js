@@ -1,4 +1,4 @@
-/** Pendo Web 共享的标签表、数据边界、纯日期、文本预览与字数，以及分币种、带收支方向的金额格式化工具。 */
+/** Pendo Web 共享的标签表、数据边界、纯日期、文本预览与字数，以及带收支方向的金额格式化工具。 */
 
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -82,43 +82,26 @@ export function evenIndexes(length, maxCount) {
     return Array.from({ length: count }, (_, index) => Math.round((index * (length - 1)) / (count - 1)));
 }
 
-// 币种代码由服务端写成大写三字母
-function currencyPrefix(currency) {
-    return currency === 'CNY' ? '¥' : `${currency} `;
-}
-
-export function formatAmount(value, currency = 'CNY') {
+export function formatAmount(value) {
     const amount = finiteNumber(value);
     const sign   = amount < 0 ? '-' : '';
-    return `${sign}${currencyPrefix(currency)}${Math.abs(amount).toLocaleString('zh-CN', {
+    return `${sign}¥${Math.abs(amount).toLocaleString('zh-CN', {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
     })}`;
 }
 
 // 账目金额前的收支方向
-const LEDGER_SIGNS = Object.freeze({ income: '+', expense: '-', transfer: '↔ ' });
-
-/**
- * 带收支方向的账目金额，默认按 formatAmount 写（如 -¥12.00）。看板的转账不写方向，
- * 传 transferSign: ''；搜索页写币种代码加两位小数（如 -CNY 12.00），传 plain: true。
- */
-export function signedLedgerAmount(item, { transferSign = LEDGER_SIGNS.transfer, plain = false } = {}) {
-    const sign   = item.transaction_type === 'transfer' ? transferSign : LEDGER_SIGNS[item.transaction_type];
-    const amount = plain ? `${item.currency} ${item.amount.toFixed(2)}` : formatAmount(item.amount, item.currency);
-    return `${sign}${amount}`;
+export function signedLedgerAmount(item) {
+    const sign = item.transaction_type === 'income' ? '+' : '-';
+    return sign + formatAmount(item.amount_cents / 100);
 }
 
-/** 账目的账户：转账写成转出账户、separator、转入账户。 */
-export function ledgerAccountLabel(item, separator = ' → ') {
-    return item.transaction_type === 'transfer' ? `${item.account_name}${separator}${item.counter_account_name}` : item.account_name;
-}
-
-export function formatMoneyCompact(value, currency = 'CNY') {
+export function formatMoneyCompact(value) {
     const amount   = finiteNumber(value);
     const sign     = amount < 0 ? '-' : '';
     const absolute = Math.abs(amount);
-    if (absolute >= 10000) return `${sign}${currencyPrefix(currency)}${(absolute / 10000).toFixed(1)}万`;
-    if (absolute >= 1000) return `${sign}${currencyPrefix(currency)}${(absolute / 1000).toFixed(1)}k`;
-    return `${sign}${currencyPrefix(currency)}${absolute.toFixed(0)}`;
+    if (absolute >= 10000) return `${sign}¥${(absolute / 10000).toFixed(1)}万`;
+    if (absolute >= 1000) return `${sign}¥${(absolute / 1000).toFixed(1)}k`;
+    return `${sign}¥${absolute.toFixed(0)}`;
 }

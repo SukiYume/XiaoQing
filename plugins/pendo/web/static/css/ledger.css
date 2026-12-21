@@ -4,28 +4,19 @@
 .ledger-analysis-body { display: grid; gap: 16px; }
 
 /* 汇总卡片 */
-.ledger-summary-cards { display: flex; flex-wrap: wrap; gap: 14px; }
-.ledger-summary-card { flex: 1 1 max-content; min-width: calc((100% - 42px) / 4); max-width: 100%; padding: 18px; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 14px; row-gap: 0; }
-@container ledger-content (max-width: 1100px) {
-    .ledger-summary-card { min-width: calc((100% - 14px) / 2); }
-}
-/* 图标方块按收支类型着色，四张卡不靠读数也能一眼分开。 */
+.ledger-summary-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.ledger-summary-card { min-width: 0; padding: 18px; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 14px; }
 .ledger-summary-card.income { --summary-tone: var(--color-success); }
 .ledger-summary-card.expense { --summary-tone: var(--color-ledger); }
 .ledger-summary-card.balance { --summary-tone: var(--gold); }
-.ledger-summary-card.transfer { --summary-tone: var(--blue); }
 .ledger-summary-icon { grid-column: 1; grid-row: 1 / 3; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; color: var(--summary-tone); background: color-mix(in srgb, var(--summary-tone) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--summary-tone) 32%, transparent); }
 .ledger-summary-icon .pixel-icon { width: 24px; height: 24px; }
 .ledger-summary-value { grid-column: 2; grid-row: 1; font-size: clamp(24px, 2.5vw, 31px); line-height: 1.2; min-width: 0; max-width: 100%; white-space: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; font-variant-numeric: tabular-nums; }
 .ledger-amount-income { color: var(--color-success); }
 .ledger-amount-expense { color: var(--color-ledger); }
-.ledger-amount-transfer { color: var(--text); }
 .ledger-summary-label { grid-column: 2; grid-row: 2; font-size: 12px; font-weight: 700; color: var(--muted); margin-top: 6px; }
-.ledger-controls-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
-@container ledger-content (min-width: 996px) {
-    .ledger-controls-grid { grid-template-columns: 490px minmax(0, 1fr); }
-}
-@container ledger-content (max-width: 655px) {
+.ledger-controls-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 16px; align-items: start; }
+@container ledger-content (max-width: 880px) {
     .ledger-controls-grid { grid-template-columns: 1fr; }
 }
 .ledger-panel { min-width: 0; overflow: visible; }
@@ -97,10 +88,9 @@
 .ledger-filter-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: flex-start; gap: 12px 16px; }
 .ledger-filter-item { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; min-width: 0; padding: 0; border: none; background: transparent; }
 .ledger-filter-item--amount .ledger-filter-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 6px; width: 100%; }
-#content .ledger-filter-item--currency button { height: 42px; }
 .ledger-filter-bar label { font-size: 11px; font-weight: 800; color: var(--muted); white-space: nowrap; flex-shrink: 0; letter-spacing: 0.06em; text-transform: uppercase; }
 .ledger-filter-controls { display: flex; gap: 8px; align-items: center; min-width: 0; flex-wrap: wrap; width: 100%; }
-.ledger-filter-range { display: grid; grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; align-items: center; gap: 8px; min-width: 0; width: 100%; }
+.ledger-filter-range { display: grid; grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; order: 1; align-items: center; gap: 8px; min-width: 0; width: 100%; }
 .ledger-filter-range[hidden] { display: none; }
 .ledger-filter-range-sep { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
 .ledger-amount-separator { font-size: 12px; color: var(--muted); }
@@ -128,14 +118,12 @@
 .ledger-quick-add .pselect-trigger { height: 42px; padding: 0 10px 0 12px; font-weight: 600; background: var(--raise); }
 
 @media (max-width: 1200px) {
-    .ledger-quick-add { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .ledger-qa-field--title { grid-column: 1 / -1; }
     .ledger-insights-panel { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 720px) {
-    .ledger-summary-cards { gap: 10px; }
-    .ledger-summary-card { min-width: calc((100% - 10px) / 2); padding: 12px; grid-template-columns: 24px minmax(0, 1fr); column-gap: 6px; row-gap: 8px; }
+    .ledger-summary-cards { gap: 8px; }
+    .ledger-summary-card { padding: 10px; grid-template-columns: 24px minmax(0, 1fr); column-gap: 6px; row-gap: 8px; }
     .ledger-summary-icon { grid-row: 1; width: 24px; height: 24px; }
     .ledger-summary-icon .pixel-icon { width: 16px; height: 16px; }
     .ledger-summary-label { grid-row: 1; margin-top: 0; }
@@ -154,9 +142,12 @@
     .ledger-range-apply { grid-column: 1 / -1; width: 100%; justify-self: stretch; }
 }
 
-@media (max-width: 560px) {
-    .ledger-qa-field--date,
-    .ledger-qa-action { grid-column: 1 / -1; }
+@container ledger-content (max-width: 520px) {
+    .ledger-quick-add { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ledger-qa-field--title, .ledger-qa-action { grid-column: 1 / -1; }
+    .ledger-summary-cards { grid-template-columns: 1fr; }
+    .ledger-summary-card { grid-template-columns: auto auto minmax(0, 1fr); column-gap: 10px; }
+    .ledger-summary-value { grid-column: 3; grid-row: 1; text-align: right; }
 }
 
 /* 按日期分组的账目列表 */
@@ -185,7 +176,6 @@
 .ledger-detail-head { display: flex; align-items: baseline; gap: 8px; padding-bottom: 16px; border-bottom: 1px solid var(--line); margin-bottom: 14px; }
 .ledger-detail-amount { font-size: 28px; font-weight: 700; }
 .ledger-detail-type { font-size: 13px; padding: 2px 8px; font-weight: 600; }
-.ledger-detail-type.ledger-amount-transfer { background: var(--sunken); }
 .ledger-detail-type.ledger-amount-income { background: var(--mint-soft); }
 .ledger-detail-type.ledger-amount-expense { background: var(--red-soft); }
 .ledger-detail-rows { padding: 0 14px; background: var(--night); border: 1px solid var(--line); }
@@ -201,17 +191,12 @@
 .ledger-row-actions button:focus-visible { outline: 3px solid var(--red-line); outline-offset: 2px; }
 
 @media (max-width: 720px) {
-    /* 保持原有紧凑横排，只让分类落到账户信息的视觉高度。 */
     .ledger-row { gap: 8px; padding: 9px 0; }
-    .ledger-category-badge { flex-shrink: 0; transform: translateY(8px); white-space: nowrap; }
+    .ledger-category-badge { max-width: 22%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .ledger-row-amount { min-width: 72px; font-size: 14px; }
     .ledger-row-actions { gap: 2px; }
 }
 
-/* 币种筛选的代码输入与切换按钮并排。 */
-.ledger-filter-item--currency .ledger-filter-controls { display: flex; flex-wrap: nowrap; gap: 6px; width: 100%; }
-.ledger-filter-item--currency #filter-currency { min-width: 0; width: 64px; flex: 1; }
-.ledger-filter-item--currency button { flex-shrink: 0; padding-inline: 10px; }
 .pendo-analysis .ledger-summary-cards { margin-top: 14px; }
 
 @media (max-width: 720px) {

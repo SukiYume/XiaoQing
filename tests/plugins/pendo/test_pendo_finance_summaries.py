@@ -1,4 +1,4 @@
-"""账本周报、月报和多币种汇总。"""
+"""账本周报、月报和收支汇总。"""
 
 from __future__ import annotations
 
@@ -107,7 +107,6 @@ class TestPendoFinanceSummaries:
             transaction_type = "expense",
             ledger_category  = "餐饮",
             ledger_date      = "2026-05-02",
-            account_name     = "微信",
         )
         insert_item(
             db,
@@ -119,20 +118,6 @@ class TestPendoFinanceSummaries:
             transaction_type = "income",
             ledger_category  = "工资",
             ledger_date      = "2026-05-03",
-            account_name     = "招商银行卡",
-        )
-        insert_item(
-            db,
-            owner_id,
-            "ledger",
-            "转入储蓄",
-            id                   = "sum_transfer",
-            amount_cents         = 20000,
-            transaction_type     = "transfer",
-            ledger_category      = "转账",
-            ledger_date          = "2026-05-04",
-            account_name         = "招商银行卡",
-            counter_account_name = "储蓄卡",
         )
         insert_item(
             db,
@@ -144,7 +129,6 @@ class TestPendoFinanceSummaries:
             transaction_type = "expense",
             ledger_category  = "测试",
             ledger_date      = "2026-06-01",
-            account_name     = "微信",
         )
 
         db.update_user_settings(owner_id, {"timezone": "Asia/Shanghai"})
@@ -153,55 +137,52 @@ class TestPendoFinanceSummaries:
             (delivery,) = asyncio.run(pendo_main.scheduled_month_end_finance_summary(context))
         summary = delivery.message[0]["data"]["text"]
 
-        assert "🧾 共 3 笔流水" in summary
+        assert "🧾 共 2 笔流水" in summary
         assert "💰 收入: ¥5000.00" in summary
         assert "💸 支出: ¥123.45" in summary
         assert "📊 结余: +¥4876.55" in summary
-        assert "🔁 转账: ¥200.00" in summary
         assert "📂 最大支出分类: 餐饮 ¥123.45" in summary
         assert "📥 主要收入来源: 工资 ¥5000.00" in summary
         assert "🔥 最大单笔支出: 午饭 ¥123.45 (2026-05-02)" in summary
-        assert "账户收支:" in summary
-        assert "招商银行卡 收入¥5000.00 支出¥0.00 净额+¥5000.00" in summary
-        assert "微信 收入¥0.00 支出¥123.45 净额¥-123.45" in summary
-        assert "转账流向:" in summary
-        assert "招商银行卡 → 储蓄卡 ¥200.00" in summary
+        assert "支出前 3 分类:" in summary
+        assert "1. 餐饮 ¥123.45" in summary
         assert "范围外支出" not in summary
 
 
-def test_currency_aggregation_keeps_independent_totals(db):
-    for code, amount in [("CNY", 100), ("USD", 230)]:
+def test_ledger_aggregates_cents_and_counts_both_directions(db):
+    empty = {"income": 0, "expense": 0, "balance": 0, "count": 0}
+    assert db.aggregate_ledger("review", {}) == empty
+    for kind, cents in [("expense", 10001), ("income", 23000), ("expense", 9)]:
         insert_item(
             db,
             "review",
             "ledger",
-            code,
-            amount           = amount,
-            currency         = code,
-            transaction_type = "expense",
+            kind,
+            amount_cents     = cents,
+            transaction_type = kind,
             ledger_date      = "2030-01-01",
         )
-    assert aggregate_items(owner_id="review", db=db)["data"]["expense"] == 100
-    assert aggregate_items(owner_id="review", db=db, currency="usd")["data"]["expense"] == 230
-    page = list_items(type="ledger", currency="USD", owner_id="review", db=db)["data"]
-    assert page["total"] == 1
-    assert page["items"][0]["currency"] == "USD"
-    assert db.aggregate_ledger_amounts_by_day("review", {"type": "ledger"}) == {
-        "2030-01-01": (10000, 0)
+    assert aggregate_items(owner_id="review", db=db)["data"] == {
+        "income" : 230,
+        "expense": 100.1,
+        "balance": 129.9,
+        "count"  : 3,
     }
+    page = list_items(type="ledger", transaction_type="income", owner_id="review", db=db)["data"]
+    assert page["total"] == 1 and page["items"][0]["amount"] == 230
+    assert db.aggregate_ledger_amounts_by_day("review") == {"2030-01-01": (10010, 23000)}
 
 
-async def test_currency_statistics_keep_independent_amounts(db, tmp_path, monkeypatch):
+async def test_monthly_report_list_summary_and_export_agree(db, tmp_path, monkeypatch):
     from plugins.pendo import main as pendo_main
     from plugins.pendo.handlers.ledger import LedgerHandler
 
-    for code in ["CNY", "USD"]:
+    for title in ["午餐", "晚餐"]:
         insert_item(
             db,
             "http:u",
             "ledger",
-            code,
-            currency         = code,
+            title,
             amount_cents     = 10000,
             transaction_type = "expense",
             ledger_date      = "2030-01-01",
@@ -212,15 +193,14 @@ async def test_currency_statistics_keep_independent_amounts(db, tmp_path, monkey
     with pendo_service_context(db, tmp_path) as context:
         (delivery,) = await pendo_main.scheduled_month_end_finance_summary(context)
     report = delivery.message[0]["data"]["text"]
-    assert "¥100.00" in report and "USD 100.00" in report and ("200.00" not in report)
+    assert "支出: ¥200.00" in report and "餐饮 ¥200.00" in report
     handler = LedgerHandler(db)
     for result in [
         await handler.summary("http:u", "2030-01"),
         await handler.list_ledger("http:u", "2030-01 all"),
     ]:
         assert result["status"] == "success"
-        assert "¥100.00" in result["message"] and "USD 100.00" in result["message"]
-        assert "200.00" not in result["message"]
+        assert "¥200.00" in result["message"]
     ExporterService(db, tmp_path).export_markdown("http:u", "ledger 2030-01 ledger")
     archive = tmp_path / owner_scope("http:u") / "ledger.md"
-    assert "USD 100.00" in archive.read_text(encoding="utf-8")
+    assert archive.read_text(encoding="utf-8").count("支出 ¥100.00") == 2

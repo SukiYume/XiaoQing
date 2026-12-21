@@ -453,7 +453,7 @@ def test_agent_exact_help_preserves_every_published_parameter_and_example():
             assert node.usage in text and node.help_text in text, node.code
             assert all(example in text for example in node.examples), node.code
     text = "\n".join(catalog_lines(context, "pendo 记账 add"))
-    assert "currency:" in text and "remark:" in text and "cat:" in text
+    assert all(field in text for field in ("type:expense|income", "cat:", "date:"))
     assert "pendo.pendo.ledger.edit" not in text
 
 

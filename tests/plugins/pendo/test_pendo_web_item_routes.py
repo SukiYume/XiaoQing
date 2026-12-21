@@ -53,31 +53,24 @@ def _insert_item(
     )
 
 
-def test_categories_and_accounts_list_each_value_once(db):
-    """分类按类型取对应的列去重；账户取账目两侧的名字，空的转入账户不算。"""
+def test_categories_list_each_value_once(db):
+    """分类按类型取对应的列去重。"""
 
     owner_id = "owner-facets"
     _insert_item(db, owner_id, "note-a", "note", category="工作")
     _insert_item(db, owner_id, "note-b", "note", category="工作")
-    _insert_item(db, owner_id, "ledger-a", "ledger", account_name="现金", ledger_category="餐饮")
+    _insert_item(db, owner_id, "ledger-a", "ledger", ledger_category="餐饮")
     _insert_item(
-        db,
-        owner_id,
-        "ledger-b",
-        "ledger",
-        account_name         = "银行卡",
-        counter_account_name = "现金",
-        transaction_type     = "transfer",
+        db, owner_id, "ledger-b", "ledger", transaction_type="income", ledger_category="工资"
     )
+    _insert_item(db, owner_id, "ledger-c", "ledger", ledger_category="餐饮")
 
     def values(**query):
         return items_api.list_categories(**query, owner_id=owner_id, db=db)["data"]["categories"]
 
     assert values(type="note") == ["工作"]
-    assert set(values(type="ledger")) == {"餐饮", "转账"}
+    assert set(values(type="ledger")) == {"餐饮", "工资"}
     assert set(values()) == {"工作", "未分类"}
-    accounts = items_api.list_ledger_accounts(owner_id=owner_id, db=db)["data"]["accounts"]
-    assert sorted(accounts) == ["现金", "银行卡"]
 
 
 @pytest.mark.parametrize(
@@ -138,27 +131,27 @@ def test_amount_filters_use_integer_cents_for_list_total_and_aggregate(db):
     )
 
     assert listed_data["total"] == 2
-    assert summary["data"] == {"income": 1.23, "expense": 0.01, "transfer": 0.0, "balance": 1.22}
+    assert summary["data"] == {"income": 1.23, "expense": 0.01, "count": 2, "balance": 1.22}
 
 
 def test_aggregate_applies_category_and_counts_every_transaction_type(db):
-    """分类条件参与汇总；转账计入转账额，不影响结余。"""
+    """分类筛选与完整收支汇总都包含笔数。"""
 
     owner_id = "owner-aggregate"
     for item_id, fields in {
         "food" : {"amount": 10, "ledger_category": "餐饮"},
         "other": {"amount": 30, "ledger_category": "其他"},
-        "move" : {"amount": 5, "transaction_type": "transfer", "counter_account_name": "银行卡"},
+        "pay"  : {"amount": 5, "transaction_type": "income", "ledger_category": "工资"},
     }.items():
         _insert_item(db, owner_id, item_id, "ledger", **fields)
 
     food = items_api.aggregate_items(category=" 餐饮 ", owner_id=owner_id, db=db)
-    assert food["data"]["expense"] == 10.0
+    assert food["data"] == {"income": 0, "expense": 10, "count": 1, "balance": -10}
     assert items_api.aggregate_items(owner_id=owner_id, db=db)["data"] == {
-        "income"  : 0,
-        "expense" : 40.0,
-        "transfer": 5.0,
-        "balance" : -40.0,
+        "income" : 5,
+        "expense": 40.0,
+        "count"  : 3,
+        "balance": -35.0,
     }
 
 
@@ -268,6 +261,70 @@ def test_create_rejects_cross_type_fields_without_writing(db, payload: dict[str,
     assert db.get_connection().execute("SELECT COUNT(*) FROM operation_logs").fetchone()[0] == 0
 
 
+def test_ledger_http_rejects_unknown_fields_and_filters(client, web, db):
+    owner   = "ledger-http"
+    headers = log_in(client, web, owner)
+    payload = {"type": "ledger", "title": "午饭", "amount_cents": 1234}
+    created = client.post("/api/items", json=payload, headers=headers)
+    assert created.status_code == 201
+    item_id = created.json()["data"]["id"]
+    path    = f"/api/items/{item_id}"
+    item    = client.get(path).json()["data"]
+    assert item == {
+        **payload,
+        "id"              : item_id,
+        "transaction_type": "expense",
+        "ledger_category" : "其他",
+        "amount"          : 12.34,
+        "ledger_date"     : item["ledger_date"],
+        "created_at"      : item["created_at"],
+        "updated_at"      : item["updated_at"],
+        "version"         : 0,
+    }
+    for invalid in [
+        {"currency": "CNY"},
+        {"merchant": "店铺"},
+        {"remark": ""},
+        {"content": "附注"},
+        {"transaction_type": "transfer"},
+        {"transaction_type": None},
+    ]:
+        assert (
+            client.post("/api/items", json={**payload, **invalid}, headers=headers).status_code
+            == 422
+        )
+        assert client.put(path, json={"amount": 22, **invalid}, headers=headers).status_code == 422
+    assert client.get(path).json()["data"] == item and db.count_items(owner) == 1
+    for route, params in [
+        ("items", {"type": "ledger", "currency": "CNY"}),
+        ("items/aggregate", {"merchant": "店铺"}),
+        ("items/date-bounds", {"type": "ledger", "currency": "CNY"}),
+        ("search", {"q": "午饭", "merchant": "店铺"}),
+        ("stats/overview", {"range": "all", "currency": "CNY"}),
+        ("stats/ledger/insights", {"currency": "CNY"}),
+        ("stats/ledger/insights", {"transaction_type": "transfer"}),
+        ("widget/summary", {"section": "ledger", "currency": "CNY"}),
+    ]:
+        assert client.get(f"/api/{route}", params=params).status_code == 422, route
+    dashboard = client.get("/api/dashboard").json()["data"]
+    assert dashboard["recent_ledger"] == [
+        {
+            "title"           : "午饭",
+            "transaction_type": "expense",
+            "amount_cents"    : 1234,
+            "amount"          : 12.34,
+            "ledger_category" : "其他",
+            "ledger_date"     : item["ledger_date"],
+        }
+    ]
+    assert dashboard["ledger_summary"] == {
+        "count"  : 1,
+        "expense": 12.34,
+        "income" : 0,
+        "balance": -12.34,
+    }
+
+
 def test_browser_edits_all_five_item_types_and_rejects_stale_or_foreign_edits(client, web, db):
     owner   = "browser-editor"
     headers = log_in(client, web, owner)
@@ -276,7 +333,7 @@ def test_browser_edits_all_five_item_types_and_rejects_stale_or_foreign_edits(cl
         ("task", {"plan_date": "2030-06-01"}, {"priority": 4}),
         ("note", {}, {"content": "新版笔记"}),
         ("diary", {"content": "晨记", "diary_date": "2030-06-01"}, {"content": "晚记"}),
-        ("ledger", {"amount": 18.5, "currency": "CNY"}, {"amount": 25.6}),
+        ("ledger", {"amount": 18.5}, {"amount": 25.6}),
     ]
     ids = []
     for kind, fields, edit in changes:

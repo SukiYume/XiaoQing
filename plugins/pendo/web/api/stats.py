@@ -17,9 +17,9 @@ from ..analytics.notes_overview import build_notes_overview
 from ..analytics.stats_overview import build_stats_overview
 from ..analytics.task_overview import build_task_overview
 from ..deps import get_current_user, get_db
-from ..utils import amount_range_cents, clean_optional_text, currency_query, parse_day_range
+from ..utils import amount_range_cents, clean_optional_text, parse_day_range, validate_query_fields
 
-router     = APIRouter()
+router = APIRouter(dependencies=[Depends(validate_query_fields)])
 JsonObject = dict[str, Any]
 StatsRange = Annotated[Literal["all"] | None, Query(alias="range")]
 DateQuery = Annotated[str | None, Query(max_length=10)]
@@ -60,7 +60,6 @@ def stats_overview(
     range_str: StatsRange = None,
     start_date: DateQuery = None,
     end_date: DateQuery   = None,
-    currency: str | None  = None,
     owner_id: str         = Depends(get_current_user),
     db: Database          = Depends(get_db),
 ) -> JsonObject:
@@ -71,9 +70,7 @@ def stats_overview(
     start, end = _resolve_stats_range(
         range_str, start_date, end_date, today=today, db=db, owner_id=owner_id
     )
-    data = build_stats_overview(
-        db, owner_id, start, end, today, zone, currency_query(currency) or "CNY"
-    )
+    data = build_stats_overview(db, owner_id, start, end, today, zone)
     return {"ok": True, "data": data, "message": ""}
 
 
@@ -81,13 +78,11 @@ def stats_overview(
 def ledger_visual_insights(
     transaction_type: TransactionType | None = None,
     category: TextQuery                      = None,
-    account_name: TextQuery                  = None,
     start_date: DateQuery                    = None,
     end_date: DateQuery                      = None,
     amount_min: float | None                 = None,
     amount_max: float | None                 = None,
     compare_mode: CompareMode                = "previous_period",
-    currency: str | None                     = None,
     owner_id: str                            = Depends(get_current_user),
     db: Database                             = Depends(get_db),
 ) -> JsonObject:
@@ -108,13 +103,11 @@ def ledger_visual_insights(
             owner_id         = owner_id,
             transaction_type = transaction_type,
             category         = clean_optional_text(category),
-            account_name     = clean_optional_text(account_name),
             start_date       = start_date,
             end_date         = end_date,
             amount_min_cents = amount_min_cents,
             amount_max_cents = amount_max_cents,
             compare_mode     = compare_mode,
-            currency         = currency_query(currency) or "CNY",
         ),
         "message": "",
     }
@@ -166,7 +159,7 @@ def diary_overview(
     return {"ok": True, "data": data, "message": ""}
 
 
-dashboard_router = APIRouter()
+dashboard_router = APIRouter(dependencies=[Depends(validate_query_fields)])
 
 
 @dashboard_router.get("/dashboard")

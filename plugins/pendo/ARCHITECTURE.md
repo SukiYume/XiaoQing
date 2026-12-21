@@ -49,7 +49,7 @@ plugins/pendo/
 │   ├── ai_parser.py         模型解析日程和日记情绪
 │   ├── rule_parser.py       本地规则解析
 │   └── exporter.py          Markdown 导出
-├── utils/                   currency、db_ops、error_handlers、formatters、identifiers、settings_utils、time_utils、validators
+├── utils/                   db_ops、error_handlers、formatters、identifiers、settings_utils、time_utils、validators
 ├── scripts/
 │   └── build_pixel_icons.py 生成 Web 图标样式表
 └── web/
@@ -184,7 +184,7 @@ sequenceDiagram
 - 待办没写计划日期时默认当天，用户时区 20:00 起默认第二天。明确写成空值表示还没安排。
 - 日记没写心情时按本地规则判断。聊天里用户允许把日记交给 AI 时，`DiaryHandler` 先请模型判断，失败时退到本地规则。
 - 只改日程的开始时间时，保持时长和提前提醒。
-- 账目在转账和收支之间切换时，换掉不再适用的分类和转入账户。
+- 账目的方向和分类独立编辑。修改金额时，整数分和元值在同一次写入中更新。
 - 修改笔记的关联时，只核对新加的条目。引用过已删除条目的笔记仍能编辑。
 
 ## 业务处理器
@@ -197,7 +197,7 @@ sequenceDiagram
 | `TaskHandler` | 添加、查看、修改和删除待办，也处理状态、计划日期、截止时间和多步添加 |
 | `NoteHandler` | 笔记、分类、标签、引用和关联条目 |
 | `DiaryHandler` | 日记、模板回答、心情、评分和收藏 |
-| `LedgerHandler` | 收入、支出、转账、账户、以分保存的金额和统计 |
+| `LedgerHandler` | 方向、金额、摘要、分类、日期和收支统计 |
 | `SearchHandler` | 全文搜索，以及按类型等条件筛选 |
 | `WebHandler` | 签发一次性登录 Code 和 Widget Token，撤销 Widget Token，显示网页地址和状态 |
 
@@ -258,9 +258,7 @@ Schema 是数据库的表结构。主要表如下：
 - SQL 按用户日期分组或筛选时用连接上注册的 `pendo_local_date(时间戳, 时区名)`，时区名由查询绑定为用户时区。
 - Markdown 导出按用户时区筛选日期和显示内容，具体时间写出偏移。日历订阅写 UTC 时刻，`X-WR-TIMEZONE` 是用户时区。网页和 Widget 的写法见“时间格式”。
 
-账本用整数字段 `amount_cents` 保存以分为单位的金额，统计时也使用它。`amount` 只用来显示。导入数据时，会统一这两个字段。
-
-账目的币种在写入时规范成三个大写字母的代码，查询和分组直接比较这个代码，`utils/currency.py` 负责货币的显示名称和分组。聊天统计、定时总结和 Web 都先按货币分组，再分别计算收支和分类，不会直接把人民币和美元相加。如果要增加汇率换算，需要另外确定汇率来源和换算规则。
+账目包含方向 `transaction_type`（`expense` 或 `income`）、金额、摘要 `title`、分类 `ledger_category` 和日期 `ledger_date`。金额以整数分 `amount_cents` 为准，`amount` 是元值镜像。`Database.aggregate_ledger` 按筛选返回 `income`、`expense`、`balance`、`count`。看板的 `ledger_summary` 使用本月至今的同一组指标。
 
 ### 更新与恢复契约
 
@@ -268,7 +266,7 @@ Schema 是数据库的表结构。主要表如下：
 
 请求带了 `version` 时，服务端先检查读取数据时的版本，写入前再在事务中检查一次，不一致时返回 409。下面这些完整编辑请求必须带上 `version`，没有提供时返回 422：
 
-- `PUT /api/items/{id}` 修改笔记时同时提交 `title` 和 `content`，修改日记时同时提交 `diary_date` 和 `content`，修改日程时同时提交 `title` 和 `start_time`，修改账目时同时提交 `title` 和 `amount`。待办不在要求之列，网页的待办编辑器仍会带上 `version`。
+- `PUT /api/items/{id}` 修改笔记时同时提交 `title` 和 `content`，修改日记时同时提交 `diary_date` 和 `content`，修改日程时同时提交 `title` 和 `start_time`，修改账目时同时提交 `title` 和金额（`amount` 或 `amount_cents`）。待办不在要求之列，网页的待办编辑器仍会带上 `version`。
 - `PUT /api/events/collections/{id}` 一次修改至少 3 个字段。
 
 `remind_times` 是指定了具体时间的提醒：
@@ -426,7 +424,7 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，成功时数据放在 `d
 | 路径 | 方法 | 文件 | 作用 |
 | --- | --- | --- | --- |
 | `/api/items`、`/api/items/{id}` | GET、POST、PUT、DELETE | `items.py` | 五类条目的查询、新建、修改和删除 |
-| `/api/items/aggregate`、`/api/items/defaults`、`/api/items/categories`、`/api/items/ledger/accounts`、`/api/items/date-bounds` | GET | `items.py` | 所选币种的收支汇总、新建表单默认值、分类、账户和日期边界 |
+| `/api/items/aggregate`、`/api/items/defaults`、`/api/items/categories`、`/api/items/date-bounds` | GET | `items.py` | 收支汇总、新建表单默认值、分类和日期边界 |
 | `/api/events/overview` | GET | `events.py` | 日程页概览 |
 | `/api/events/collections`、`/api/events/collections/{id}` | POST、PUT、DELETE | `events.py` | 新建多节点日程，修改和删除集合 |
 | `/api/events/collections/{id}/detail`、`/api/events/{id}/detail` | GET | `events.py` | 集合和单条日程的详情 |

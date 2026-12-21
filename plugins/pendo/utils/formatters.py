@@ -1,11 +1,14 @@
 """Pendo 的消息格式化、命令参数的提取和检查，以及命令列表的分页。"""
 
 import re
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 from typing import Any
 
 from ..config import PendoConfig
+from ..models.item import LedgerItem
 from .validators import NAME_CHARS
 
 UNSAFE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
@@ -62,9 +65,39 @@ TYPE_LABELS    = {"event": "日程", "task": "待办", "note": "笔记", "diary"
 SECTION_LABELS = {**TYPE_LABELS, "ledger": "记账"}
 TYPE_NAMES     = {kind: f"{TYPE_ICONS[kind]} {label}" for kind, label in SECTION_LABELS.items()}
 
-# 账目交易类型名称，以及金额前表示收支方向的符号（转账符号后带一个空格）
-TRANSACTION_TYPE_LABELS = {"income": "收入", "expense": "支出", "transfer": "转账"}
-TRANSACTION_SIGNS       = {"income": "+", "expense": "-", "transfer": "↔ "}
+# 账目交易类型名称，以及金额前表示收支方向的符号
+TRANSACTION_TYPE_LABELS = {"income": "收入", "expense": "支出"}
+TRANSACTION_SIGNS       = {"income": "+", "expense": "-"}
+
+
+@dataclass(slots=True)
+class LedgerTotals:
+    """聊天和定时报告共用的收支分类汇总，金额按整数分累计。"""
+
+    income_by_category : Counter[str] = field(default_factory=Counter)
+    expense_by_category: Counter[str] = field(default_factory=Counter)
+    top_expense        : LedgerItem | None = None
+
+    @property
+    def income_cents(self) -> int:
+        return self.income_by_category.total()
+
+    @property
+    def expense_cents(self) -> int:
+        return self.expense_by_category.total()
+
+
+def summarize_ledger(items: Iterable[LedgerItem]) -> LedgerTotals:
+    totals = LedgerTotals()
+    for item in items:
+        if item.transaction_type == "income":
+            totals.income_by_category[item.ledger_category] += item.amount_cents
+        else:
+            totals.expense_by_category[item.ledger_category] += item.amount_cents
+            if totals.top_expense is None or item.amount_cents > totals.top_expense.amount_cents:
+                totals.top_expense = item
+    return totals
+
 
 # 改标题的说法：“标题改为 X”“名字：X”这类，以及“改名为 X”“重命名 X”；X 跟在后面
 TITLE_EDIT_PREFIXES = (

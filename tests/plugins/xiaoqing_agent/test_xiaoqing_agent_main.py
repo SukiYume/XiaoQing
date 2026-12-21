@@ -336,20 +336,20 @@ async def test_slow_task_ignores_pregenerated_completion_and_delivers_once(
 
 
 @pytest.mark.parametrize(
-    "add_args,edit_args,expected_cents,expected_account",
+    "add_args,edit_args,expected_cents,expected_category",
     [
         (
-            '98 DEEPSEEK会员 cat:软件订阅 account:支付宝 merchant:DEEPSEEK remark:"按月 订阅"',
-            'amount:96.80 account:微信 remark:""',
+            '98 "DEEPSEEK 会员" cat:软件订阅',
+            'amount:96.80 cat:"按月 订阅"',
             9680,
-            "微信",
+            "按月 订阅",
         ),
-        ("32 打车", "account:支付宝", 3200, "支付宝"),
-        ("1200 备用金 transfer account:工资卡 to:储蓄卡", "amount:1300", 130000, "工资卡"),
+        ("32 打车", "cat:交通", 3200, "交通"),
+        ("1200 兼职 in cat:兼职", "amount:1300", 130000, "兼职"),
     ],
 )
 async def test_help_to_ledger_write_and_followup_edit_preserves_one_row(
-    tmp_path, add_args, edit_args, expected_cents, expected_account
+    tmp_path, add_args, edit_args, expected_cents, expected_category
 ):
     with managed_pendo_database(tmp_path) as database:
         ledger = LedgerHandler(database)
@@ -369,8 +369,8 @@ async def test_help_to_ledger_write_and_followup_edit_preserves_one_row(
 
         def write_from_help(_route, messages, _kwargs):
             help_text = messages[-1]["content"]
-            assert all(field in help_text for field in ("account:", "to:", "remark:", "currency:"))
-            assert "现金" in help_text and "CNY" in help_text
+            assert all(field in help_text for field in ("type:", "cat:", "date:"))
+            assert "expense" in help_text and "income" in help_text
             return ai_response(
                 "", [tool_call("xiaoqing_command", {"commands": ["/pendo ledger add " + add_args]})]
             )
@@ -411,7 +411,7 @@ async def test_help_to_ledger_write_and_followup_edit_preserves_one_row(
         items = database.get_all_items(str(ADMIN_ID), {"type": "ledger"})
         assert len(items) == 1 and items[0].id == item_id
         assert items[0].amount_cents == expected_cents
-        assert items[0].account_name == expected_account
+        assert items[0].ledger_category == expected_category
         assert database.get_connection().execute("SELECT COUNT(*) FROM items").fetchone()[0] == 1
         assert runner.run.await_count == 2
         assert context.actions == []

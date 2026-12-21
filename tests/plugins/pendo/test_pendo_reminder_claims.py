@@ -390,7 +390,6 @@ def _ledger_row(item_id: str, title: str, ledger_date: str, amount_cents: int) -
         "owner_id"        : "qq:1001",
         "type"            : "ledger",
         "title"           : title,
-        "currency"        : "CNY",
         "amount"          : amount_cents // 100,
         "amount_cents"    : amount_cents,
         "transaction_type": "expense",

@@ -77,7 +77,6 @@ _ITEM_INDEXES = (
     f"CREATE INDEX IF NOT EXISTS idx_diary_date ON items(diary_date) WHERE type='{ItemType.DIARY.value}'",
     f"CREATE INDEX IF NOT EXISTS idx_diary_entry_time ON items(entry_time) WHERE type='{ItemType.DIARY.value}'",
     f"CREATE INDEX IF NOT EXISTS idx_ledger_date ON items(ledger_date) WHERE type='{ItemType.LEDGER.value}'",
-    f"CREATE INDEX IF NOT EXISTS idx_ledger_account ON items(owner_id, account_name, deleted) WHERE type='{ItemType.LEDGER.value}'",
     f"CREATE INDEX IF NOT EXISTS idx_ledger_transaction_type ON items(owner_id, transaction_type, deleted) WHERE type='{ItemType.LEDGER.value}'",
     "CREATE INDEX IF NOT EXISTS idx_items_event_collection ON items(event_collection_id, event_index) WHERE type='event' AND deleted = 0",
     "CREATE INDEX IF NOT EXISTS idx_items_event_role ON items(owner_id, event_role, deleted) WHERE type='event'",
@@ -137,14 +136,9 @@ def _create_core_schema(cursor: sqlite3.Cursor) -> None:
             notes TEXT,
             amount REAL,
             amount_cents INTEGER,
-            currency TEXT,
             transaction_type TEXT,
             ledger_category TEXT,
             ledger_date TEXT,
-            account_name TEXT,
-            counter_account_name TEXT,
-            merchant TEXT,
-            remark TEXT,
             version INTEGER NOT NULL DEFAULT 0
         )
     """)

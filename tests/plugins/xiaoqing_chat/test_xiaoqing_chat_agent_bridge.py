@@ -223,7 +223,7 @@ async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
 
     async def finish(_route, _messages, _kwargs):
         await release.wait()
-        return ai_response("", [tool_call("final_answer", {"text": "记好了，98，走的支付宝"})])
+        return ai_response("", [tool_call("final_answer", {"text": "记好了，98，归到服务"})])
 
     agent_context = make_agent_context(
         tmp_path / "agent",
@@ -242,7 +242,7 @@ async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
     agent = SimpleNamespace(handle_turn=handle_turn, report_delivery=AsyncMock())
     hctx = _hctx(mock_context, agent)
     chat = AsyncMock(return_value=[{"type": "text", "data": {"text": "普通聊天回复"}}])
-    turn = _turn(hctx, _event(), text="帮我记一下，订阅费98，支付宝")
+    turn = _turn(hctx, _event(), text="帮我记一下，订阅费98，分类服务")
     reply = await agent_bridge.answer_with_agent_or_chat(turn, chat)
     assert reply == [] and sent_texts(agent_context) == []
     assert chat.await_count <= 1
@@ -253,28 +253,28 @@ async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
     release.set()
     assert task.runner is not None
     await task.runner
-    assert [text.strip() for text in sent_texts(agent_context)] == ["记好了，98，走的支付宝"]
+    assert [text.strip() for text in sent_texts(agent_context)] == ["记好了，98，归到服务"]
     records = await runtime.store.recent(group_scope(67890), 5)
     assert len(records) == 1 and records[0]["delivery"] == "sent"
 
     # 这一轮要在当轮等到结果：等待上限取最大值，做完就返回，不靠机器够快
     agent_context.agent_config["inline_wait_seconds"] = 25
     agent_context.ai.script                           = [
-        ai_response(json.dumps({"action": "task", "goal": "把刚才订阅费的账户改为微信"})),
-        ai_response("", [tool_call("final_answer", {"text": "改好了，走的微信"})]),
+        ai_response(json.dumps({"action": "task", "goal": "把刚才订阅费的分类改为学习"})),
+        ai_response("", [tool_call("final_answer", {"text": "改好了，归到学习"})]),
     ]
-    reply = await _delegate(_turn(hctx, _event(), text="刚才那笔改成微信"))
+    reply = await _delegate(_turn(hctx, _event(), text="刚才那笔改成学习"))
     assert isinstance(reply, DeliverySegments)
-    assert reply[0]["data"]["text"] == "改好了，走的微信"
+    assert reply[0]["data"]["text"] == "改好了，归到学习"
     # 接着说：前一轮的交付（final_answer 的调用）在同一份办事会话里。
     delivered = [
         json.loads(call["function"]["arguments"]).get("text")
         for message in agent_context.ai.calls[-1][1][:-1]
         for call in message.get("tool_calls") or ()
     ]
-    assert "记好了，98，走的支付宝" in delivered
+    assert "记好了，98，归到服务" in delivered
     await reply.delivery_receipt.record(True)
-    assert [m.content for m in bot_replies(CHAT_ID)][-1] == "改好了，走的微信"
+    assert [m.content for m in bot_replies(CHAT_ID)][-1] == "改好了，归到学习"
     assert sum(m.source_plugin == "xiaoqing_agent" for m in bot_replies(CHAT_ID)) == 1
     await agent_main.shutdown(agent_context)
 

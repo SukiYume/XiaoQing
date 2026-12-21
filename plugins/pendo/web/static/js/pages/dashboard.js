@@ -5,14 +5,12 @@ import { errorMessage, formatAmount, formatMoneyCompact, PRIORITY_LABELS, signed
 import { formatClock, formatDateTime, formatMonthDay } from '../utils/timezone.js';
 import { createLatestGate, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 
-// 本月还没有人民币账目时的收支
-const NO_CNY_TOTALS = Object.freeze({ income: 0, expense: 0, balance: 0 });
 
 let _container              = null;
 let _unsubscribeDataChanges = null;
 const _loadGate             = createLatestGate();
 
-function buildHero(summary, cny) {
+function buildHero(summary, ledger) {
     return `
         ${pageHeader({
             eyebrow: 'DASHBOARD',
@@ -21,11 +19,11 @@ function buildHero(summary, cny) {
             actions: `
                 <span class="tag">本月 ${summary.events_month} 场日程</span>
                 <span class="tag">${summary.tasks_pending} 项进行中任务</span>
-                <span class="tag">支出 ${formatMoneyCompact(cny.expense)}</span>`,
+                <span class="tag">支出 ${formatMoneyCompact(ledger.expense)}</span>`,
         })}`;
 }
 
-function renderSummaryCards(summary, cny) {
+function renderSummaryCards(summary, ledger) {
     const cards = [
         {
             tone: 'events',
@@ -44,7 +42,7 @@ function renderSummaryCards(summary, cny) {
         {
             tone: 'ledger',
             badge: '财务',
-            value: formatMoneyCompact(cny.expense),
+            value: formatMoneyCompact(ledger.expense),
             label: '本月支出',
             meta: '按当前自然月累计',
         },
@@ -243,21 +241,21 @@ function renderRecentLedger(recentLedger) {
                             <strong>${escapeHtml(item.title || '(无摘要)')}</strong>
                             <span>${escapeHtml(item.ledger_category)} · ${item.ledger_date}</span>
                         </div>
-                        <div class="dashboard-ledger-amount ${item.transaction_type}">${signedLedgerAmount(item, { transferSign: '' })}</div>
+                        <div class="dashboard-ledger-amount ${item.transaction_type}">${signedLedgerAmount(item)}</div>
                     </article>`;
                 })
                 .join('')}
         </div>`;
 }
 
-function renderFinancePanel({ spending_trend: spendingTrend, ledger_by_currency: byCurrency, recent_ledger: recentLedger }, cny) {
-    const { income, expense, balance } = cny;
+function renderFinancePanel({ spending_trend: spendingTrend, ledger_summary: ledger, recent_ledger: recentLedger }) {
+    const { income, expense, balance } = ledger;
     return `
         <section class="panel dashboard-panel">
             <div class="dashboard-panel-header">
                 <div>
                     <h3 class="dashboard-panel-title"><span class="pixel-icon" data-module="ledger" aria-hidden="true"></span>本月财务</h3>
-                    <p>人民币走势与各币种独立汇总。</p>
+                    <p>本月至今的收支、结余和每日支出。</p>
                 </div>
                 <a class="dashboard-link" href="#/ledger">查看账本 →</a>
             </div>
@@ -276,7 +274,6 @@ function renderFinancePanel({ spending_trend: spendingTrend, ledger_by_currency:
                         <strong class="readout dashboard-finance-value ${balance >= 0 ? 'positive' : 'negative'}">${formatAmount(balance)}</strong>
                     </div>
                 </div>
-                ${Object.entries(byCurrency).filter(([code]) => code !== 'CNY').map(([code, totals]) => `<p>${escapeHtml(code)} · 收入 ${formatAmount(totals.income, code)} · 支出 ${formatAmount(totals.expense, code)} · 结余 ${formatAmount(totals.balance, code)}</p>`).join('')}
                 <a class="card dashboard-chart-card" href="#/stats">
                     <div class="dashboard-chart-head">
                         <strong>支出走势</strong>
@@ -309,20 +306,19 @@ function renderDiaryPanel(summary) {
 }
 
 function buildDashboardMarkup(data) {
-    const { summary } = data;
-    const cny         = data.ledger_by_currency.CNY || NO_CNY_TOTALS;
+    const { summary, ledger_summary: ledger } = data;
 
     return `
         <div class="page">
-            ${buildHero(summary, cny)}
-            ${renderSummaryCards(summary, cny)}
+            ${buildHero(summary, ledger)}
+            ${renderSummaryCards(summary, ledger)}
             <div class="dashboard-grid">
                 <div class="dashboard-column">
                     ${renderMonthlyAgenda(data.events_agenda)}
                     ${renderTasksPanel(data.tasks)}
                 </div>
                 <div class="dashboard-column">
-                    ${renderFinancePanel(data, cny)}
+                    ${renderFinancePanel(data)}
                     ${renderDiaryPanel(summary)}
                 </div>
             </div>

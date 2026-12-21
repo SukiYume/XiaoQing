@@ -13,7 +13,7 @@ from ..utils import bucket_slots
 
 JsonObject      = dict[str, Any]
 SqlParams       = list[str | int]
-TransactionType = Literal["expense", "income", "transfer"]
+TransactionType = Literal["expense", "income"]
 CompareMode     = Literal["previous_period", "previous_year_to_date", "none"]
 BucketMode      = Literal["day", "month"]
 
@@ -30,10 +30,8 @@ class LedgerFilters:
     """一次账本洞察查询使用的完整筛选条件。"""
 
     owner_id        : str
-    currency        : str                    = "CNY"
     transaction_type: TransactionType | None = None
     category        : str | None             = None
-    account_name    : str | None             = None
     start_date      : str | None             = None
     end_date        : str | None             = None
     amount_min_cents: int | None             = None
@@ -43,8 +41,8 @@ class LedgerFilters:
 def build_ledger_where(filters: LedgerFilters) -> tuple[list[str], SqlParams]:
     """生成参数化账本查询条件；金额始终以整数分字段比较。"""
 
-    where             = ["type = 'ledger'", "owner_id = ?", "deleted = 0", "currency = ?"]
-    params: SqlParams = [filters.owner_id, filters.currency]
+    where             = ["type = 'ledger'", "owner_id = ?", "deleted = 0"]
+    params: SqlParams = [filters.owner_id]
 
     if filters.transaction_type:
         where.append("transaction_type = ?")
@@ -52,9 +50,6 @@ def build_ledger_where(filters: LedgerFilters) -> tuple[list[str], SqlParams]:
     if filters.category:
         where.append("ledger_category = ?")
         params.append(filters.category)
-    if filters.account_name:
-        where.append("(account_name = ? OR counter_account_name = ?)")
-        params.extend([filters.account_name, filters.account_name])
     if filters.start_date:
         where.append("ledger_date >= ?")
         params.append(filters.start_date)
@@ -142,20 +137,19 @@ def _build_focus_details(
     slots                   = bucket_slots(start, end, bucket_mode)
     labels                  = dict(slots)
     trend_rows              = conn.execute(
-        f"""SELECT ledger_date, ROUND(amount_cents / 100.0, 2)
+        f"""SELECT ledger_date, amount_cents
             FROM items
             WHERE {" AND ".join(where)} AND ledger_date IS NOT NULL
             ORDER BY ledger_date, created_at, id""",
         params,
     ).fetchall()
 
-    bucket_totals: defaultdict[str, float] = defaultdict(float)
-    bucket_counts: defaultdict[str, int]   = defaultdict(int)
-    candle_map   : dict[str, JsonObject]   = {}
-    for ledger_date, amount in trend_rows:
-        key            = ledger_date if bucket_mode == "day" else ledger_date[:7]
-        numeric_amount = float(amount or 0)
-        bucket_totals[key] += numeric_amount
+    bucket_totals: defaultdict[str, int] = defaultdict(int)
+    bucket_counts: defaultdict[str, int] = defaultdict(int)
+    candle_map   : dict[str, JsonObject] = {}
+    for ledger_date, cents in trend_rows:
+        key = ledger_date if bucket_mode == "day" else ledger_date[:7]
+        bucket_totals[key] += cents
         bucket_counts[key] += 1
 
         candle = candle_map.get(key)
@@ -163,21 +157,21 @@ def _build_focus_details(
             candle_map[key] = {
                 "key"  : key,
                 "label": labels[key],
-                "open" : numeric_amount,
-                "close": numeric_amount,
-                "high" : numeric_amount,
-                "low"  : numeric_amount,
+                "open" : cents,
+                "close": cents,
+                "high" : cents,
+                "low"  : cents,
             }
             continue
-        candle["high"]  = max(candle["high"], numeric_amount)
-        candle["low"]   = min(candle["low"], numeric_amount)
-        candle["close"] = numeric_amount
+        candle["high"]  = max(candle["high"], cents)
+        candle["low"]   = min(candle["low"], cents)
+        candle["close"] = cents
 
     trend: list[JsonObject] = [
         {
             "key"  : key,
             "label": label,
-            "total": round(bucket_totals.get(key, 0), 2),
+            "total": bucket_totals.get(key, 0) / 100,
             "count": bucket_counts.get(key, 0),
         }
         for key, label in slots
@@ -186,10 +180,10 @@ def _build_focus_details(
         {
             "key"  : key,
             "label": candle["label"],
-            "open" : round(candle["open"], 2),
-            "close": round(candle["close"], 2),
-            "high" : round(candle["high"], 2),
-            "low"  : round(candle["low"], 2),
+            "open" : candle["open"] / 100,
+            "close": candle["close"] / 100,
+            "high" : candle["high"] / 100,
+            "low"  : candle["low"] / 100,
         }
         for key, _label in slots
         if (candle := candle_map.get(key)) is not None
@@ -223,22 +217,18 @@ def build_ledger_insights(
     owner_id: str,
     transaction_type: TransactionType | None = None,
     category: str | None                     = None,
-    account_name: str | None                 = None,
     start_date: str | None                   = None,
     end_date: str | None                     = None,
     amount_min_cents: int | None             = None,
     amount_max_cents: int | None             = None,
     compare_mode: CompareMode                = "previous_period",
-    currency: str                            = "CNY",
 ) -> JsonObject:
     """生成账本页的筛选洞察。"""
 
     filters = LedgerFilters(
         owner_id         = owner_id,
-        currency         = currency,
         transaction_type = transaction_type,
         category         = category,
-        account_name     = account_name,
         start_date       = start_date,
         end_date         = end_date,
         amount_min_cents = amount_min_cents,
@@ -261,8 +251,7 @@ def build_ledger_insights(
     )
 
     return {
-        "currency": filters.currency,
-        "summary" : {
+        "summary": {
             "focus_transaction_type": focus_transaction_type,
             "focus_total"           : focus_total,
             "average_focus_amount"  : round(focus_total / focus_count, 2) if focus_count else 0,

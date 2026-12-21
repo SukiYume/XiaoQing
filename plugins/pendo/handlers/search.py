@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from datetime import datetime, tzinfo
 from typing import Any, Final, cast
@@ -12,7 +13,6 @@ from ..config import PendoConfig
 from ..core.types import CommandMessage
 from ..models.item import DiaryItem, EventItem, LedgerItem, NoteItem, TaskItem
 from ..services.db import Database
-from ..utils.currency import currency_label
 from ..utils.db_ops import DbOpsMixin
 from ..utils.formatters import (
     PRIORITY_ICONS,
@@ -32,9 +32,7 @@ from ..utils.time_utils import TimezoneHelper, parse_time_range
 from ..utils.validators import (
     LEDGER_TRANSACTION_TYPES,
     MAX_CATEGORY_CHARS,
-    MAX_LEDGER_ACCOUNT_CHARS,
     MAX_LEDGER_CATEGORY_CHARS,
-    MAX_LEDGER_MERCHANT_CHARS,
     MAX_TAG_CHARS,
     TASK_STATUSES,
     sanitize_search_keyword,
@@ -56,14 +54,11 @@ _FILTER_KEY_ALIASES    : Final = {
     "status"          : "status",
     "category"        : "category",
     "transaction_type": "transaction_type",
-    "account"         : "account_name",
-    "merchant"        : "merchant",
     "tag"             : "tags",
     "tags"            : "tags",
     "range"           : "range",
 }
-_LEDGER_FILTER_KEYS: Final = frozenset({"transaction_type", "account_name", "merchant"})
-_TYPE_ACTION_HINTS : Final[dict[str, str]] = {
+_TYPE_ACTION_HINTS: Final[dict[str, str]] = {
     "event" : "/pendo event view <id>",
     "task"  : "/pendo todo view <id>",
     "note"  : "/pendo note view <id>",
@@ -127,6 +122,8 @@ class SearchHandler(DbOpsMixin):
         )
         query_words: list[str] = []
         for word in words:
+            if re.match(r"^[A-Za-z_]+[:=](?!//)", word):
+                raise ValueError(f"不支持的搜索参数: {word}")
             if not word.startswith("#"):
                 query_words.append(word)
                 continue
@@ -153,10 +150,9 @@ class SearchHandler(DbOpsMixin):
         if transaction_type and transaction_type.casefold() not in LEDGER_TRANSACTION_TYPES:
             raise ValueError(f"无效交易类型: {transaction_type}")
 
-        has_ledger_filter = bool(_LEDGER_FILTER_KEYS.intersection(raw_filters))
-        if status and has_ledger_filter:
+        if status and transaction_type:
             raise ValueError("待办状态不能与账目专属筛选同时使用")
-        inferred_type = "task" if status else ("ledger" if has_ledger_filter else None)
+        inferred_type = "task" if status else ("ledger" if transaction_type else None)
         if item_type and inferred_type and item_type != inferred_type:
             raise ValueError(f"{item_type} 类型不能使用 {inferred_type} 专属筛选")
         return item_type or inferred_type
@@ -189,12 +185,6 @@ class SearchHandler(DbOpsMixin):
             filters[category_key] = check_length(category.strip(), "分类筛选", category_limit)
         if transaction_type := raw_filters.get("transaction_type"):
             filters["transaction_type"] = transaction_type.casefold()
-        for key, label, limit in (
-            ("account_name", "账户筛选", MAX_LEDGER_ACCOUNT_CHARS),
-            ("merchant", "商户筛选", MAX_LEDGER_MERCHANT_CHARS),
-        ):
-            if value := raw_filters.get(key):
-                filters[key] = check_length(value.strip(), label, limit)
         if tag := raw_filters.get("tags"):
             bounded_tag     = check_length(tag.strip(), "标签筛选", MAX_TAG_CHARS)
             filters["tags"] = validate_tag(bounded_tag)
@@ -291,27 +281,14 @@ class SearchHandler(DbOpsMixin):
         icon      = TYPE_ICONS[item.type.value]
         main_line = f"• {icon} {title}"
         if isinstance(item, LedgerItem):
-            # 搜索结果里符号紧贴金额
-            sign = TRANSACTION_SIGNS[item.transaction_type].rstrip()
-            main_line += f"  {sign}{currency_label(item.currency)}{item.amount_cents / 100:.2f}"
+            main_line += (
+                f"  {TRANSACTION_SIGNS[item.transaction_type]}¥{item.amount_cents / 100:.2f}"
+            )
         elif isinstance(item, TaskItem):
             main_line += f" {ItemFormatter.format_status_icon(item.status.value)}"
             if item.priority <= 2:
                 main_line += f" {PRIORITY_ICONS.get(item.priority, '')}"
         return main_line
-
-    @staticmethod
-    def _ledger_detail_parts(item: LedgerItem) -> list[str]:
-        details: list[str] = []
-        if item.ledger_category:
-            details.append(f"📂{single_line_text(item.ledger_category)}")
-        if item.account_name:
-            account = single_line_text(item.account_name)
-            counter = single_line_text(item.counter_account_name)
-            details.append(f"🏦{account + '→' + counter if counter else account}")
-        if item.merchant:
-            details.append(f"🏷️{single_line_text(item.merchant)}")
-        return details
 
     @staticmethod
     def _common_detail_parts(item: SearchItem) -> list[str]:
@@ -330,9 +307,10 @@ class SearchHandler(DbOpsMixin):
         if time_info := self._get_item_time_info(item, display_timezone):
             details.append(time_info)
         if isinstance(item, LedgerItem):
-            details.extend(self._ledger_detail_parts(item))
-        else:
-            details.extend(self._common_detail_parts(item))
+            if item.ledger_category:
+                details.append(f"📂{single_line_text(item.ledger_category)}")
+            return details
+        details.extend(self._common_detail_parts(item))
         if isinstance(item, EventItem) and item.remind_times:
             details.append(f"🔔{len(item.remind_times)}个提醒")
         if (
@@ -364,8 +342,7 @@ class SearchHandler(DbOpsMixin):
 
     def _get_content_preview(self, item: SearchItem, query: str) -> str:
         """提取单行内容片段，并尽量把命中位置保留在固定预算内。"""
-        source  = item.remark if isinstance(item, LedgerItem) else item.content
-        content = single_line_text(source)
+        content = single_line_text(item.content)
         if not content or content == single_line_text(item.title):
             return ""
 
@@ -425,10 +402,6 @@ class SearchHandler(DbOpsMixin):
             transaction_type = filters["transaction_type"]
             label            = TRANSACTION_TYPE_LABELS.get(transaction_type, transaction_type)
             parts.append(f"交易={label}")
-        if filters.get("account_name"):
-            parts.append(f"账户={filters['account_name']}")
-        if filters.get("merchant"):
-            parts.append(f"商户={filters['merchant']}")
         if filters.get("start_date") or filters.get("end_date"):
             parts.append(f"时间={filters.get('start_date', '')}~{filters.get('end_date', '')}")
         return " | ".join(parts)

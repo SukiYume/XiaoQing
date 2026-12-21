@@ -19,7 +19,7 @@ Pendo 在私聊里帮你记录日程、待办、笔记、日记和账目，也�
 /pendo todo add 写周报 plan:2030-05-01 cat:工作 p:2
 /pendo note add title:会议纪要 content 讨论部署方案 cat:工作 #复盘
 /pendo diary add 今天完成了项目复盘 mood:happy score:8
-/pendo ledger quick 35.5 午饭 cat:餐饮 account:微信
+/pendo ledger quick 35.5 午饭 cat:餐饮
 /pendo search 组会 type=event range=last30d
 ```
 
@@ -218,14 +218,14 @@ Pendo 在私聊里帮你记录日程、待办、笔记、日记和账目，也�
 
 ## 账本
 
-平时记账可以用 `ledger quick`。例如，`/pendo ledger quick 35.5 午饭 cat:餐饮 account:微信` 会记录一笔支出：
+平时记账可以用 `ledger quick`。例如，`/pendo ledger quick 35.5 午饭 cat:餐饮` 会记录一笔支出：
 
 ```text
 /pendo ledger add
-/pendo ledger add <金额> <描述> [cat:分类] [in|out|transfer|type:] [account:账户] [to:账户] [merchant:商户] [date:日期] [remark:备注] [currency:CNY]
+/pendo ledger add <金额> <描述> [cat:分类] [in|out|type:expense/income] [date:日期]
 /pendo ledger quick <金额> <描述> [字段...]
 /pendo ledger record <JSON>
-/pendo ledger list [范围] [type:] [account:] [to:] [merchant:] [cat:] [amount:min..max] [all|page:n] [ex]
+/pendo ledger list [范围] [type:] [cat:] [amount:min..max] [all|page:n] [ex]
 /pendo ledger view <id>
 /pendo ledger edit <id> <字段:值>...
 /pendo ledger delete <id>
@@ -234,18 +234,16 @@ Pendo 在私聊里帮你记录日程、待办、笔记、日记和账目，也�
 
 `ledger` 也可以写成 `bill`、`finance`、`记账` 或 `账单`。`ledger list` 和 `ledger summary` 不写范围时使用本月。`ledger list` 里的 `ex` 会额外显示各分类的最大单笔，`amount:20..100` 表示金额在 20 到 100 元之间。
 
-只发送 `ledger add` 时，Pendo 会依次询问金额、描述、交易类型、账户、分类和商户。交易类型、账户和分类可以用编号选择，回复 `0`、`跳过` 或 `默认` 使用默认值。转账写 `transfer`（`type:transfer`），并用 `to:账户` 指定转入账户。金额按整数分保存在 `amount_cents` 中，统计也使用这个字段。`amount` 只用来显示金额。
+只发送 `ledger add` 时，依次输入金额、摘要、方向和分类。方向选 `1` 支出或 `2` 收入，分类可选编号或分类名，`0` 表示其他。选定分类后立即保存。快捷命令用 `in` 标记收入、`out` 标记支出，默认支出。金额以元输入，按整数分保存和统计，页面以 ¥ 显示。
 
 `ledger record <JSON>` 用来一次保存一笔结构化账目，例如由 Agent 调用。必须填写 `amount_cents` 和 `title`，其中 `amount_cents` 是以分为单位的正整数。其他字段按下面的规则处理：
 
 | 字段 | 规则 |
 | --- | --- |
-| `transaction_type` | 默认 `expense`，也就是支出 |
-| `category`、`account` | 默认分别为“其他”和“现金” |
-| `date` | 默认今天 |
-| `currency` | 默认 CNY |
-| `to_account` | 转账时必须填写，不能与转出账户相同。转账的分类默认为“转账” |
-| `category_from`、`account_from` | 填写你自己已有账目的 ID，可以沿用它的分类或账户。分别不能与 `category`、`account` 同时填写 |
+| `transaction_type` | `expense` 表示支出（默认），`income` 表示收入 |
+| `category` | 分类名，默认“其他” |
+| `category_from` | 填写本人已有账目的 ID 沿用其分类，与 `category` 二选一 |
+| `date` | `YYYY-MM-DD`，默认用户当地今天 |
 
 ---
 
@@ -254,7 +252,7 @@ Pendo 在私聊里帮你记录日程、待办、笔记、日记和账目，也�
 这些命令用来查找记录、处理提醒、撤销操作和调整个人设置：
 
 ```text
-/pendo search <关键词> [#标签|tag=] [type=] [range=] [status=] [category=] [transaction_type=] [account=] [merchant=]
+/pendo search <关键词> [#标签|tag=] [type=] [range=] [status=] [category=] [transaction_type=]
 /pendo confirm <id>
 /pendo snooze <id> <10m|30分钟|1h|1d|19:00>
 /pendo undo [1..5]
@@ -278,7 +276,7 @@ Pendo 在私聊里帮你记录日程、待办、笔记、日记和账目，也�
 
 ### 搜索
 
-筛选条件写成 `key=value` 或 `key:value`。`type` 可以是 `event`、`task`、`note`、`diary` 或 `ledger`。`status` 用于待办，取 `open`、`done` 或 `cancelled`。`transaction_type`、`account` 和 `merchant` 用于账目，`transaction_type` 取 `income`、`expense` 或 `transfer`。写了 `status` 时只搜索待办，写了 `transaction_type`、`account` 或 `merchant` 时只搜索账目，这两类条件不能同时使用。写了 `type=ledger` 时，`category` 按账目分类筛选。每次最多显示 15 条结果，重复日程只显示一条，还有更多结果时请添加条件缩小范围。
+筛选条件写成 `key=value` 或 `key:value`。`type` 可以是 `event`、`task`、`note`、`diary` 或 `ledger`。`status` 用于待办，取 `open`、`done` 或 `cancelled`。`transaction_type` 用于账目，取 `income` 或 `expense`。`status` 与 `transaction_type` 分别限定待办和账目，每次只能选用一项。写了 `type=ledger` 时，`category` 按账目分类筛选。每次最多显示 15 条结果，重复日程只显示一条，还有更多结果时请添加条件缩小范围。
 
 ### 提醒
 
@@ -378,11 +376,11 @@ Scriptable 默认只显示小组件摘要。想在 iPhone 日历中查看所有�
 | 总览 | 查看本月日程、进行中的待办、本月支出和近 30 天的日记 |
 | 日程 | 管理日程、集合和提醒，可以新建单次和多节点日程。多节点日程的详情列出全部节点，重复日程的详情列出之后的 12 次。每个提醒到时间前，可以“提前确认”，停止它第一次和后续的发送，也可以“重新开启”，让它按原时间发送 |
 | 待办 | 用列表和双栏总览管理待办、筛选和更改状态 |
-| 记账 | 记账、管理账户、筛选账目和查看统计 |
+| 记账 | 记录收支、筛选账目和查看统计 |
 | 笔记 | 管理笔记、分类、标签和关联条目 |
 | 日记 | 按时间查看日记，编辑心情和模板回答 |
 | 搜索 | 搜索所有模块 |
-| 统计 | 按时段看各模块的图表，排成瀑布流：收支的走势、分类、来源、账户、单笔金额、星期分布和近 6 个月的同比环比，待办的结果、新增与收口、优先级、计划和分类，日程的密度、时段、周内热力图和分类，笔记的节奏、分类和标签，日记的字数、心情走势、心情分布和模板。上面是读数、关键洞察和全年活动日历。有多个币种时可以切换。没有数据的模块只占一行 |
+| 统计 | 按时段看各模块的图表，排成瀑布流：收支的走势、分类、来源、单笔金额、星期分布和近 6 个月的同比环比，待办的结果、新增与收口、优先级、计划和分类，日程的密度、时段、周内热力图和分类，笔记的节奏、分类和标签，日记的字数、心情走势、心情分布和模板。上面是读数、关键洞察和全年活动日历。没有数据的模块只占一行 |
 | 设置 | 修改个人设置，管理日历订阅，退出登录 |
 | 数据迁移 | 在“设置”页打开，导出和导入 Bundle，预览内容，查看跳过的记录和操作记录 |
 
@@ -458,7 +456,6 @@ Unicode 正文，以及带有中文或表情的文件名都能正常导入和导
 - **同时编辑**：在 Web 中打开完整编辑窗口时，会记录当时的版本号。如果另一个窗口先保存，旧窗口会提示冲突并保留你输入的内容。重新读取最新数据后，可以继续编辑。
 - **时区**：时区怎样参与计算见[个人设置](#个人设置)。Markdown 档案里的具体时间带 UTC 偏移，Widget 日历的时间也带偏移，手机切换时区后，日程的实际时间仍然正确。
 - **提醒**：修改待办的截止时间后，会重新计算相对截止时间设置的提醒。明确清空提醒时，也会清除提醒规则。撤销删除后，条目和等待发送的提醒会一起恢复，已经发送或确认的记录会保留。
-- **多种货币**：账目使用三个字母的货币代码，默认是 CNY。账本页可以输入其他三位代码，统计页可以在有账目的币种之间切换。收支、结余、分类和账户都按货币分别统计，不会直接相加。当前不支持汇率换算。总览页默认显示 CNY 走势，同时列出其他货币的汇总。Widget 的账目明细带有币种标识，摘要只算 CNY 的支出。
 - **字段长度**：标题最多 200 字，分类最多 50 字，标签最多 20 字，地点最多 200 字，正文、备注和日记回答最多 50,000 字，笔记最多关联 100 个条目。
 
 ## 数据模型

@@ -12,7 +12,7 @@ import {
 import { renderPagination } from '../components/pagination.js';
 import { renderLedgerInsightsPanel } from '../components/ledger_insights.js';
 import { renderCustomSelect, initCustomSelects } from '../components/custom_select.js';
-import { errorMessage, formatAmount, isValidDateInput, ledgerAccountLabel, signedLedgerAmount } from '../utils/format.js';
+import { errorMessage, formatAmount, isValidDateInput, signedLedgerAmount } from '../utils/format.js';
 import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS } from '../utils/date_ranges.js';
 import { todayInUserTimeZone } from '../utils/timezone.js';
 import { bindEnterAction, bindFormSubmit, createLatestGate, emitDataChanged, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
@@ -21,11 +21,10 @@ import { bindEnterAction, bindFormSubmit, createLatestGate, emitDataChanged, esc
 
 const PAGE_SIZE      = 50;
 const AMOUNT_PATTERN = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
-// 三种收支类型各自的方向图标、金额样式和名称。
+// 收支两种方向各自的方向图标、金额样式和名称。
 const TRANSACTION_STYLES = Object.freeze({
     expense: { icon: '↓', amountClass: 'ledger-amount-expense', label: '支出' },
     income: { icon: '↑', amountClass: 'ledger-amount-income', label: '收入' },
-    transfer: { icon: '↔', amountClass: 'ledger-amount-transfer', label: '转账' },
 });
 const TRANSACTION_TYPE_OPTIONS = Object.entries(TRANSACTION_STYLES).map(([value, { label }]) => ({
     value,
@@ -39,19 +38,14 @@ const DATE_FILTER_LABELS = Object.freeze(
     Object.fromEntries(DATE_FILTER_OPTIONS.map(({ value, label }) => [value, label])),
 );
 
-const EMPTY_SUMMARY = Object.freeze({ income: 0, expense: 0, transfer: 0, balance: 0 });
+const EMPTY_SUMMARY = Object.freeze({ income: 0, expense: 0, balance: 0 });
 
 const LEDGER_FIELDS = [
-    { name: 'transaction_type', label: '类型', type: 'select', options: TRANSACTION_TYPE_OPTIONS },
+    { name: 'transaction_type', label: '方向', type: 'select', options: TRANSACTION_TYPE_OPTIONS },
     { name: 'amount', label: '金额', type: 'number', required: true, step: '0.01' },
-    { name: 'currency', label: '币种', type: 'text', placeholder: 'CNY' },
     { name: 'title', label: '摘要', type: 'text', required: true },
     { name: 'ledger_category', label: '分类', type: 'text', placeholder: '其他' },
     { name: 'ledger_date', label: '日期', type: 'date' },
-    { name: 'account_name', label: '账户', type: 'text', placeholder: '现金' },
-    { name: 'counter_account_name', label: '转入账户', type: 'text', placeholder: '转账时填写' },
-    { name: 'merchant', label: '商户/对方', type: 'text' },
-    { name: 'remark', label: '备注', type: 'textarea' },
 ];
 
 // ── 页面状态 ─────────────────────────────────────────────────────────────────
@@ -61,11 +55,9 @@ let _items                 = [];
 let _total                 = 0;
 let _page                  = 1;
 let _dateFilter            = 'month';
-let _currency              = 'CNY';
 let _allRange              = null;
 let _transactionTypeFilter = '';
 let _categoryFilter        = '';
-let _accountFilter         = '';
 let _amountMin             = '';
 let _amountMax             = '';
 let _sortMode              = 'date';
@@ -74,7 +66,6 @@ let _customDateEnd         = '';
 let _summaryData           = EMPTY_SUMMARY;
 let _insightsData          = null;
 let _allCategories         = [];
-let _allAccounts           = [];
 let _amountDebounceTimer   = null;
 let _quickAddSaving        = false;
 // 快速记账草稿：查询、分页、排序或数据变更会整页重绘，重绘前先记下用户正在填写的内容。
@@ -112,22 +103,18 @@ function parseAmountInput(value, { allowZero = true } = {}) {
     return !Number.isFinite(amount) || (!allowZero && amount === 0) ? null : amount;
 }
 
-// 快速记账和编辑弹窗共用的检查，返回第一处问题，没有问题时是空串；空账户由服务端记成现金
-function ledgerEntryProblem({ amount, title, ledger_date, transaction_type, account_name, counter_account_name }) {
+// 快速记账和编辑弹窗共用的检查，返回第一处问题，没有问题时是空串
+function ledgerEntryProblem({ amount, title, ledger_date }) {
     if (!(amount > 0)) return '请填写有效金额';
     if (!title) return '请填写摘要';
     if (!isValidDateInput(ledger_date)) return '请填写有效日期，格式为 YYYY-MM-DD';
-    if (transaction_type !== 'transfer') return '';
-    if (!counter_account_name) return '转账需要填写转入账户';
-    if ((account_name || '现金') === counter_account_name) return '转出账户和转入账户不能相同';
     return '';
 }
 
 function currentFilterParams() {
-    const params = { ...dateRangeForFilter(_dateFilter), currency: _currency };
+    const params = dateRangeForFilter(_dateFilter);
     if (_transactionTypeFilter) params.transaction_type = _transactionTypeFilter;
     if (_categoryFilter) params.category = _categoryFilter;
-    if (_accountFilter) params.account_name = _accountFilter;
     const amountMin = parseAmountInput(_amountMin);
     const amountMax = parseAmountInput(_amountMax);
     if (amountMin !== null) params.amount_min = amountMin;
@@ -153,7 +140,7 @@ async function fetchItems(page) {
         ...currentFilterParams(),
         type: 'ledger',
         date_field: 'ledger_date',
-        sort: _sortMode === 'amount' ? 'amount' : 'ledger_date',
+        sort: _sortMode === 'amount' ? 'amount_cents' : 'ledger_date',
         order: 'desc',
         page,
         page_size: PAGE_SIZE,
@@ -177,15 +164,6 @@ async function fetchCategories() {
     }
 }
 
-async function fetchAccounts() {
-    try {
-        const { data } = await api.get('/items/ledger/accounts');
-        return data.accounts;
-    } catch {
-        return ['现金'];
-    }
-}
-
 async function fetchInsights() {
     const params = currentFilterParams();
     params.compare_mode = compareModeForFilter(_dateFilter);
@@ -196,12 +174,11 @@ async function fetchInsights() {
 // ── render ────────────────────────────────────────────────────────────────────
 
 function renderSummaryCards() {
-    const { income, expense, transfer, balance } = _summaryData;
+    const { income, expense, balance } = _summaryData;
     const cards = [
         ['income', '收入', income, 'ledger-amount-income'],
         ['expense', '支出', expense, 'ledger-amount-expense'],
         ['balance', '结余', balance, balance >= 0 ? 'ledger-amount-income' : 'ledger-amount-expense'],
-        ['transfer', '转账', transfer, 'ledger-amount-transfer'],
     ];
     return `
         <div class="ledger-summary-cards">
@@ -211,7 +188,7 @@ function renderSummaryCards() {
             <div class="tile ledger-summary-card ${kind}">
                 <span class="ledger-summary-icon" aria-hidden="true"><span class="pixel-icon" data-icon="${kind}"></span></span>
                 <div class="ledger-summary-label">${label}</div>
-                <div class="readout ledger-summary-value ${amountClass}">${formatAmount(amount, _currency)}</div>
+                <div class="readout ledger-summary-value ${amountClass}">${formatAmount(amount)}</div>
             </div>`,
                 )
                 .join('')}
@@ -227,9 +204,6 @@ function captureQuickAddDraft() {
         amount: read('#qa-amount'),
         title: read('#qa-title'),
         category: read('#qa-category'),
-        account: read('#qa-account'),
-        counter: read('#qa-counter'),
-        merchant: read('#qa-merchant'),
         date: read('#qa-date'),
     };
 }
@@ -251,7 +225,7 @@ function renderQuickAdd() {
                 ${typeSelect}
             </div>
             <div class="ledger-qa-field">
-                <label class="ledger-qa-label" for="qa-amount">金额 · ${escapeHtml(_currency)}</label>
+                <label class="ledger-qa-label" for="qa-amount">金额（元）</label>
                 <input type="number" class="ledger-qa-amount" id="qa-amount" value="${keep('amount')}" placeholder="0.00" step="0.01" min="0" aria-label="金额">
             </div>
             <div class="ledger-qa-field ledger-qa-field--title">
@@ -263,18 +237,6 @@ function renderQuickAdd() {
                 <input type="text" id="qa-category" value="${keep('category')}" placeholder="其他" aria-label="分类">
             </div>
             <div class="ledger-qa-field">
-                <label class="ledger-qa-label" for="qa-account">账户</label>
-                <input type="text" id="qa-account" value="${keep('account')}" placeholder="现金" aria-label="账户">
-            </div>
-            <div class="ledger-qa-field">
-                <label class="ledger-qa-label" for="qa-counter">转入账户</label>
-                <input type="text" id="qa-counter" value="${keep('counter')}" placeholder="仅转账填写" aria-label="转入账户">
-            </div>
-            <div class="ledger-qa-field">
-                <label class="ledger-qa-label" for="qa-merchant">商户/对方</label>
-                <input type="text" id="qa-merchant" value="${keep('merchant')}" placeholder="可选" aria-label="商户或对方">
-            </div>
-            <div class="ledger-qa-field ledger-qa-field--date">
                 <label class="ledger-qa-label" for="qa-date">日期</label>
                 <input type="text" id="qa-date" value="${escapeHtml(draft.date || todayInUserTimeZone())}" inputmode="numeric" placeholder="YYYY-MM-DD" aria-label="记账日期">
             </div>
@@ -290,20 +252,8 @@ function renderFilterBar() {
         { value: '', label: '全部分类' },
         ..._allCategories.map((category) => ({ value: category, label: category })),
     ];
-    const accountOptions = [
-        { value: '', label: '全部账户' },
-        ..._allAccounts.map((account) => ({ value: account, label: account })),
-    ];
-
     return `
         <div class="ledger-filter-bar" id="ledger-filter-bar">
-            <div class="ledger-filter-item ledger-filter-item--currency">
-                <label for="filter-currency">币种</label>
-                <div class="ledger-filter-controls">
-                    <input id="filter-currency" class="ledger-custom-date-input" value="${escapeHtml(_currency)}" maxlength="3" size="4" aria-label="账本币种" placeholder="CNY">
-                    <button type="button" id="filter-currency-apply" class="btn btn-secondary">切换</button>
-                </div>
-            </div>
             <div class="ledger-filter-item">
                 <label id="filter-date-label">时段</label>
                 <div class="ledger-filter-controls">
@@ -320,12 +270,6 @@ function renderFilterBar() {
                 <label id="filter-transaction-type-label">类型</label>
                 <div class="ledger-filter-controls">
                     ${renderCustomSelect({ id: 'filter-transaction-type', options: typeOptions, selected: _transactionTypeFilter, className: 'pselect-block pselect-theme-ledger', labelledBy: 'filter-transaction-type-label' })}
-                </div>
-            </div>
-            <div class="ledger-filter-item">
-                <label id="filter-account-label">账户</label>
-                <div class="ledger-filter-controls">
-                    ${renderCustomSelect({ id: 'filter-account', options: accountOptions, selected: _accountFilter, className: 'pselect-block pselect-theme-ledger', labelledBy: 'filter-account-label' })}
                 </div>
             </div>
             <div class="ledger-filter-item">
@@ -352,7 +296,6 @@ function renderFilterBar() {
 function renderItemRow(item) {
     const style = TRANSACTION_STYLES[item.transaction_type];
     const meta  = _sortMode === 'amount' ? `<span class="ledger-row-meta">${escapeHtml(item.ledger_date)}</span>` : '';
-    const accountMeta = `<span class="ledger-row-meta">${escapeHtml(ledgerAccountLabel(item))}${item.merchant ? ' · ' + escapeHtml(item.merchant) : ''}</span>`;
     const id    = escapeHtml(item.id);
     const title = item.title || '(无摘要)';
     return `
@@ -361,7 +304,6 @@ function renderItemRow(item) {
             <button type="button" class="ledger-row-main" data-open-ledger="${id}" aria-label="查看账目：${escapeHtml(title)}">
                 <span class="ledger-row-title" title="${escapeHtml(item.title)}">${escapeHtml(title)}</span>
                 ${meta}
-                ${accountMeta}
             </button>
             <span class="badge ledger-category-badge">${escapeHtml(item.ledger_category)}</span>
             <span class="ledger-row-amount ${style.amountClass}">${signedLedgerAmount(item)}</span>
@@ -413,7 +355,7 @@ function renderPage() {
             ${pageHeader({
                 eyebrow: 'LEDGER',
                 title: '记账',
-                subtitle: `${DATE_FILTER_LABELS[_dateFilter]} · ${_total} 条账目 · ${escapeHtml(_currency)}`,
+                subtitle: `${DATE_FILTER_LABELS[_dateFilter]} · ${_total} 条账目`,
                 actions: '<button type="button" class="btn btn-primary" id="ledger-add-top">＋ 记一笔</button>',
             })}
             <div class="ledger-section-stack">
@@ -460,24 +402,9 @@ function attachListeners() {
         root.querySelector('#ledger-compose').open = true;
         root.querySelector('#qa-amount').focus();
     };
-    const currencyInput = root.querySelector('#filter-currency');
-    const applyCurrency = async () => {
-        const currency = currencyInput.value.trim().toUpperCase();
-        if (!/^[A-Z]{3}$/.test(currency)) {
-            showToast('请输入三个字母的币种代码，如 CNY、USD', 'warning');
-            return;
-        }
-        _currency = currency;
-        _allRange = null;
-        _page = 1;
-        await loadAndRender();
-    };
-    bindEnterAction(currencyInput, applyCurrency);
-    root.querySelector('#filter-currency-apply').onclick = applyCurrency;
-
     root.querySelector('#qa-submit').addEventListener('click', handleQuickAdd);
 
-    for (const id of ['qa-amount', 'qa-title', 'qa-category', 'qa-account', 'qa-counter', 'qa-merchant', 'qa-date']) {
+    for (const id of ['qa-amount', 'qa-title', 'qa-category', 'qa-date']) {
         root.querySelector(`#${id}`).addEventListener('keydown', (event) => {
             if (event.key !== 'Enter' || event.isComposing) return;
             event.preventDefault();
@@ -503,11 +430,6 @@ function attachListeners() {
         },
         'filter-category': async (value) => {
             _categoryFilter = value;
-            _page = 1;
-            await loadAndRender();
-        },
-        'filter-account': async (value) => {
-            _accountFilter = value;
             _page = 1;
             await loadAndRender();
         },
@@ -592,22 +514,16 @@ async function handleQuickAdd() {
     const amountInput   = root.querySelector('#qa-amount');
     const titleInput    = root.querySelector('#qa-title');
     const categoryInput = root.querySelector('#qa-category');
-    const accountInput  = root.querySelector('#qa-account');
-    const counterInput  = root.querySelector('#qa-counter');
-    const merchantInput = root.querySelector('#qa-merchant');
     const dateInput     = root.querySelector('#qa-date');
     const submitButton  = root.querySelector('#qa-submit');
 
-    // 分类和账户留空时由服务端补上默认值
+    // 分类留空时由服务端补上默认值
     const entry = {
         transaction_type: typeSelect.dataset.value,
         amount: parseAmountInput(amountInput.value, { allowZero: false }),
         title: titleInput.value.trim(),
         ledger_category: categoryInput.value.trim(),
         ledger_date: dateInput.value.trim(),
-        account_name: accountInput.value.trim(),
-        counter_account_name: counterInput.value.trim(),
-        merchant: merchantInput.value.trim(),
     };
     const problem = ledgerEntryProblem(entry);
     if (problem) {
@@ -617,16 +533,15 @@ async function handleQuickAdd() {
 
     _quickAddSaving = true;
     submitButton.disabled = true;
-    const submitted = { amount: amountInput.value, title: titleInput.value, merchant: merchantInput.value };
+    const submitted = { amount: amountInput.value, title: titleInput.value };
     try {
-        await api.post('/items', { type: 'ledger', ...entry, currency: _currency });
+        await api.post('/items', { type: 'ledger', ...entry });
         showToast('记录已添加', 'success');
         // 只清理本次已提交的字段；请求期间用户接着输入的新草稿保留（输入框可能已随重绘替换）。
         const live = _container?.querySelector('#ledger-quick-add');
         for (const [key, selector, original] of [
             ['amount', '#qa-amount', amountInput],
             ['title', '#qa-title', titleInput],
-            ['merchant', '#qa-merchant', merchantInput],
         ]) {
             const input = live?.querySelector(selector) || original;
             if (input.value === submitted[key]) input.value = '';
@@ -650,10 +565,6 @@ export function openDetailModal(item) {
         ['摘要', item.title],
         ['分类', item.ledger_category],
         ['日期', item.ledger_date],
-        ['账户', ledgerAccountLabel(item)],
-        ['商户/对方', item.merchant],
-        ['币种', item.currency],
-        ['备注', item.remark],
     ].filter(([, value]) => value);
 
     const rowsHtml = rows
@@ -722,15 +633,11 @@ function openEditModal(item) {
             showToast(problem, 'warning');
             return;
         }
-        if (!data.currency) data.currency = 'CNY';
-        if (!data.account_name) data.account_name = '现金';
-        if (data.transaction_type !== 'transfer') data.counter_account_name = '';
 
         saving = true;
         saveButton.disabled = true;
         try {
             await api.put(`/items/${encodeURIComponent(item.id)}`, { ...data, version: item.version });
-            _currency = data.currency.trim().toUpperCase();
             showToast('记录已更新', 'success');
             closeModal(content);
             emitDataChanged('ledger');
@@ -771,15 +678,12 @@ async function loadAndRender(refreshCategories = false) {
             const filters = currentFilterParams();
             delete filters.start_date;
             delete filters.end_date;
-            const bounds = await fetchItemRangeBounds({ type: 'ledger', currency: _currency, filters });
+            const bounds = await fetchItemRangeBounds({ type: 'ledger', filters });
             if (!isCurrent()) return;
             _allRange = bounds;
         }
         const fetches = [fetchItems(_page), fetchAggregate(), fetchInsights().catch(() => null)];
-        if (refreshCategories) {
-            fetches.push(fetchCategories());
-            fetches.push(fetchAccounts());
-        }
+        if (refreshCategories) fetches.push(fetchCategories());
         const results = await Promise.all(fetches);
         if (!isCurrent()) return;
         const maxPage = Math.max(1, Math.ceil(results[0].total / PAGE_SIZE));
@@ -792,10 +696,7 @@ async function loadAndRender(refreshCategories = false) {
         _total = results[0].total;
         _summaryData = results[1];
         _insightsData = results[2];
-        if (refreshCategories) {
-            _allCategories = results[3];
-            _allAccounts = results[4];
-        }
+        if (refreshCategories) _allCategories = results[3];
     } catch (err) {
         if (!isCurrent()) return;
         _items = [];
@@ -820,7 +721,6 @@ export async function render(container) {
     _summaryData = EMPTY_SUMMARY;
     _insightsData = null;
     _allCategories = [];
-    _allAccounts = ['现金'];
     _quickAddDraft = null;
 
     renderPage();

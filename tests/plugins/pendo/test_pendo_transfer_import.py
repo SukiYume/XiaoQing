@@ -167,6 +167,25 @@ def test_unavailable_id_is_remapped_without_touching_its_owner(
         assert db.get_item("external", owner_id=owner).title == "旧记录"
 
 
+def test_ledger_import_reports_invalid_fields_and_directions(client, db, auth_headers):
+    base   = {"title": "午餐", "amount_cents": 1234, "ledger_date": "2026-03-08"}
+    bundle = _bundle(
+        ledger=[
+            {**base, "currency": "CNY"},
+            {**base, "merchant": "商店"},
+            {**base, "remark": ""},
+            {**base, "transaction_type": "transfer"},
+        ]
+    )
+    preview = client.post("/api/transfer/import/inspect", headers=auth_headers, content=bundle)
+    assert preview.status_code == 200
+    errors = preview.json()["data"]["errors"]
+    assert sorted(row["line"] for row in errors) == [1, 2, 3, 4]
+    assert all(row["path"] == "data/ledger.ndjson" for row in errors)
+    assert _post(client, auth_headers, bundle).status_code == 422
+    assert db.count_items(OWNER_ID) == 0 and db.get_transfer_logs(OWNER_ID) == []
+
+
 def test_five_type_zip_round_trip_to_another_owner(client, db, auth_headers, web):
 
     seed_items(db)
@@ -174,9 +193,9 @@ def test_five_type_zip_round_trip_to_another_owner(client, db, auth_headers, web
         db,
         OWNER_ID,
         "ledger",
-        "美元账",
-        id               = "usd",
-        currency         = "USD",
+        "午餐",
+        id               = "meal",
+        ledger_category  = "餐饮",
         amount           = 12.34,
         amount_cents     = 1234,
         transaction_type = "expense",
@@ -215,8 +234,11 @@ def test_five_type_zip_round_trip_to_another_owner(client, db, auth_headers, web
     for item in source:
         if item.type.value == "ledger":
             clone = by_source[item.id]
-            assert (clone.amount_cents, clone.currency) == (item.amount_cents, item.currency)
-    assert (by_source["usd"].amount_cents, by_source["usd"].currency) == (1234, "USD")
+            assert (clone.amount_cents, clone.amount) == (item.amount_cents, item.amount)
+            assert clone.transaction_type == item.transaction_type
+            assert clone.ledger_category == item.ledger_category
+            assert clone.ledger_date == item.ledger_date
+    assert by_source["meal"].amount_cents == 1234
     assert by_source["cancelled"].cancelled_at == "2026-03-07T10:30:00+00:00"
     note = by_source["note_in"]
     assert note.references[0]["id"] == by_source["task_due_in"].id

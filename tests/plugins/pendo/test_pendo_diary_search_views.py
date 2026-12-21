@@ -133,7 +133,10 @@ def test_search_supports_tag_filter_and_ledger_category_filter(db):
         "关键词 tag=one #two",
         "关键词 tags=one tag=two",
         "关键词 type=event type=task",
-        "关键词 status=open account=现金",
+        "关键词 status=open transaction_type=income",
+        "关键词 account=现金",
+        "关键词 merchant:商店",
+        "关键词 transaction_type=transfer",
         "关键词 type=note status=open",
         "关键词 type=task transaction_type=expense",
         "关键词 type=bad",
@@ -179,7 +182,7 @@ def test_search_handler_reports_exact_total_and_limits_display(db):
     assert "...还有 5 条结果" in result["message"]
 
 
-async def test_search_ledger_display_uses_integer_cents_and_remark_preview(db):
+async def test_search_ledger_display_uses_integer_cents_and_category(db):
 
     owner_id = "search-owner"
     insert_item(
@@ -192,17 +195,14 @@ async def test_search_ledger_display_uses_integer_cents_and_remark_preview(db):
         amount_cents    = 1234,
         ledger_date     = "2032-01-15",
         ledger_category = "餐饮",
-        account_name    = "现金",
-        merchant        = "商店",
-        remark          = "needle\nremark",
     )
 
-    result = await SearchHandler(db).search(owner_id, "needle type=ledger")
+    result = await SearchHandler(db).search(owner_id, "采购 type=ledger")
 
     assert result["status"] == "success"
     assert "超市 采购" in result["message"]
     assert "-¥12.34" in result["message"]
-    assert "needle remark" in result["message"]
+    assert "📂餐饮" in result["message"]
 
 
 def _record_search_event(db, fields: dict) -> str:

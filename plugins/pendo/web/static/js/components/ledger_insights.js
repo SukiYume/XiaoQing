@@ -7,7 +7,6 @@ import { escapeHtml } from '../utils/ui.js';
 const FOCUS_COPY = Object.freeze({
     expense: Object.freeze({ label: '支出', verb: '消费' }),
     income: Object.freeze({ label: '收入', verb: '入账' }),
-    transfer: Object.freeze({ label: '转账', verb: '流转' }),
 });
 
 const CHART_PALETTE = Object.freeze(categoryColors('red'));
@@ -29,9 +28,9 @@ function formatPercent(value, focusLabel, firstOccurrence) {
     return `${value >= 0 ? '+' : '-'}${percent.toFixed(percent >= 10 ? 0 : 1)}%`;
 }
 
-function renderMoneyAxis(ticks, left, currency) {
+function renderMoneyAxis(ticks, left) {
     return ticks.map(({ value, y }) =>
-        `<text class="ledger-insight-y-label" x="${left - 8}" y="${(y + 4).toFixed(2)}" text-anchor="end">${escapeHtml(formatMoneyCompact(value, currency))}</text>`
+        `<text class="ledger-insight-y-label" x="${left - 8}" y="${(y + 4).toFixed(2)}" text-anchor="end">${escapeHtml(formatMoneyCompact(value))}</text>`
     ).join('');
 }
 
@@ -48,7 +47,7 @@ function renderEmptyCard(title, subtitle, body) {
         </section>`;
 }
 
-function buildTrendSvg(points, currency) {
+function buildTrendSvg(points) {
     const width       = 500;
     const height      = 200;
     const pad         = { top: 18, right: 18, bottom: 30, left: 48 };
@@ -82,7 +81,7 @@ function buildTrendSvg(points, currency) {
         .map(
             (point) => `
                 <g>
-                    <title>${escapeHtml(point.label)} ${escapeHtml(formatAmount(point.total, currency))} · ${point.count} 笔</title>
+                    <title>${escapeHtml(point.label)} ${escapeHtml(formatAmount(point.total))} · ${point.count} 笔</title>
                     <circle cx="${point.x.toFixed(2)}" cy="${point.y.toFixed(2)}" r="2.7" fill="var(--panel)" stroke="var(--color-ledger)" stroke-width="1.45"/>
                 </g>`,
         )
@@ -105,7 +104,7 @@ function buildTrendSvg(points, currency) {
                 </linearGradient>
             </defs>
             ${gridLines}
-            ${renderMoneyAxis(ticks, pad.left, currency)}
+            ${renderMoneyAxis(ticks, pad.left)}
             <path d="${areaPath}" fill="url(#ledgerTrendArea)"></path>
             <path d="${linePath}" fill="none" stroke="var(--color-ledger)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
             ${pointsHtml}
@@ -150,7 +149,7 @@ function fullRingPath(cx, cy, outerRadius, innerRadius) {
     ].join(' ');
 }
 
-function buildRingSvg(categories, total, centerLabel, currency) {
+function buildRingSvg(categories, total, centerLabel) {
     const width          = 220;
     const height         = 220;
     const cx             = 110;
@@ -178,7 +177,7 @@ function buildRingSvg(categories, total, centerLabel, currency) {
             startAngle = endAngle;
             return `
                 <path d="${path}" fill="${CHART_PALETTE[index % CHART_PALETTE.length]}" fill-rule="evenodd" stroke="var(--panel)" stroke-width="1.5">
-                    <title>${escapeHtml(item.category)} ${escapeHtml(formatAmount(item.total, currency))} · ${(share * 100).toFixed(1)}%</title>
+                    <title>${escapeHtml(item.category)} ${escapeHtml(formatAmount(item.total))} · ${(share * 100).toFixed(1)}%</title>
                 </path>`;
         })
         .join('');
@@ -189,7 +188,7 @@ function buildRingSvg(categories, total, centerLabel, currency) {
                 <div class="ledger-insight-legend-item">
                     <span class="ledger-insight-legend-dot" style="background:${CHART_PALETTE[index % CHART_PALETTE.length]};"></span>
                     <span class="ledger-insight-legend-name">${escapeHtml(item.category)}</span>
-                    <span class="ledger-insight-legend-value">${escapeHtml(formatMoneyCompact(item.total, currency))}</span>
+                    <span class="ledger-insight-legend-value">${escapeHtml(formatMoneyCompact(item.total))}</span>
                 </div>`,
         )
         .join('');
@@ -200,14 +199,14 @@ function buildRingSvg(categories, total, centerLabel, currency) {
                 <circle cx="${cx}" cy="${cy}" r="${outerRadius}" fill="var(--sunken)"></circle>
                 ${arcs}
                 <circle cx="${cx}" cy="${cy}" r="${innerRadius - 1}" fill="var(--panel)"></circle>
-                <text x="${cx}" y="${cy - 4}" text-anchor="middle" class="readout ledger-ring-center-value">${escapeHtml(formatMoneyCompact(displayTotal, currency))}</text>
+                <text x="${cx}" y="${cy - 4}" text-anchor="middle" class="readout ledger-ring-center-value">${escapeHtml(formatMoneyCompact(displayTotal))}</text>
                 <text x="${cx}" y="${cy + 20}" text-anchor="middle" class="ledger-ring-center-label">${escapeHtml(centerLabel)}</text>
             </svg>
             <div class="ledger-insight-legend">${legend}</div>
         </div>`;
 }
 
-function buildHotspots(categories, total, currency) {
+function buildHotspots(categories, total) {
     const denominator = Math.max(total, ...categories.map((item) => item.total));
     return `
         <div class="ledger-hotspot-list">
@@ -221,7 +220,7 @@ function buildHotspots(categories, total, currency) {
                             <div class="ledger-hotspot-row-head">
                                 <span class="ledger-hotspot-rank">${String(index + 1).padStart(2, '0')}</span>
                                 <span class="ledger-hotspot-name">${escapeHtml(item.category)}</span>
-                                <span class="ledger-hotspot-amount">${escapeHtml(formatAmount(item.total, currency))}</span>
+                                <span class="ledger-hotspot-amount">${escapeHtml(formatAmount(item.total))}</span>
                             </div>
                             <div class="ledger-hotspot-track">
                                 <div class="ledger-hotspot-fill" style="width:${barWidth.toFixed(2)}%;"></div>
@@ -233,7 +232,7 @@ function buildHotspots(categories, total, currency) {
         </div>`;
 }
 
-function buildCandleSvg(candles, timeline, currency) {
+function buildCandleSvg(candles, timeline) {
     const width       = 500;
     const height      = 200;
     const pad         = { top: 18, right: 18, bottom: 28, left: 48 };
@@ -273,7 +272,7 @@ function buildCandleSvg(candles, timeline, currency) {
             const fill = isUp ? 'var(--amber)' : 'var(--red)';
             return `
                 <g>
-                    <title>${escapeHtml(item.label)} 高:${escapeHtml(formatAmount(item.high, currency))} 低:${escapeHtml(formatAmount(item.low, currency))} 开:${escapeHtml(formatAmount(item.open, currency))} 收:${escapeHtml(formatAmount(item.close, currency))}</title>
+                    <title>${escapeHtml(item.label)} 高:${escapeHtml(formatAmount(item.high))} 低:${escapeHtml(formatAmount(item.low))} 开:${escapeHtml(formatAmount(item.open))} 收:${escapeHtml(formatAmount(item.close))}</title>
                     <line x1="${x.toFixed(2)}" y1="${highY.toFixed(2)}" x2="${x.toFixed(2)}" y2="${lowY.toFixed(2)}" stroke="${fill}" stroke-width="1.4"></line>
                     <rect x="${(x - candleWidth / 2).toFixed(2)}" y="${bodyTop.toFixed(2)}" width="${candleWidth.toFixed(2)}" height="${bodyHeight.toFixed(2)}" fill="${fill}"></rect>
                 </g>`;
@@ -292,7 +291,7 @@ function buildCandleSvg(candles, timeline, currency) {
     return `
         <svg class="ledger-insight-svg ledger-insight-svg-kline" viewBox="0 0 ${width} ${height}" aria-hidden="true">
             ${grid}
-            ${renderMoneyAxis(ticks, pad.left, currency)}
+            ${renderMoneyAxis(ticks, pad.left)}
             ${candlesHtml}
             <g class="ledger-insight-axis-labels">${labels}</g>
         </svg>`;
@@ -300,7 +299,6 @@ function buildCandleSvg(candles, timeline, currency) {
 
 export function renderLedgerInsightsPanel(data) {
     const {
-        currency,
         summary,
         expense_timeline  : timeline,
         expense_categories: categories,
@@ -329,23 +327,23 @@ export function renderLedgerInsightsPanel(data) {
                 <div class="ledger-pulse-metrics">
                     <div class="card ledger-pulse-metric">
                         <span class="ledger-pulse-label">总${focusLabel}</span>
-                        <strong class="readout">${escapeHtml(formatAmount(focusTotal, currency))}</strong>
+                        <strong class="readout">${escapeHtml(formatAmount(focusTotal))}</strong>
                     </div>
                     <div class="card ledger-pulse-metric">
                         <span class="ledger-pulse-label">单笔均值</span>
-                        <strong class="readout">${escapeHtml(formatAmount(summary.average_focus_amount, currency))}</strong>
+                        <strong class="readout">${escapeHtml(formatAmount(summary.average_focus_amount))}</strong>
                     </div>
                     <div class="card ledger-pulse-metric">
                         <span class="ledger-pulse-label">峰值时段</span>
                         <strong class="readout">${escapeHtml(summary.peak_bucket_label)}</strong>
-                        <small>${escapeHtml(formatMoneyCompact(summary.peak_bucket_total, currency))}</small>
+                        <small>${escapeHtml(formatMoneyCompact(summary.peak_bucket_total))}</small>
                     </div>
                     <div class="card ledger-pulse-metric">
                         <span class="ledger-pulse-label">${escapeHtml(deltaLabel)}</span>
                         <strong class="readout ${deltaClass}">${deltaText}</strong>
                     </div>
                 </div>
-                ${buildTrendSvg(timeline, currency)}
+                ${buildTrendSvg(timeline)}
             </section>`
         : renderEmptyCard(
               `${focusLabel}脉搏`,
@@ -362,7 +360,7 @@ export function renderLedgerInsightsPanel(data) {
                         <p>${focusLabel}主要落在哪些类别</p>
                     </div>
                 </div>
-                ${buildRingSvg(categories, focusTotal, `${focusLabel}总额`, currency)}
+                ${buildRingSvg(categories, focusTotal, `${focusLabel}总额`)}
             </section>`
         : renderEmptyCard(
               '分类构成',
@@ -379,7 +377,7 @@ export function renderLedgerInsightsPanel(data) {
                         <p>本期${focusLabel}最高的类别排行</p>
                     </div>
                 </div>
-                ${buildHotspots(categories, focusTotal, currency)}
+                ${buildHotspots(categories, focusTotal)}
             </section>`
         : renderEmptyCard(
               `${focusLabel}热点`,
@@ -396,7 +394,7 @@ export function renderLedgerInsightsPanel(data) {
                         <p>每个时段单笔${focusLabel}的开高低收</p>
                     </div>
                 </div>
-                ${buildCandleSvg(candles, timeline, currency)}
+                ${buildCandleSvg(candles, timeline)}
             </section>`
         : renderEmptyCard(
               `${focusLabel} K 线`,

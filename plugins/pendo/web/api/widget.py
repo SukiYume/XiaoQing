@@ -10,14 +10,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ...models.item import LedgerItem
 from ...services.db import Database
-from ...utils.currency import currency_label
 from ...utils.formatters import TRANSACTION_SIGNS
 from ...utils.time_utils import CN_WEEKDAYS, TimezoneHelper
 from ..analytics.event_schedule import build_event_schedule, event_display_fields
 from ..analytics.notes_overview import build_notes_widget_overview
 from ..analytics.task_overview import build_task_widget_overview
 from ..deps import get_current_user, get_db
-from ..utils import day_bounds, parse_day_range
+from ..utils import day_bounds, parse_day_range, validate_query_fields
 
 router = APIRouter()
 
@@ -61,16 +60,16 @@ def _title_text(value: str, fallback: str = "无标题") -> str:
     return text if len(text) <= _TITLE_LIMIT else f"{text[: _TITLE_LIMIT - 1]}…"
 
 
-def _format_amount(value: float, currency: str = "CNY") -> str:
+def _format_amount(value: float) -> str:
     """按小组件的整数元样式格式化金额。"""
 
-    return f"{currency_label(currency)}{value:.0f}"
+    return f"¥{value:.0f}"
 
 
 def _ledger_amount_text(item: LedgerItem) -> str:
     """带收支方向的账目金额。"""
 
-    amount = _format_amount(item.amount_cents / 100, item.currency)
+    amount = _format_amount(item.amount_cents / 100)
     return TRANSACTION_SIGNS[item.transaction_type] + amount
 
 
@@ -222,7 +221,7 @@ def _build_ledger_panel(db: Database, owner_id: str, today: date) -> JsonObject:
 
     today_key = today.isoformat()
     month_start = today.replace(day=1).isoformat()
-    by_currency = db.aggregate_ledger_by_currency(
+    totals = db.aggregate_ledger(
         owner_id,
         {
             "type"      : "ledger",
@@ -248,7 +247,7 @@ def _build_ledger_panel(db: Database, owner_id: str, today: date) -> JsonObject:
     )
     # 稳定排序只把支出放在前面；同组日期顺序沿用数据库的 DESC 结果。
     recent_ledger = sorted(recent_ledger, key=lambda item: item.transaction_type != "expense")
-    expense = by_currency.get("CNY", {}).get("expense", 0)
+    expense = totals["expense"]
 
     return {
         "section": "ledger",
@@ -314,7 +313,7 @@ def build_widget_summary(db: Database, owner_id: str, section: str = "auto") -> 
     return base
 
 
-@router.get("/widget/summary")
+@router.get("/widget/summary", dependencies=[Depends(validate_query_fields)])
 def get_widget_summary(
     section: Annotated[str, Query(max_length=16)] = "auto",
     owner_id: str = Depends(get_current_user),

@@ -84,7 +84,6 @@ def test_search_http_endpoint_preserves_type_alias_and_query_bounds(db):
         {"category": "普通", "ledger_category": "账目"},
         {"item_type": "note", "ledger_category": "账目"},
         {"item_type": "event", "status": "open"},
-        {"status": "open", "account_name": "现金"},
     ),
 )
 def test_invalid_search_filter_combinations_return_422(db, kwargs: dict[str, str]):
@@ -186,7 +185,7 @@ def test_database_search_preserves_fts_rank_before_newer_like_only_rows(db):
 
 
 def test_database_search_items_supports_ledger_category_filter(db):
-    """账目搜索应支持专属分类，并把转账两侧账户都纳入账户筛选。"""
+    """账目搜索按专属分类和收支方向筛选。"""
 
     owner_id = "u-search-ledger"
     insert_item(
@@ -215,21 +214,19 @@ def test_database_search_items_supports_ledger_category_filter(db):
         db,
         owner_id,
         "ledger",
-        "信用卡还款",
-        id                   = "ld3",
-        amount_cents         = 100000,
-        transaction_type     = "transfer",
-        ledger_category      = "转账",
-        ledger_date          = "2026-03-28",
-        account_name         = "微信",
-        counter_account_name = "招行信用卡",
+        "消费返现",
+        id               = "ld3",
+        amount_cents     = 100000,
+        transaction_type = "income",
+        ledger_category  = "返现",
+        ledger_date      = "2026-03-28",
     )
 
     results, result_total = db.search_items_page(
         owner_id, "消费", filters={"type": "ledger", "ledger_category": "餐饮"}, limit=10
     )
-    transfer_results, transfer_total = db.search_items_page(
-        owner_id, "还款", filters={"type": "ledger", "account_name": "招行信用卡"}, limit=10
+    income_results, income_total = db.search_items_page(
+        owner_id, "消费", filters={"type": "ledger", "transaction_type": "income"}, limit=10
     )
     route_response = search_api.search_items(
         q="消费", item_type="ledger", ledger_category=" 餐饮 ", owner_id=owner_id, db=db
@@ -237,9 +234,9 @@ def test_database_search_items_supports_ledger_category_filter(db):
     route_data = route_response["data"]
 
     assert result_total == 1
-    assert transfer_total == 1
+    assert income_total == 1
     assert [item.id for item in results] == ["ld1"]
-    assert [item.id for item in transfer_results] == ["ld3"]
+    assert [item.id for item in income_results] == ["ld3"]
     assert [item["id"] for item in route_data["items"]] == ["ld1"]
 
 

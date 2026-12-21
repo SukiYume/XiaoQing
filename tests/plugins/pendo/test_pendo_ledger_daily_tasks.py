@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -43,13 +44,13 @@ async def test_ledger_list_filters_use_cents_and_validate_boundaries(db, monkeyp
 
     owner_id = "u-ledger-filters"
     freeze_pendo_clock(monkeypatch, datetime(2030, 1, 15, 4, tzinfo=UTC), time_utils)
-    for title, transaction_type, account, cents in (
-        ("低于下限", "income", "招商 银行", 1000),
-        ("等于下限", "income", "招商 银行", 1001),
-        ("等于上限", "income", "招商 银行", 2002),
-        ("高于上限", "income", "招商 银行", 2003),
-        ("类型不符", "expense", "招商 银行", 1500),
-        ("账户不符", "income", "现金", 1500),
+    for title, transaction_type, category, cents in (
+        ("低于下限", "income", "兼职 稿酬", 1000),
+        ("等于下限", "income", "兼职 稿酬", 1001),
+        ("等于上限", "income", "兼职 稿酬", 2002),
+        ("高于上限", "income", "兼职 稿酬", 2003),
+        ("类型不符", "expense", "兼职 稿酬", 1500),
+        ("分类不符", "income", "工资", 1500),
     ):
         insert_item(
             db,
@@ -58,21 +59,20 @@ async def test_ledger_list_filters_use_cents_and_validate_boundaries(db, monkeyp
             title,
             amount_cents     = cents,
             transaction_type = transaction_type,
-            ledger_category  = "其他",
+            ledger_category  = category,
             ledger_date      = "2030-01-10",
-            account_name     = account,
         )
     handler = LedgerHandler(db)
 
     listing = await handler.list_ledger(
-        owner_id, 'month TYPE:income account:"招商 银行" amount:10.01..20.02 PAGE:1 ex'
+        owner_id, 'month TYPE:income cat:"兼职 稿酬" amount:10.01..20.02 PAGE:1 ex'
     )
 
     assert listing["status"] == "success"
     message = listing["message"]
     assert "共 2 笔" in message
     assert "等于下限" in message and "等于上限" in message
-    for excluded in ("低于下限", "高于上限", "类型不符", "账户不符"):
+    for excluded in ("低于下限", "高于上限", "类型不符", "分类不符"):
         assert excluded not in message
     assert "各分类最大单笔" in message
     assert (await handler.list_ledger(owner_id, "month type:income page:2"))["status"] == "error"
@@ -83,6 +83,29 @@ async def test_ledger_list_filters_use_cents_and_validate_boundaries(db, monkeyp
     quick = await handler.quick_add(owner_id, "12 购买资料 https://example.com type:expense")
     assert quick["status"] == "success"
     assert db.get_item(quick["item_id"], owner_id).title == "购买资料 https://example.com"
+
+
+async def test_ledger_commands_reject_unsupported_fields_without_writing(db):
+    from plugins.pendo.handlers.ledger import LedgerHandler
+
+    handler = LedgerHandler(db)
+    for field, value in (
+        ("currency", "CNY"),
+        ("account", "现金"),
+        ("merchant", "商店"),
+        ("remark", "说明"),
+        ("transaction_type", "transfer"),
+    ):
+        record = {"amount_cents": 100, "title": "午餐", field: value}
+        key    = "type" if field == "transaction_type" else field
+        for command in (
+            "record " + json.dumps(record),
+            f"quick 1 午餐 {key}:{value}",
+            f"list {key}:{value}",
+        ):
+            result = await handler.handle("owner", command, pendo_context())
+            assert result["status"] == "error", command
+    assert db.get_all_items("owner") == []
 
 
 async def test_ledger_session_uses_scoped_identity(db):
@@ -100,14 +123,12 @@ async def test_ledger_session_uses_scoped_identity(db):
         None,
         "pendo",
         data={
-            "step": "merchant",
+            "step": "category",
             "data": {
                 "owner_id"        : "u-spoofed",
                 "amount_cents"    : 1200,
                 "title"           : "午饭",
                 "transaction_type": "expense",
-                "account_name"    : "现金",
-                "ledger_category" : "餐饮",
             },
         },
     )
@@ -118,7 +139,7 @@ async def test_ledger_session_uses_scoped_identity(db):
     context.end_session.assert_awaited_once()
     saved = db.get_item(result["item_id"], "u-scoped")
     assert saved is not None
-    assert saved.title == "午饭"
+    assert saved.title == "午饭" and saved.ledger_category == "其他"
     assert db.get_items("u-spoofed", filters={"type": "ledger"}) == []
 
 
@@ -131,22 +152,18 @@ async def test_ledger_month_ranges_use_user_clock_and_integer_cents(db, monkeypa
         ("dec-expense", "十二月支出", "expense", 9999, "2029-12-31"),
         ("jan-expense", "一月支出", "expense", 105, "2030-01-01"),
         ("jan-income", "一月收入", "income", 205, "2030-01-02"),
-        ("jan-transfer", "一月转账", "transfer", 305, "2030-01-03"),
     ):
         insert_item(
             db,
             owner_id,
             "ledger",
             title,
-            id                   = item_id,
-            amount_cents         = cents,
-            transaction_type     = transaction_type,
-            ledger_category      = "转账" if transaction_type == "transfer" else "其他",
-            ledger_date          = ledger_date,
-            account_name         = "现金",
-            counter_account_name = "银行卡" if transaction_type == "transfer" else "",
-            created_at           = f"{ledger_date}T12:00:00",
-            updated_at           = f"{ledger_date}T12:00:00",
+            id               = item_id,
+            amount_cents     = cents,
+            transaction_type = transaction_type,
+            ledger_date      = ledger_date,
+            created_at       = f"{ledger_date}T12:00:00",
+            updated_at       = f"{ledger_date}T12:00:00",
         )
 
     # 用户（默认 Asia/Shanghai）此刻是 2030-01-01 00:30，服务器 UTC 还在 2029-12-31。
@@ -163,7 +180,7 @@ async def test_ledger_month_ranges_use_user_clock_and_integer_cents(db, monkeypa
     assert "一月支出" in listing["message"]
     assert "支出 ¥1.05" in listing["message"]
     assert "收入 ¥2.05" in listing["message"]
-    assert "转账 ¥3.05" in listing["message"]
+    assert "共 2 笔" in listing["message"]
     assert summary["status"] == "success"
     assert "2030年1月收支汇总" in summary["message"]
     assert "总支出: ¥1.05" in summary["message"]
@@ -172,26 +189,23 @@ async def test_ledger_month_ranges_use_user_clock_and_integer_cents(db, monkeypa
     assert "无法解析时间范围" in invalid_summary["message"]
 
 
-def test_ledger_type_switch_clears_transfer_fields_and_rejects_ambiguous_edits(db):
+def test_ledger_type_switch_preserves_category_and_rejects_ambiguous_edits(db):
     from plugins.pendo.handlers.ledger import LedgerHandler
 
     owner_id = "u-ledger-switch"
-    item_id  = "ledger-transfer"
+    item_id  = "ledger-switch"
     insert_item(
         db,
         owner_id,
         "ledger",
-        "账户调拨",
-        id                   = item_id,
-        amount_cents         = 5000,
-        transaction_type     = "transfer",
-        currency             = "CNY",
-        ledger_category      = "转账",
-        ledger_date          = "2030-01-01",
-        account_name         = "微信",
-        counter_account_name = "银行卡",
-        created_at           = "2030-01-01T12:00:00",
-        updated_at           = "2030-01-01T12:00:00",
+        "交通补贴",
+        id               = item_id,
+        amount_cents     = 5000,
+        transaction_type = "income",
+        ledger_category  = "交通",
+        ledger_date      = "2030-01-01",
+        created_at       = "2030-01-01T12:00:00",
+        updated_at       = "2030-01-01T12:00:00",
     )
     handler = LedgerHandler(db)
 
@@ -199,15 +213,14 @@ def test_ledger_type_switch_clears_transfer_fields_and_rejects_ambiguous_edits(d
     item    = db.get_item(item_id, owner_id)
     assert changed["status"] == "success"
     assert item.transaction_type == "expense"
-    assert item.counter_account_name == ""
-    assert item.ledger_category == "其他"
+    assert item.ledger_category == "交通"
 
-    missing_counter = asyncio.run(handler.edit_ledger(owner_id, f"{item_id} type:transfer"))
-    ambiguous       = asyncio.run(handler.edit_ledger(owner_id, f"{item_id} amount:60 多余正文"))
-    empty_date      = asyncio.run(handler.edit_ledger(owner_id, f'{item_id} date:""'))
-    extra_delete    = asyncio.run(handler.delete_ledger(owner_id, f"{item_id} extra"))
+    invalid_type = asyncio.run(handler.edit_ledger(owner_id, f"{item_id} type:transfer"))
+    ambiguous    = asyncio.run(handler.edit_ledger(owner_id, f"{item_id} amount:60 多余正文"))
+    empty_date   = asyncio.run(handler.edit_ledger(owner_id, f'{item_id} date:""'))
+    extra_delete = asyncio.run(handler.delete_ledger(owner_id, f"{item_id} extra"))
 
-    assert missing_counter["status"] == "error"
+    assert invalid_type["status"] == "error"
     assert ambiguous["status"] == "error"
     assert "只接受 field:value" in ambiguous["message"]
     assert empty_date["status"] == "error"

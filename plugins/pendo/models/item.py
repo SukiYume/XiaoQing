@@ -141,16 +141,11 @@ class LedgerItem(Item):
     type: ItemType = ItemType.LEDGER
 
     # Ledger特有字段
-    amount              : float      = 0.0  # 金额（元）镜像：写入前由 utils.validators 按 amount_cents 换算
-    amount_cents        : int        = 0  # 金额（分，正整数，账本计算主字段）
-    currency            : str        = "CNY"  # 币种
-    transaction_type    : str        = "expense"  # expense | income | transfer
-    ledger_category     : str        = "其他"  # 账目分类（餐饮、交通等）
-    ledger_date         : str | None = None  # 账目日期 YYYY-MM-DD
-    account_name        : str        = "现金"  # 账户/钱包
-    counter_account_name: str        = ""  # 转账目标账户
-    merchant            : str        = ""  # 商户/付款方/收款方
-    remark              : str        = ""  # 备注
+    amount          : float      = 0.0  # 金额（元）镜像：写入前由 utils.validators 按 amount_cents 换算
+    amount_cents    : int        = 0  # 金额（分，正整数，账本计算主字段）
+    transaction_type: str        = "expense"  # expense | income
+    ledger_category : str        = "其他"  # 账目分类（餐饮、交通等）
+    ledger_date     : str | None = None  # 账目日期 YYYY-MM-DD
 
 
 # 类型映射

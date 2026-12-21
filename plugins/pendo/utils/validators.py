@@ -23,20 +23,15 @@ _EVENT_ROLES: Final = frozenset({"single", "multi_node_child", "recurring_occurr
 EVENT_COLLECTION_KINDS: Final = frozenset({"multi_node", "recurring"})
 TASK_STATUSES: Final = frozenset(status.value for status in TaskStatus)
 
-LEDGER_TRANSACTION_TYPES        : Final = frozenset({"expense", "income", "transfer"})
+LEDGER_TRANSACTION_TYPES        : Final = frozenset({"expense", "income"})
 _LEDGER_TRANSACTION_TYPE_ALIASES: Final = {
-    "out"     : "expense",
-    "expense" : "expense",
-    "支出"      : "expense",
-    "in"      : "income",
-    "income"  : "income",
-    "收入"      : "income",
-    "transfer": "transfer",
-    "xfer"    : "transfer",
-    "转账"      : "transfer",
+    "out"    : "expense",
+    "expense": "expense",
+    "支出"     : "expense",
+    "in"     : "income",
+    "income" : "income",
+    "收入"     : "income",
 }
-LEDGER_DEFAULT_ACCOUNT   = "现金"
-_LEDGER_DEFAULT_CURRENCY = "CNY"
 MAX_NOTE_REFERENCES      = 100
 MAX_NOTE_REFERENCE_BYTES = 64 * 1024
 
@@ -48,8 +43,6 @@ MAX_TAG_CHARS             = 20
 MAX_LOCATION_CHARS        = 200
 MAX_LONG_TEXT_CHARS       = 50_000  # 正文、备注、日记回答
 MAX_LEDGER_CATEGORY_CHARS = 60
-MAX_LEDGER_ACCOUNT_CHARS  = 80
-MAX_LEDGER_MERCHANT_CHARS = 120
 
 # 分类名和标签名允许的字符（正则字符类的内容）：中文、英文字母、数字、下划线和短横线
 NAME_CHARS = r"\u4e00-\u9fa5a-zA-Z0-9_\-"
@@ -97,6 +90,15 @@ EVENT_COLLECTION_FIELDS = {
     "version",
 }
 
+LEDGER_FIELDS: Final = (
+    "title",
+    "transaction_type",
+    "amount_cents",
+    "amount",
+    "ledger_category",
+    "ledger_date",
+)
+
 TYPE_SPECIFIC_ITEM_FIELDS = {
     "event": {
         "start_time",
@@ -124,20 +126,9 @@ TYPE_SPECIFIC_ITEM_FIELDS = {
         "completed_at",
         "cancelled_at",
     },
-    "ledger": {
-        "amount",
-        "amount_cents",
-        "currency",
-        "transaction_type",
-        "ledger_category",
-        "ledger_date",
-        "account_name",
-        "counter_account_name",
-        "merchant",
-        "remark",
-    },
-    "note" : {"references", "last_viewed", "related_items"},
-    "diary": {
+    "ledger": set(LEDGER_FIELDS) - {"title"},
+    "note"  : {"references", "last_viewed", "related_items"},
+    "diary" : {
         "mood",
         "mood_score",
         "weather",
@@ -382,11 +373,6 @@ def ledger_amount_filter_to_cents(amount: Any) -> int:
     return cents
 
 
-def _clean_ledger_text(value: Any, default: str, max_length: int) -> str:
-    """清洗账目里的短文本字段；清洗后为空就用 ``default``。"""
-    return sanitize_text(str(value or "").strip(), max_length) or default
-
-
 def parse_ledger_transaction_type(value: Any) -> str | None:
     """把中英文交易类型别名解析成持久化枚举值。"""
     return _LEDGER_TRANSACTION_TYPE_ALIASES.get(str(value or "").strip().lower())
@@ -421,101 +407,24 @@ def _normalize_ledger_amount(normalized: dict[str, Any], *, partial: bool) -> No
     normalized["amount"]       = float((Decimal(cents) / Decimal("100")).quantize(Decimal("0.01")))
 
 
-def _normalize_ledger_kind(normalized: dict[str, Any], *, partial: bool) -> str | None:
-    """规范收支类型与账目分类，并返回本次可见的交易类型。"""
-    transaction_type = normalized.get("transaction_type")
-    if transaction_type is None and not partial:
-        transaction_type = "expense"
-    if transaction_type is not None:
-        raw_type         = str(transaction_type or "").strip().lower()
-        transaction_type = parse_ledger_transaction_type(raw_type) or raw_type
-        if transaction_type not in LEDGER_TRANSACTION_TYPES:
-            raise ValueError("Invalid ledger transaction type")
-        normalized["transaction_type"] = transaction_type
-
-    category = normalized.get("ledger_category")
-    if category is None and not partial:
-        category = "转账" if transaction_type == "transfer" else "其他"
-    if category is not None:
-        fallback                      = "转账" if transaction_type == "transfer" else "其他"
-        normalized["ledger_category"] = _clean_ledger_text(
-            category, fallback, MAX_LEDGER_CATEGORY_CHARS
-        )
-    return transaction_type
-
-
-def _normalize_ledger_date_and_currency(normalized: dict[str, Any], *, partial: bool) -> None:
-    ledger_date = normalized.get("ledger_date")
-    if not ledger_date and not partial:
-        raise ValueError("Ledger ledger_date is required")
-    if ledger_date:
-        normalized["ledger_date"] = _normalize_iso_date(ledger_date, "ledger_date")
-
-    currency = normalized.get("currency")
-    if currency is None and not partial:
-        currency = _LEDGER_DEFAULT_CURRENCY
-    if currency is not None:
-        code = str(currency or "").strip().upper() or _LEDGER_DEFAULT_CURRENCY
-        if not re.fullmatch(r"[A-Z]{3}", code):
-            raise ValueError("Invalid ledger currency")
-        normalized["currency"] = code
-
-
-def _normalize_ledger_accounts(
-    normalized: dict[str, Any], *, partial: bool, transaction_type: str | None
-) -> None:
-    account = normalized.get("account_name")
-    if account is None and not partial:
-        account = LEDGER_DEFAULT_ACCOUNT
-    if account is not None:
-        normalized["account_name"] = _clean_ledger_text(
-            account, LEDGER_DEFAULT_ACCOUNT, MAX_LEDGER_ACCOUNT_CHARS
-        )
-
-    counter = normalized.get("counter_account_name")
-    if counter is not None:
-        normalized["counter_account_name"] = _clean_ledger_text(
-            counter, "", MAX_LEDGER_ACCOUNT_CHARS
-        )
-    elif not partial:
-        normalized["counter_account_name"] = ""
-
-    if transaction_type != "transfer":
-        return
-    account_name = normalized.get("account_name") or LEDGER_DEFAULT_ACCOUNT
-    counter_name = normalized.get("counter_account_name") or ""
-    if not counter_name:
-        raise ValueError("Ledger transfer requires counter_account_name")
-    if account_name == counter_name:
-        raise ValueError("Ledger transfer accounts must be different")
-    normalized["account_name"]         = account_name
-    normalized["counter_account_name"] = counter_name
-    normalized["ledger_category"]      = normalized.get("ledger_category") or "转账"
-
-
-def _normalize_ledger_details(normalized: dict[str, Any], *, partial: bool) -> None:
-    if "merchant" in normalized:
-        normalized["merchant"] = _clean_ledger_text(
-            normalized.get("merchant"), "", MAX_LEDGER_MERCHANT_CHARS
-        )
-    elif not partial:
-        normalized["merchant"] = ""
-
-    if "remark" in normalized:
-        normalized["remark"] = sanitize_text(str(normalized.get("remark") or "").strip(), 2000)
-    elif not partial:
-        normalized["remark"] = ""
-
-
 def normalize_ledger_fields(data: dict[str, Any], partial: bool = False) -> dict[str, Any]:
-    """规范账目字段；整数分是唯一计算字段，元值只是展示镜像。"""
+    """以整数分计算金额，元值由分值生成。"""
+    _reject_unknown_item_fields("ledger", data)
     normalized = dict(data)
     _normalize_common_fields(normalized, partial=partial, title_required=False)
     _normalize_ledger_amount(normalized, partial=partial)
-    transaction_type = _normalize_ledger_kind(normalized, partial=partial)
-    _normalize_ledger_date_and_currency(normalized, partial=partial)
-    _normalize_ledger_accounts(normalized, partial=partial, transaction_type=transaction_type)
-    _normalize_ledger_details(normalized, partial=partial)
+    if "transaction_type" in normalized or not partial:
+        kind = normalized.get("transaction_type", "expense")
+        if not isinstance(kind, str) or kind not in LEDGER_TRANSACTION_TYPES:
+            raise ValueError("Invalid ledger transaction type")
+        normalized["transaction_type"] = kind
+    if "ledger_category" in normalized or not partial:
+        category                      = str(normalized.get("ledger_category") or "")
+        normalized["ledger_category"] = sanitize_text(category, MAX_LEDGER_CATEGORY_CHARS) or "其他"
+    if "ledger_date" in normalized or not partial:
+        normalized["ledger_date"] = _normalize_iso_date(
+            normalized.get("ledger_date"), "ledger_date"
+        )
     return normalized
 
 
@@ -1019,7 +928,8 @@ def normalize_item_fields(data: dict[str, Any]) -> dict[str, Any]:
     normalizer = ITEM_NORMALIZERS.get(item_type)
     if not normalizer:
         raise ValueError(f"Unsupported record type: {item_type}")
-    _reject_unknown_item_fields(item_type, data)
+    if item_type != "ledger":
+        _reject_unknown_item_fields(item_type, data)
     return normalizer({**data, "type": item_type})
 
 

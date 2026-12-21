@@ -377,8 +377,8 @@
                 {
                     "name": "search",
                     "aliases": ["s", "搜索", "查找"],
-                    "help": "跨类型搜索关键词，筛选可用 key:value 或 key=value。type:event|task|note|diary|ledger；range 指日期范围；status 指状态；category/tag 筛选分类标签；账目支持 transaction_type、account、merchant；金额区间使用 ledger list amount:N..M。结果 ID 用于 view/edit。范围支持 today、tomorrow、week、month、year、lastNd、YYYY-MM、YYYY-MM-DD、起日..止日；week 是用户时区本周一至周日，last7d 从当前时刻向前推七天，账目和日记按日期筛选。其他周用明确起止日期。",
-                    "usage": "/pendo search <关键词> [type:类型] [range:范围] [status:状态] [category:分类] [tag:标签] [transaction_type:类型] [account:账户]",
+                    "help": "跨类型搜索关键词，筛选可用 key:value 或 key=value。type:event|task|note|diary|ledger；range 指日期范围；status 指状态；category/tag 筛选分类标签；账目支持 transaction_type（expense 或 income）；金额区间使用 ledger list amount:N..M。结果 ID 用于 view/edit。范围支持 today、tomorrow、week、month、year、lastNd、YYYY-MM、YYYY-MM-DD、起日..止日；week 是用户时区本周一至周日，last7d 从当前时刻向前推七天，账目和日记按日期筛选。其他周用明确起止日期。",
+                    "usage": "/pendo search <关键词> [type:类型] [range:范围] [status:状态] [category:分类] [tag:标签] [transaction_type:类型]",
                     "effect": "read",
                     "examples": ["/pendo search DEEPSEEK type:ledger range:year", "/pendo search 会议 type:event range:week"],
                     "invalid_examples": ["/pendo search"]
@@ -394,34 +394,34 @@
                     "subcommands": [
                         {
                             "name": "add",
-                            "help": "带金额和描述一次保存；空参数进入真人交互。Agent 使用带参数形式。字段：type:expense|income|transfer、cat:分类、account:账户、to:转入账户、merchant:商户、date:YYYY-MM-DD、remark:备注、currency:CNY。描述支持空格和包围引号。cat 填分类名称，收支类型单独写type。常用支出分类：餐饮、交通、购物、居住、娱乐、医疗、教育、通讯、社交、宠物、运动、服务、旅行、其他；收入分类：工资、兼职、理财、红包、报销、其他。分类与account账户均支持自定义名称。用户说了分类就用用户的说法；没说时按描述明显对应的常用分类填写（午饭→餐饮、打车→交通），对应不明显时省略cat，采用其他。简写请求中的交易名称完整保留，分类和账户整理成对应字段；发生日期按明确的时间要求填写，交易名称里的时间词保留在名称中。描述放交易内容，商户可单独写merchant。示例演示参数结构。含空格的字段值用双引号。category/from/counter/payee 分别是 cat/account/to/merchant 的别名。默认支出、分类其他、账户现金、币种CNY、用户当地今天；转账默认分类转账，必须提供不同于转出账户的 to。金额为正数，最多两位小数。",
-                            "usage": "/pendo ledger add <金额> <描述> [type:expense|income|transfer] [cat:分类] [account:账户] [to:账户] [merchant:商户] [date:YYYY-MM-DD] [remark:备注] [currency:CNY]",
+                            "help": "带金额和描述一次保存；空参数进入真人交互。Agent 使用带参数形式。金额为正数，以元填写。type:expense 表示支出（默认），type:income 表示收入，也可用 out 或 in。保留完整的交易摘要，含空格的字段值用双引号。cat 或 category 填分类，支持自定义。按用户指定的分类记账，省略时按摘要选明显对应的常用分类（午饭→餐饮、打车→交通），其余用其他。date 填 YYYY-MM-DD，默认用户当地今天，摘要中的时间词原样保留。",
+                            "usage": "/pendo ledger add <金额> <描述> [type:expense|income] [cat:分类] [date:YYYY-MM-DD]",
                             "effect": "write",
-                            "examples": ["/pendo ledger add 32 打车 cat:交通 account:支付宝", "/pendo ledger add 68 订阅费 cat:服务 account:微信 date:2026-10-27", "/pendo ledger add 1000 还款 type:transfer account:微信 to:银行卡"],
+                            "examples": ["/pendo ledger add 32 打车 cat:交通", "/pendo ledger add 68 订阅费 cat:服务 date:2026-10-27", "/pendo ledger add 1000 奖金 type:income cat:奖金"],
                             "invalid_examples": ["/pendo ledger add unexpected"]
                         },
                         {
                             "name": "record",
-                            "help": "JSON结构化记账，一次保存一笔。必填amount_cents正整数（金额的分）和title描述；transaction_type为expense默认、income或transfer。可选category默认其他、account默认现金、to_account转入账户、date当地日期YYYY-MM-DD默认今天、currency默认CNY、merchant、remark。转账默认分类转账，to_account必填且须与转出账户不同。category_from、account_from引用本人已查询到的账目ID，沿用其分类、账户；与对应的category、account字段分别二选一。",
+                            "help": "一次用 JSON 保存一笔。amount_cents 填正整数分，title 填摘要。transaction_type 取 expense（默认）或 income。date 填 YYYY-MM-DD，默认用户当地今天。category 填分类，默认其他。也可单独用 category_from 填本人已有账目的 ID，沿用其分类。",
                             "usage": "/pendo ledger record <JSON>",
                             "effect": "write",
-                            "examples": ["/pendo ledger record {\"amount_cents\":1250,\"title\":\"早餐\",\"category\":\"餐饮\",\"account\":\"微信\"}"],
+                            "examples": ["/pendo ledger record {\"amount_cents\":1250,\"title\":\"早餐\",\"category\":\"餐饮\"}"],
                             "invalid_examples": ["/pendo ledger record {}"]
                         },
                         {
                             "name": "quick",
-                            "help": "单条命令保存账目，参数与 add 相同。字段：type:expense|income|transfer、cat:分类、account:账户、to:转入账户、merchant:商户、date:YYYY-MM-DD、remark:备注、currency:CNY。描述支持空格和包围引号。cat 填分类名称，收支类型单独写type。常用支出分类：餐饮、交通、购物、居住、娱乐、医疗、教育、通讯、社交、宠物、运动、服务、旅行、其他；收入分类：工资、兼职、理财、红包、报销、其他。分类与account账户均支持自定义名称。用户说了分类就用用户的说法；没说时按描述明显对应的常用分类填写（午饭→餐饮、打车→交通），对应不明显时省略cat，采用其他。简写请求中的交易名称完整保留，分类和账户整理成对应字段；发生日期按明确的时间要求填写，交易名称里的时间词保留在名称中。描述放交易内容，商户可单独写merchant。示例演示参数结构。含空格的字段值用双引号。category/from/counter/payee 分别是 cat/account/to/merchant 的别名。默认支出、分类其他、账户现金、币种CNY、用户当地今天；转账默认分类转账，必须提供不同于转出账户的 to。金额为正数，最多两位小数。",
-                            "usage": "/pendo ledger quick <金额> <描述> [type:expense|income|transfer] [cat:分类] [account:账户] [to:账户] [merchant:商户] [date:YYYY-MM-DD] [remark:备注] [currency:CNY]",
+                            "help": "单条命令保存账目，参数与 add 相同。金额为正数，以元填写。type:expense 表示支出（默认），type:income 表示收入，也可用 out 或 in。保留完整的交易摘要，含空格的字段值用双引号。cat 或 category 填分类，支持自定义。按用户指定的分类记账，省略时按摘要选明显对应的常用分类（午饭→餐饮、打车→交通），其余用其他。date 填 YYYY-MM-DD，默认用户当地今天，摘要中的时间词原样保留。",
+                            "usage": "/pendo ledger quick <金额> <描述> [type:expense|income] [cat:分类] [date:YYYY-MM-DD]",
                             "effect": "write",
-                            "examples": ["/pendo ledger quick 32 打车 cat:交通 account:支付宝", "/pendo ledger quick 68 订阅费 cat:服务 account:微信 date:2026-10-27", "/pendo ledger quick 1000 还款 type:transfer account:微信 to:银行卡"],
+                            "examples": ["/pendo ledger quick 32 打车 cat:交通", "/pendo ledger quick 68 订阅费 cat:服务 date:2026-10-27", "/pendo ledger quick 1000 奖金 type:income cat:奖金"],
                             "invalid_examples": ["/pendo ledger quick -10 午饭"]
                         },
                         {
                             "name": "list",
-                            "help": "默认查看本月，page 从1开始；all 查看全部匹配项，ex 额外显示分类最大单笔。筛选支持 type、cat、account、to、merchant、amount；amount:N 为至少N元，amount:N..M 为闭区间。范围支持 today、tomorrow、week、month、year、lastNd、YYYY-MM、YYYY-MM-DD、起日..止日；week 是用户时区本周一至周日，last7d 从当前时刻向前推七天，账目和日记按日期筛选。其他周用明确起止日期。",
-                            "usage": "/pendo ledger list [范围] [type:expense|income|transfer] [cat:分类] [account:账户] [to:账户] [merchant:商户] [amount:N|N..M] [ex] [all|page:n]",
+                            "help": "默认查看本月，page 从1开始；all 查看全部匹配项，ex 额外显示分类最大单笔。筛选支持 type、cat、amount；amount:N 为至少N元，amount:N..M 为闭区间。范围支持 today、tomorrow、week、month、year、lastNd、YYYY-MM、YYYY-MM-DD、起日..止日；week 是用户时区本周一至周日，last7d 从当前时刻向前推七天，账目和日记按日期筛选。其他周用明确起止日期。",
+                            "usage": "/pendo ledger list [范围] [type:expense|income] [cat:分类] [amount:N|N..M] [ex] [all|page:n]",
                             "effect": "read",
-                            "examples": ["/pendo ledger list month type:expense account:支付宝", "/pendo ledger list 2026-10 amount:20..100 ex", "/pendo ledger list year page:2"],
+                            "examples": ["/pendo ledger list month type:expense", "/pendo ledger list 2026-10 amount:20..100 ex", "/pendo ledger list year page:2"],
                             "invalid_examples": ["/pendo ledger list page:zero"]
                         },
                         {
@@ -434,10 +434,10 @@
                         },
                         {
                             "name": "edit",
-                            "help": "使用 list/search 返回的 ID 原地修改，可同时提交多个 field:value 字段。字段：amount、title、cat/category、type、account/from、to/counter、merchant/payee、date、remark、currency；各字段值的格式同 add。含空格的值用双引号，remark:\"\" 清空备注；未给出的字段保持原值。切换为转账时需要 to；转出转账类型时清空转入账户。",
+                            "help": "使用 list/search 返回的 ID 原地修改。可同时填写 amount、title、cat/category、type、date，格式同 add，含空格的值用双引号。其余字段保持原值。",
                             "usage": "/pendo ledger edit <id> <字段:值> [字段:值...]",
                             "effect": "write",
-                            "examples": ["/pendo ledger edit ledger_123 amount:68 account:支付宝 cat:软件", "/pendo ledger edit ledger_123 title:\"DeepSeek API\" merchant:DeepSeek currency:USD date:2026-10-27"],
+                            "examples": ["/pendo ledger edit ledger_123 amount:68 cat:软件", "/pendo ledger edit ledger_123 title:\"DeepSeek API\" date:2026-10-27"],
                             "invalid_examples": ["/pendo ledger edit ledger_123"]
                         },
                         {
@@ -450,7 +450,7 @@
                         },
                         {
                             "name": "summary",
-                            "help": "按币种汇总收入、支出、结余和转账流量；默认本月。范围支持 today、tomorrow、week、month、year、lastNd、YYYY-MM、YYYY-MM-DD、起日..止日；week 是用户时区本周一至周日，last7d 从当前时刻向前推七天，账目和日记按日期筛选。其他周用明确起止日期。",
+                            "help": "按人民币汇总收入、支出和结余，默认本月。范围支持 today、tomorrow、week、month、year、lastNd、YYYY-MM、YYYY-MM-DD、起日..止日；week 是用户时区本周一至周日，last7d 从当前时刻向前推七天，账目和日记按日期筛选。其他周用明确起止日期。",
                             "usage": "/pendo ledger summary [范围]",
                             "effect": "read",
                             "examples": [

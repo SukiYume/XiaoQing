@@ -106,7 +106,7 @@ Both extra-large iPad sizes use the four-area `large` layout. On the Lock Screen
 
 `SHOW_DECORATIONS` is set to `true` at the top of the script by default. It shows three soft circles and three arcs in the lower-right corner. Set it to `false` to turn off only these decorations. The light and dark mode gradient and the content will stay the same.
 
-The finance panel lists this month's most recent entries, with expenses first. Next to the heading, the medium widget shows this month's CNY expenses so far. The large widget does not show a summary. Each entry shows its own currency, and amounts in different currencies are never added together. The interface returns original amounts and does not convert currencies. That would need another data source and rules.
+The finance panel lists recent entries for the current month, with expenses first. Amounts appear in whole yuan (¥). The medium widget shows month-to-date spending beside the title. The large widget shows individual entries only.
 
 ---
 

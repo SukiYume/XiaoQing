@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { renderPagination } from '../components/pagination.js';
-import { errorMessage, ledgerAccountLabel, previewText, signedLedgerAmount } from '../utils/format.js';
+import { errorMessage, previewText, signedLedgerAmount } from '../utils/format.js';
 import { formatDateTime } from '../utils/timezone.js';
 import { createLatestGate, escapeHtml, pageHeader, subscribeDataChanges } from '../utils/ui.js';
 import { openEventDetail } from './events.js';
@@ -75,7 +75,6 @@ function itemPreview(item) {
             item.notes || item.content || item.collection?.notes || item.collection?.location || item.location || '',
         );
     }
-    if (item.type === 'ledger') return previewText(item.remark || item.content || '');
     return previewText(item.content || '');
 }
 
@@ -98,10 +97,8 @@ function itemMeta(item) {
     }
     if (item.type === 'ledger') {
         return [
-            signedLedgerAmount(item, { plain: true }),
+            signedLedgerAmount(item),
             item.ledger_category,
-            ledgerAccountLabel(item, '→'),
-            item.merchant,
             item.ledger_date,
         ].filter(Boolean);
     }

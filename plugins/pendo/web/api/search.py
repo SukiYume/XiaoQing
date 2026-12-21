@@ -22,9 +22,10 @@ from ..utils import (
     ledger_filters,
     normalize_choice_query,
     normalize_item_type_query,
+    validate_query_fields,
 )
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(validate_query_fields)])
 
 
 def _build_search_filters(
@@ -33,15 +34,13 @@ def _build_search_filters(
     ledger_category: str | None,
     status: str | None,
     transaction_type: str | None,
-    account_name: str | None,
-    merchant: str | None,
 ) -> dict[str, Any]:
     """规范搜索筛选；``category`` 与 ``ledger_category`` 同时给出，或类型专属筛选互相矛盾时返回 422。"""
 
     category        = clean_optional_text(category)
     ledger_category = clean_optional_text(ledger_category)
     status          = normalize_choice_query(status, TASK_STATUSES, "status")
-    ledger          = ledger_filters(transaction_type, account_name, None, merchant, None, None)
+    ledger          = ledger_filters(transaction_type)
     if category and ledger_category:
         raise HTTPException(
             status_code=422, detail="category and ledger_category cannot be combined"
@@ -92,8 +91,6 @@ def search_items(
     ledger_category: str | None  = None,
     status: str | None           = None,
     transaction_type: str | None = None,
-    account_name: str | None     = None,
-    merchant: str | None         = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 50,
     owner_id: str                                     = Depends(get_current_user),
@@ -105,10 +102,8 @@ def search_items(
     query = q.strip()
     if not query and not preset:
         raise HTTPException(status_code=422, detail="Search query cannot be empty")
-    filters = _build_search_filters(
-        item_type, category, ledger_category, status, transaction_type, account_name, merchant
-    )
-    zone = TimezoneHelper.get_user_timezone(owner_id, db)
+    filters = _build_search_filters(item_type, category, ledger_category, status, transaction_type)
+    zone    = TimezoneHelper.get_user_timezone(owner_id, db)
     if preset:
         expected_type = "task" if preset == "overdue" else "diary"
         if filters.get("type", expected_type) != expected_type:

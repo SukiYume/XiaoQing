@@ -57,27 +57,24 @@ function emptyModule(module, text) {
 /* 各模块的卡片 */
 
 function ledgerCards(data, labels) {
-    const { currency } = data;
     const { totals, trend } = data.ledger;
-    if (!totals.count) return [emptyModule('ledger', `这段时间没有 ${currency} 账目。`)];
-    const money   = (value) => formatAmount(value, currency);
-    const compact = (value) => formatMoneyCompact(value, currency);
+    if (!totals.count) return [emptyModule('ledger', '这段时间没有账目。')];
     const cards   = [
-        card('ledger', '收支走势', `收入 ${money(totals.income)}，支出 ${money(totals.expense)}。`, trendChart({
+        card('ledger', '收支走势', `收入 ${formatAmount(totals.income)}，支出 ${formatAmount(totals.expense)}。`, trendChart({
             labels,
             series: [
                 { name: '支出', color: COLORS.expense, values: trend.map((row) => row.expense) },
                 { name: '收入', color: COLORS.income, values: trend.map((row) => row.income) },
             ],
-            format: compact,
+            format: formatMoneyCompact,
             label : '收支走势',
         })),
     ];
     if (data.ledger.expense_categories.length) {
-        cards.push(card('ledger', '支出分类', '钱主要花在哪里。', rankList({ rows: data.ledger.expense_categories, color: COLORS.expense, format: money, label: '支出分类' })));
+        cards.push(card('ledger', '支出分类', '钱主要花在哪里。', rankList({ rows: data.ledger.expense_categories, color: COLORS.expense, format: formatAmount, label: '支出分类' })));
     }
     if (data.ledger.income_categories.length) {
-        cards.push(card('ledger', '收入来源', '进账来自哪些分类。', rankList({ rows: data.ledger.income_categories, color: COLORS.income, format: money, label: '收入来源' })));
+        cards.push(card('ledger', '收入来源', '进账来自哪些分类。', rankList({ rows: data.ledger.income_categories, color: COLORS.income, format: formatAmount, label: '收入来源' })));
     }
     cards.push(card('ledger', '同比 · 环比', `截至所选时段的近 ${data.ledger.months.length} 个月，短横是去年同月的支出。`, columnChart({
         labels: data.ledger.months.map((row) => `${Number(row.month.slice(5))}月`),
@@ -86,7 +83,7 @@ function ledgerCards(data, labels) {
             { name: '支出', color: COLORS.expense, values: data.ledger.months.map((row) => row.expense) },
         ],
         marker: { name: '去年同月支出', color: COLORS.previous, values: data.ledger.months.map((row) => row.yoy_expense) },
-        format: compact,
+        format: formatMoneyCompact,
         label : '近几个月的收支对比',
     })));
     if (totals.expense) {
@@ -99,10 +96,9 @@ function ledgerCards(data, labels) {
         cards.push(card('ledger', '星期分布', '一周里哪几天花得多。', columnChart({
             labels: WEEKDAYS,
             series: [{ name: '支出', color: COLORS.expense, values: data.ledger.weekdays }],
-            format: compact,
+            format: formatMoneyCompact,
             label : '按星期的支出',
         })));
-        cards.push(card('ledger', '支出账户', '支出从哪些账户付出。', rankList({ rows: data.ledger.accounts, color: COLORS.expense, format: money, label: '支出账户' })));
     }
     return cards;
 }
@@ -222,12 +218,12 @@ function diaryCards(data, labels) {
 /* 读数、洞察和全年活动 */
 
 function tiles(data) {
-    const { ledger, tasks, events, notes, diary, currency } = data;
+    const { ledger, tasks, events, notes, diary } = data;
     const rows = [
         ['events', '日程', `${events.total}`, '场安排'],
         ['tasks', '完成待办', `${tasks.totals.done}`, `新增 ${tasks.totals.created} 项`],
-        ['ledger', '支出', formatMoneyCompact(ledger.totals.expense, currency), `${ledger.totals.count} 笔账目`],
-        ['ledger', '结余', formatMoneyCompact(ledger.totals.balance, currency), `收入 ${formatMoneyCompact(ledger.totals.income, currency)}`],
+        ['ledger', '支出', formatMoneyCompact(ledger.totals.expense), `${ledger.totals.count} 笔账目`],
+        ['ledger', '结余', formatMoneyCompact(ledger.totals.balance), `收入 ${formatMoneyCompact(ledger.totals.income)}`],
         ['notes', '新增笔记', `${notes.total}`, `平均 ${Math.round(notes.summary.average_length)} 字`],
         ['diary', '日记', `${diary.summary.entry_count}`, `${count(diary.summary.total_words)} 字`],
     ];
@@ -242,11 +238,11 @@ function tiles(data) {
 }
 
 function insights(data) {
-    const { ledger, tasks, events, notes, diary, currency } = data;
+    const { ledger, tasks, events, notes, diary } = data;
     const lines = [];
     const top   = ledger.expense_categories[0];
     if (top && ledger.totals.expense) {
-        lines.push(`支出最多的是「${top.name}」，${formatAmount(top.value, currency)}，占 ${Math.round((top.value / ledger.totals.expense) * 100)}%。`);
+        lines.push(`支出最多的是「${top.name}」，${formatAmount(top.value)}，占 ${Math.round((top.value / ledger.totals.expense) * 100)}%。`);
     }
     if (events.total) {
         const cells = events.heat.flatMap((row, day) => row.map((value, slot) => ({ value, day, slot })));
@@ -278,15 +274,12 @@ function activity(data) {
 
 function header(state) {
     const ranges = RANGE_PRESET_OPTIONS.map(({ key, label }) => `<button type="button" class="seg" data-range="${key}" aria-pressed="${key === state.range}">${label}</button>`).join('');
-    const coins  = state.currencies.length > 1
-        ? `<div class="stats-switch" role="group" aria-label="账本币种">${state.currencies.map((code) => `<button type="button" class="seg" data-currency="${code}" aria-pressed="${code === state.currency}">${code}</button>`).join('')}</div>`
-        : '';
     const span = state.data ? `${state.data.range.start} 到 ${state.data.range.end}` : '所选时段';
     return pageHeader({
         eyebrow : 'STATISTICS',
         title   : '统计',
         subtitle: `${span}，各模块的走势、分布和排行。`,
-        actions : `<div class="stats-switch" role="group" aria-label="统计时段">${ranges}</div>${coins}`,
+        actions : `<div class="stats-switch" role="group" aria-label="统计时段">${ranges}</div>`,
     });
 }
 
@@ -327,13 +320,6 @@ function paint(state) {
             return load(state);
         };
     });
-    state.root.querySelectorAll('[data-currency]').forEach((button) => {
-        button.onclick = () => {
-            if (button.dataset.currency === state.currency) return;
-            state.currency = button.dataset.currency;
-            return load(state);
-        };
-    });
     if (state.range === 'custom') {
         const start = state.root.querySelector('#stats-start');
         const end   = state.root.querySelector('#stats-end');
@@ -357,14 +343,9 @@ async function load(state) {
     state.message = '正在加载统计…';
     paint(state);
     try {
-        const response = await api.get('/stats/overview', { ...params, currency: state.currency });
+        const response = await api.get('/stats/overview', params);
         if (!isCurrent()) return;
-        state.data       = response.data;
-        state.currencies = response.data.currencies;
-        if (state.currencies.length && !state.currencies.includes(state.currency)) {
-            state.currency = state.currencies[0];
-            return load(state);
-        }
+        state.data = response.data;
     } catch (error) {
         if (!isCurrent()) return;
         state.data    = null;
@@ -376,7 +357,7 @@ async function load(state) {
 
 export function render(container) {
     const { start, end } = derivePresetRange('month');
-    return load({ root: container, range: 'month', currency: 'CNY', currencies: [], start, end, data: null, message: '' });
+    return load({ root: container, range: 'month', start, end, data: null, message: '' });
 }
 
 export function destroy() {

@@ -441,7 +441,6 @@ function renderAgendaList(stack, data, opts) {
 function panelItemMarker(section, item) {
     if (section === 'ledger') {
         if (item.transaction_type === 'expense') return { icon: 'arrow.down.right', color: COLORS.accent };
-        if (item.transaction_type === 'transfer') return { icon: 'arrow.left.arrow.right', color: COLORS.subtext };
         return { icon: 'arrow.up.right', color: COLORS.good };
     }
     if (section === 'notes') return { icon: 'doc.text.fill', color: COLORS.subtext };

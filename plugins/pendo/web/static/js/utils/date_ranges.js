@@ -77,8 +77,8 @@ export function derivePresetRange(
 }
 
 /** 服务端按用户时区独立聚合全部记录的首尾日期；没有记录时首尾都取 fallbackEnd（默认今天）。 */
-export async function fetchItemRangeBounds({ type, currency, filters = {}, fallbackEnd }) {
-    const response = await api.get('/items/date-bounds', { ...filters, type, ...(currency ? { currency } : {}) });
+export async function fetchItemRangeBounds({ type, filters = {}, fallbackEnd }) {
+    const response = await api.get('/items/date-bounds', { ...filters, type });
     const fallback = normalizeDateKey(fallbackEnd) || todayInUserTimeZone();
     return {
         start: normalizeDateKey(response.data.start) || fallback,

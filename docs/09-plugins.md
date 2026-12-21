@@ -139,7 +139,7 @@ Bot 管理员还有查看运行指标和重启提示的命令，见 README。
 /pendo todo add 写周报 plan:2030-05-01 cat:工作 p:2
 /pendo note add title:会议纪要 content 讨论部署方案 cat:工作 #复盘
 /pendo diary add 今天完成了项目复盘 mood:happy score:8
-/pendo ledger quick 35.5 午饭 cat:餐饮 account:微信
+/pendo ledger quick 35.5 午饭 cat:餐饮
 /pendo search 组会 type=event range=last30d
 /pendo web token
 /pendo undo
@@ -151,7 +151,7 @@ Bot 管理员还有查看运行指标和重启提示的命令，见 README。
 - 提醒发到主账号的私聊。没有确认时，每 5 分钟再提醒一次，最多再提醒 3 次。默认 23:00 到 07:00 是静默时间，普通提醒等到结束后再发，重要的条目照常提醒。用 `/pendo confirm <id>` 确认提醒。
 - 删除和编辑可以在 5 分钟内用 `/pendo undo` 撤销。按集合删除日程，以及按分类删除待办和笔记，都没有二次确认，执行前先看一眼内容。
 - 日记正文默认不会发给外部 AI。发送 `/pendo settings ai_consent on` 才允许。这个开关只管日记，日程等内容的自然语言解析可能用到你配置的外部 AI。
-- 账本按币种分开统计，不换算汇率。
+- 账本按整数分统计收入、支出和结余，金额以元（¥）显示。
 - 绑定了多个账号时，各个账号共用同一份数据，数据属于主账号。
 - 到点的日程、待办和每日简报也会交给小青，她可能在私聊里主动提起。没有安装 `xiaoqing_companion` 时，提醒和简报照常发送。
 - 在 Web 控制台里，一次性登录码 7 天内有效且只能用一次，登录后的浏览器会话保持 7 天。不要把登录码、Widget Token 和日历订阅链接交给别人，拿到它们的人可以读取你的日程。Token 泄露后，发送 `/pendo web widget-revoke` 吊销。

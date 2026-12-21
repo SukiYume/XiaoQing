@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -58,63 +58,55 @@ class Axis:
         return self.position.get(bucket_key(day, self.granularity))
 
 
-def _ranking(counter: Mapping[str, float]) -> list[JsonObject]:
+def _ranking(counter: Mapping[str, int], *, cents: bool = False) -> list[JsonObject]:
     """按数量降序列出前几名，其余并入“其他”。"""
 
     rows = sorted(counter.items(), key=lambda row: (-row[1], row[0]))
-    ranked = [{"name": name, "value": round(value, 2)} for name, value in rows[:TOP_ROWS]]
+    top = rows[:TOP_ROWS]
     if rest := sum(value for _name, value in rows[TOP_ROWS:]):
-        ranked.append({"name": f"其余 {len(rows) - TOP_ROWS} 类", "value": round(rest, 2)})
-    return ranked
+        top.append((f"其余 {len(rows) - TOP_ROWS} 类", rest))
+    return [{"name": name, "value": value / 100 if cents else value} for name, value in top]
 
 
 def _ledger(
-    db: Database, owner_id: str, currency: str, start: date, end: date, latest: date, axis: Axis
+    db: Database, owner_id: str, start: date, end: date, latest: date, axis: Axis
 ) -> JsonObject:
-    """所选币种的收支走势、分类、账户、金额分布、星期分布，以及截至 ``latest`` 所在月的近几个月对比。"""
+    """收支走势、分类、金额分布、星期分布，以及截至 ``latest`` 所在月的近几个月对比。"""
 
     conn = db.get_connection()
     where, params = build_ledger_where(
         LedgerFilters(
             owner_id   = owner_id,
-            currency   = currency,
             start_date = start.isoformat(),
             end_date   = end.isoformat(),
         )
     )
     rows = conn.execute(
-        f"""SELECT ledger_date, transaction_type, ledger_category, account_name, amount_cents
+        f"""SELECT ledger_date, transaction_type, ledger_category, amount_cents
             FROM items WHERE {" AND ".join(where)}""",
         params,
     ).fetchall()
 
-    trend                             = [{"income": 0.0, "expense": 0.0} for _ in axis.slots]
-    totals                            = {"income": 0.0, "expense": 0.0, "count": len(rows)}
-    expense : defaultdict[str, float] = defaultdict(float)
-    income  : defaultdict[str, float] = defaultdict(float)
-    accounts: defaultdict[str, float] = defaultdict(float)
-    amounts                           = [0] * len(AMOUNT_BUCKETS)
-    weekdays                          = [0.0] * 7
-    for ledger_date, kind, category, account, cents in rows:
-        amount   = (cents or 0) / 100
-        day      = date.fromisoformat(ledger_date)
-        position = axis.index(day)
-        if kind == "income":
-            totals["income"] += amount
-            income[category] += amount
-            if position is not None:
-                trend[position]["income"] += amount
-        elif kind == "expense":
-            totals["expense"] += amount
-            expense[category] += amount
-            accounts[account] += amount
-            weekdays[day.weekday()] += amount
+    trend                               = [{"income": 0, "expense": 0} for _ in axis.slots]
+    categories: dict[str, Counter[str]] = {"income": Counter(), "expense": Counter()}
+    amounts                             = [0] * len(AMOUNT_BUCKETS)
+    weekdays                            = [0] * 7
+    for ledger_date, kind, category, cents in rows:
+        day = date.fromisoformat(ledger_date)
+        categories[kind][category] += cents
+        if (position := axis.index(day)) is not None:
+            trend[position][kind] += cents
+        if kind == "expense":
+            weekdays[day.weekday()] += cents
             size = next(
-                i for i, (_low, high) in enumerate(AMOUNT_BUCKETS) if high is None or amount < high
+                i
+                for i, (_low, high) in enumerate(AMOUNT_BUCKETS)
+                if high is None or cents < high * 100
             )
             amounts[size] += 1
-            if position is not None:
-                trend[position]["expense"] += amount
+
+    income  = categories["income"].total()
+    expense = categories["expense"].total()
 
     # 近几个月的收支，和去年同月的支出比较
     last_month = latest.replace(day=1)
@@ -124,12 +116,11 @@ def _ledger(
     monthly: dict[tuple[str, str], float] = {}
     for month, kind, total in conn.execute(
         f"""SELECT strftime('%Y-%m', ledger_date) AS month, transaction_type, {LEDGER_AMOUNT_TOTAL_EXPR}
-            FROM items WHERE type = 'ledger' AND owner_id = ? AND deleted = 0 AND currency = ?
+            FROM items WHERE type = 'ledger' AND owner_id = ? AND deleted = 0
               AND ledger_date BETWEEN ? AND ?
             GROUP BY month, transaction_type""",
         (
             owner_id,
-            currency,
             first.replace(year=first.year - 1).isoformat(),
             month_bounds(last_month)[1].isoformat(),
         ),
@@ -149,18 +140,19 @@ def _ledger(
 
     return {
         "totals": {
-            **{key: round(value, 2) for key, value in totals.items()},
-            "balance": round(totals["income"] - totals["expense"], 2),
+            "income" : income / 100,
+            "expense": expense / 100,
+            "balance": (income - expense) / 100,
+            "count"  : len(rows),
         },
-        "trend": [{key: round(value, 2) for key, value in row.items()} for row in trend],
-        "expense_categories": _ranking(expense),
-        "income_categories": _ranking(income),
-        "accounts": _ranking(accounts),
-        "amounts": [
+        "trend"             : [{key: value / 100 for key, value in row.items()} for row in trend],
+        "expense_categories": _ranking(categories["expense"], cents=True),
+        "income_categories" : _ranking(categories["income"], cents=True),
+        "amounts"           : [
             {"label": f"{low}+" if high is None else f"<{high}", "value": count}
             for (low, high), count in zip(AMOUNT_BUCKETS, amounts, strict=True)
         ],
-        "weekdays": [round(value, 2) for value in weekdays],
+        "weekdays": [value / 100 for value in weekdays],
         "months"  : months,
     }
 
@@ -357,28 +349,25 @@ def _activity(db: Database, owner_id: str, zone: ZoneInfo, year: int) -> JsonObj
 
 
 def build_stats_overview(
-    db: Database, owner_id: str, start: date, end: date, today: date, zone: ZoneInfo, currency: str
+    db: Database, owner_id: str, start: date, end: date, today: date, zone: ZoneInfo
 ) -> JsonObject:
     """组装统计页需要的全部数据；``today`` 是用户时区 ``zone`` 的今天。
 
     收支对比和全年活动看时段终点和今天里较早的那天，时段延到将来时不会落在空月份。
     """
 
-    latest     = min(end, today)
-    axis       = Axis.covering(start, end)
-    currencies = sorted(db.aggregate_ledger_by_currency(owner_id, {"type": "ledger"}))
+    latest = min(end, today)
+    axis   = Axis.covering(start, end)
     return {
         "range": {
             "start"  : start.isoformat(),
             "end"    : end.isoformat(),
             "buckets": [label for _key, label in axis.slots],
         },
-        "currency"  : currency,
-        "currencies": currencies,
-        "ledger"    : _ledger(db, owner_id, currency, start, end, latest, axis),
-        "tasks"     : _tasks(db, owner_id, zone, start, end, today, axis),
-        "events"    : _events(db, owner_id, zone, start, end, axis),
-        "notes"     : _notes(db, owner_id, zone, start, end, today, axis),
-        "diary"     : _diary(db, owner_id, zone, start, end, today, axis),
-        "activity"  : _activity(db, owner_id, zone, latest.year),
+        "ledger"  : _ledger(db, owner_id, start, end, latest, axis),
+        "tasks"   : _tasks(db, owner_id, zone, start, end, today, axis),
+        "events"  : _events(db, owner_id, zone, start, end, axis),
+        "notes"   : _notes(db, owner_id, zone, start, end, today, axis),
+        "diary"   : _diary(db, owner_id, zone, start, end, today, axis),
+        "activity": _activity(db, owner_id, zone, latest.year),
     }
