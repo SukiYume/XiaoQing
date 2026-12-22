@@ -18,7 +18,6 @@ from .chat_event import is_private_event
 from .chat_runtime import chat_lock, configured_bot_name
 from .follow_ups import carry_turn, yields_to_follow_up
 from .frequency_control import record_reply_frequency
-from .media.stickers import supports_builtin
 from .message_parts import build_text_message_parts, is_media_part
 from .post_reply_tasks import spawn_post_reply_tasks
 from .reply_media import mark_reply_media_used, sync_message_parts_to_registry
@@ -471,10 +470,7 @@ async def finalize_smalltalk_turn(
     reply_parts = sync_message_parts_to_registry(
         hctx.state, reply_parts, context=hctx.context, runtime=hctx.runtime
     )
-    can_send_builtin = supports_builtin(hctx.context)
-    payload          = build_reply_payload_from_parts(
-        [part for part in reply_parts if can_send_builtin or part["kind"] != "builtin_sticker"]
-    )
+    payload          = build_reply_payload_from_parts(reply_parts)
     outbound_batches = payload.outbound_batches
     if not outbound_batches:
         return []

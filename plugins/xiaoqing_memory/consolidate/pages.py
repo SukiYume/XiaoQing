@@ -1,10 +1,13 @@
 """整理第二步：把一个对象的有效笔记并成页面。
 
 模型拿到现有页面和这个对象的全部有效笔记，写出完整的新页面，每行引用笔记 ID。这里核对：引用的
-笔记存在、属于这个对象、在页面所在范围可见；小节合法；总字数不超上限。校验不过时保留旧页面。
+笔记存在、属于这个对象、在页面所在范围可见；小节合法。校验不过时保留旧页面。
+
+模型写的页面超出字数上限时由 ``fit_page`` 删行到放得下：从不重要的小节删起，同一小节里先删依据
+最久没被说起的。
 
 没有模型预算或调用失败时，新笔记按确定性规则追加到“最近”小节，等下一次成功重写时再合并，
-新内容不依赖整理成功也能被取用。
+新内容不依赖整理成功也能被取用；页面写满时不再追加，已经整理好的行不让位给没整理的笔记。
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from ..model import (
     GROUP_SECTIONS,
     PAGE_LIMITS,
     PERSON_SECTIONS,
+    PRIORITY,
     SECTION_TITLES,
     SELF_KINDS,
     SELF_SECTIONS,
@@ -199,6 +203,28 @@ def build_messages(
     return [{"role": "system", "content": system}, {"role": "user", "content": "\n\n".join(parts)}]
 
 
+def fit_page(page: Page, notes: Mapping[str, Note]) -> Page:
+    """页面超出字数上限时删行到放得下：按 ``PRIORITY`` 从排在后面的小节删起，同一小节里先删依据
+    最久没被说起的。简介不动。"""
+
+    kind   = page_kind(page.subject)
+    excess = page.char_count() - PAGE_LIMITS[kind]
+    if excess <= 0:
+        return page
+    sections = {name: list(items) for name, items in page.sections.items()}
+    for name in reversed(PRIORITY[kind]):
+        oldest_first = sorted(
+            sections[name],
+            key=lambda line: max(notes[note_id].observed_at for note_id in line.note_ids),
+        )
+        for line in oldest_first:
+            if excess <= 0:
+                break
+            sections[name].remove(line)
+            excess -= len(line.text)
+    return replace(page, sections={name: tuple(items) for name, items in sections.items()})
+
+
 def parse_page(
     raw: str, *, subject: str, scope: str, notes: Sequence[Note], old: Page | None, now: float
 ) -> tuple[Page | None, str]:
@@ -209,7 +235,6 @@ def parse_page(
         return None, "not_json"
     kind    = page_kind(subject)
     allowed = {note.id: note for note in notes}
-    limit   = PAGE_LIMITS[kind]
 
     def cited(value: Any) -> tuple[str, ...] | None:
         ids = [str(item) for item in value] if isinstance(value, list) else []
@@ -244,19 +269,20 @@ def parse_page(
     if kind == "self" and not brief:
         return None, "empty_brief"
     names = listing(data.get("names"))
-    page  = Page(
-        subject        = subject,
-        scope          = scope,
-        names          = tuple(clip(name, 24) for name in names if str(name).strip())[:6],
-        brief          = brief,
-        brief_note_ids = brief_ids or (),
-        sections       = sections,
-        version        = (old.version if old else 0) + 1,
-        updated_at     = now,
-        prompt_version = PROMPT_VERSION,
+    page  = fit_page(
+        Page(
+            subject        = subject,
+            scope          = scope,
+            names          = tuple(clip(name, 24) for name in names if str(name).strip())[:6],
+            brief          = brief,
+            brief_note_ids = brief_ids or (),
+            sections       = sections,
+            version        = (old.version if old else 0) + 1,
+            updated_at     = now,
+            prompt_version = PROMPT_VERSION,
+        ),
+        allowed,
     )
-    if page.char_count() > limit:
-        return None, "over_limit"
     if not page.lines() and not page.brief:
         return None, "empty"
     return page, ""

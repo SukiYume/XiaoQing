@@ -246,7 +246,7 @@ def mark_done(state: dict[str, Any], name: str, day: str) -> None:
 
 
 def roll_day(state: dict[str, Any], day: str) -> None:
-    """跨日（她的一天，凌晨 5 点分界，见 ``stats.day_key``）重置当天计数；活动日志不清，滚动窗口还要用。"""
+    """跨日（她的一天，凌晨 5 点分界，见 ``core.sdk.persona.day_key``）重置当天计数；活动日志不清，滚动窗口还要用。"""
 
     if state["day"] != day:
         state["day"]            = day

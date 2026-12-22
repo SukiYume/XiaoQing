@@ -47,8 +47,9 @@ class MemoryConfig:
     batch_chars           : int = 6000
     # 每轮常驻块的字数预算。
     self_budget   : int = 800
-    speaker_budget: int = 700
+    speaker_budget: int = 1200
     group_budget  : int = 400
+    others_budget : int = 300
     hits_budget   : int = 500
     # 每个对象每一类（人物的事实、在做的事、偏好、话头算一类，办事记录另算）最多保留的有效笔记；
     # 超出时先丢最久没印证也没用过的。
@@ -93,6 +94,7 @@ def load_memory_config(context: Any) -> MemoryConfig:
         self_budget           = _int(raw, "self_budget", base.self_budget, 0, 4000),
         speaker_budget        = _int(raw, "speaker_budget", base.speaker_budget, 0, 4000),
         group_budget          = _int(raw, "group_budget", base.group_budget, 0, 4000),
+        others_budget         = _int(raw, "others_budget", base.others_budget, 0, 4000),
         hits_budget           = _int(raw, "hits_budget", base.hits_budget, 0, 4000),
         max_notes_per_subject = _int(
             raw, "max_notes_per_subject", base.max_notes_per_subject, 5, 500

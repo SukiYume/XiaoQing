@@ -1,4 +1,5 @@
-"""事件追加、换月、末行损坏、幂等键、重置代际；写入时对每类笔记的本地核对（含承诺说好的时刻）。"""
+"""事件追加、换月、末行损坏、幂等键、重置代际；写入时对每类笔记的本地核对（含承诺说好的时刻）；
+隐去已存下的内容。"""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from core.shared.text import REDACTED
 from plugins.xiaoqing_memory.model import GLOBAL, Note, Page, PageLine
 from plugins.xiaoqing_memory.scopes import (
     AGENT,
@@ -363,6 +365,68 @@ def test_task_receipt_recovers_after_a_partial_write(store, temp_data_dir, monke
         ] == [None]
         [note] = target.notes(private_scope(7)).values()
         assert note.sources[0]["seq"] == 1 and note.data["status"] == "done"
+
+
+@pytest.mark.unit
+def test_redact_hides_a_value_everywhere_in_the_scope(store, temp_data_dir):
+    """请求带 ``redact`` 时，这个范围里已经存下的事件、笔记（连附加字段）和页面里的这段内容都被隐去，
+    这次一起提交的也是；别的范围不动，重启后读到的也是隐去后的。"""
+
+    scope = private_scope(7)
+    token = "tok-9f3a7c51d2"
+    asked = f"把签到口令设成 {token}"
+    early = T0 - 40 * 86400
+    record(
+        store,
+        chat_user(scope),
+        scope,
+        events=[user_event(asked, 7, "七", "m1", ts=early)],
+        now=early,
+    )
+    done = task_event(
+        f"原话：{asked}\n执行：\n- /demo set {token} → 已保存",
+        7,
+        "七",
+        "task:t1",
+        task_id = "t1",
+        status  = "done",
+        summary = f"{asked}（办成了）",
+        request = asked,
+    )
+    record(store, agent_user(scope), scope, events=[done])
+    record(
+        store, chat_user(GROUP), GROUP, events=[user_event(f"有人贴了 {token}", ALI, "阿梨", "g1")]
+    )
+    [receipt] = store.notes(scope).values()
+    fields = {"archived_text": f"当时说口令是 {token}"}
+    store.put_notes(scope, [Note("old", "episode", scope, "self", "聊过签到的事", data=fields)])
+    store.put_page(
+        Page(
+            subject  = "person:qq:7",
+            scope    = scope,
+            sections = {"between_us": (PageLine(f"让你把口令设成 {token}", (receipt.id,)),)},
+        )
+    )
+
+    again = task_event(f"原话：再确认一下 {token}", 7, "七", "task:t2", task_id="t2", status="done")
+    out = record(store, agent_user(scope), scope, events=[again], redact=[token])
+    assert out["redacted"] == 5 and out["seqs"] == [3]
+    for target in (store, new_store(temp_data_dir)):
+        saved = json.dumps(
+            [
+                *(event.to_json() for event in target.events.events(scope)),
+                *(note.to_json() for note in target.notes(scope).values()),
+                *(page.to_json() for page in target.pages(scope).values()),
+            ],
+            ensure_ascii=False,
+        )
+        assert token not in saved and REDACTED in saved
+        assert [event.seq for event in target.events.events(scope)] == [1, 2, 3]
+    assert token in store.events.events(GROUP)[0].text
+
+    for shape in (token, ["短"], [7]):
+        assert record(store, agent_user(scope), scope, redact=shape) == {"error": "bad_redact"}
+    assert record(store, life_system(), GLOBAL, redact=[token]) == {"error": "bad_redact"}
 
 
 @pytest.mark.unit

@@ -33,6 +33,44 @@ def test_live_session_expires_and_keeps_query_private(tmp_path):
     assert live_status(tmp_path, datetime.fromtimestamp(at + 60, ZONE))["scene"] == "club"
 
 
+def test_live_lists_the_routine_as_the_card_reads_it(tmp_path):
+    """直播间页的作息表：人设卡〔作息〕的每个时段按解析好的字段给出，卡上各种写法页面不用再认一遍。"""
+
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/persona.md").write_text(
+        "## 她\n学生\n## 作息〔作息〕\n- 每天 23:00~07:00 ±20 睡觉(睡)\n- 工作日 8:00-11:50 上课（忙）\n"
+        "- 周六、周日 15:00至16:00 打游戏\n",
+        encoding="utf8",
+    )
+    (tmp_path / "config/config.json").write_text('{"persona_file":"persona.md"}', encoding="utf8")
+    assert live_status(tmp_path, datetime(2026, 11, 13, 20, tzinfo=ZONE))["routine"] == [
+        {
+            "days"        : "每天",
+            "start"       : "23:00",
+            "end"         : "07:00",
+            "drift"       : 20,
+            "activity"    : "睡觉",
+            "availability": "asleep",
+        },
+        {
+            "days"        : "工作日",
+            "start"       : "08:00",
+            "end"         : "11:50",
+            "drift"       : 0,
+            "activity"    : "上课",
+            "availability": "busy",
+        },
+        {
+            "days"        : "周六、周日",
+            "start"       : "15:00",
+            "end"         : "16:00",
+            "drift"       : 0,
+            "activity"    : "打游戏",
+            "availability": "free",
+        },
+    ]
+
+
 def test_archive_filters_future_and_private_fields_without_writing(tmp_path):
     (tmp_path / "config").mkdir()
     (tmp_path / "config/config.json").write_text(
@@ -55,7 +93,20 @@ def test_archive_filters_future_and_private_fields_without_writing(tmp_path):
     research = {**episode, "title": "查资料读到的", "thread_id": "t1"}
     rows     = [episode, {**episode, "at": at + 1}, {**episode, "share": False}, research]
     (directory / "episodes.json").write_text(json.dumps(rows), encoding="utf8")
-    journal = json.dumps([{"kind": "weekly", "at": at, "week": "2026-W46", "text": "周末整理"}])
+    events  = [{"at": "12:10", "text": "食堂的面坨了"}]
+    journal = json.dumps(
+        [
+            {"kind": "weekly", "at": at, "week": "2026-W46", "text": "周末整理"},
+            {
+                "kind"       : "diary",
+                "at"         : at - 60,
+                "day"        : "2026-11-15",
+                "text"       : "面坨了。",
+                "episode_ids": [],
+                "events"     : events,
+            },
+        ]
+    )
     (directory / "journal.json").write_text(journal, encoding="utf8")
     (directory / "state.json").write_text(
         json.dumps(
@@ -86,7 +137,11 @@ def test_archive_filters_future_and_private_fields_without_writing(tmp_path):
     data = archive(tmp_path, now)
     assert len(data["episodes"]) == 1
     assert data["episodes"][0]["day"] == "2026-11-15", "凌晨 5 点前的经历算前一个生活日"
-    assert data["journal"] == [{"date": "2026-W46", "kind": "weekly", "text": "周末整理"}]
+    # 日记带着它写到的当天的小事，周记没有。
+    assert data["journal"] == [
+        {"date": "2026-W46", "kind": "weekly", "text": "周末整理", "events": []},
+        {"date": "2026-11-15", "kind": "diary", "text": "面坨了。", "events": events},
+    ]
     assert data["week"][-1] == {
         "day"        : "2026-11-15",
         "recorded"   : True,

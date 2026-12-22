@@ -14,13 +14,15 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from core.sdk.persona import day_key, life_day
+
 from . import chat_topics as chat_topics_mod
 from . import knowledge, resonance, stats, threads, watch_requests
 from . import works as works_mod
 from .config import LifeConfig
 from .lifecycle import expression_status, heard_in_chat, is_experience
 from .safety import is_blocked, is_profane, mentions_topic, normalize_for_match, overlap
-from .stats import DAY, day_key, episode_day, life_date
+from .stats import DAY, episode_day
 from .stores import LifeStore, queue_for_lookup
 
 MAX_TEXT_CHARS       = 500
@@ -150,7 +152,7 @@ def clean_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _day_label(at: datetime, moment: datetime) -> str:
-    gap = (life_date(moment) - life_date(at)).days
+    gap = (life_day(moment) - life_day(at)).days
     return {0: "今天", 1: "昨天", 2: "前天"}.get(gap, f"{at.month}月{at.day}日")
 
 

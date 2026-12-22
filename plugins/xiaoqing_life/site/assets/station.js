@@ -31,14 +31,11 @@ function trail(episodes) {
     <small>${esc(row.at.slice(11,16))}</small></time><div><h3>${esc(row.title)}</h3>
     <p>${esc(row.reaction)}</p></div></article>`).join("") : empty("小青还没有标记想分享的经历。");
 }
-// 作息卡每行是「星期 起-止 活动（睡/忙）」。按开始时间排成时刻表，读不出时间的行原样列在后面。
-function routineRows(lines) {
-  const marks = {睡: "睡着了", 忙: "在忙"};
-  const rows = lines.map(line => line.match(/^(.+?)\s+(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})\s+(.+?)(?:（(.+?)）)?$/) || line);
-  const timed = rows.filter(Array.isArray).sort((a, b) => a[2].padStart(5, "0").localeCompare(b[2].padStart(5, "0")));
-  return timed.map(([, days, from, to, what, mark]) => `<div class="routine-row"><time>${esc(from)}–${esc(to)}</time>
-    <span>${esc(what)}<small>${esc(days)}</small></span>${mark ? `<b>${esc(marks[mark] || mark)}</b>` : ""}</div>`).join("")
-    + rows.filter(row => !Array.isArray(row)).map(line => `<div class="ruled">${esc(line)}</div>`).join("");
+// 作息卡的各个时段（日子、起止、每天前后浮动几分钟、在做什么、睡着还是在忙），按开始时间排成时刻表。
+function routineRows(slots) {
+  const marks = {asleep: "睡着了", busy: "在忙"};
+  return [...slots].sort((a, b) => a.start.localeCompare(b.start)).map(slot => `<div class="routine-row"><time>${slot.start}–${slot.end}</time>
+    <span>${esc(slot.activity)}<small>${esc(slot.days)}${slot.drift ? ` · 每天前后 ${slot.drift} 分钟` : ""}</small></span>${marks[slot.availability] ? `<b>${marks[slot.availability]}</b>` : ""}</div>`).join("");
 }
 function showGallery() {
   const entries = Object.entries(scenes);
@@ -152,7 +149,9 @@ function showArchive(data) {
     document.title = `${row.date} ${kindName(row)} · 小青观测站`;
     main.innerHTML = `<section class="wrap inner">${heading("SLEEPY JOURNAL", `${dayLabel(row.date)} 的${kindName(row)}。`, back)}
       <div class="measure"><article class="paper"><span class="paper-meta">小青的${kindName(row)}</span><h2>${dayLabel(row.date)}</h2>
-      <p>${esc(row.text)}</p><div class="signature">小青 ✦</div></article><div class="leaf-nav">
+      <p>${esc(row.text)}</p>${row.events.length ? `<ul class="day-events">${row.events.map(event =>
+        `<li><time>${esc(event.at)}</time>${esc(event.text)}</li>`).join("")}</ul>` : ""}
+      <div class="signature">小青 ✦</div></article><div class="leaf-nav">
       ${journal[index+1] ? `<a href="${diaryUrl(journal[index+1])}">← 早一篇</a>` : "<span></span>"}
       ${index ? `<a href="${diaryUrl(journal[index-1])}">晚一篇 →</a>` : ""}</div></div></section>`;
   } else if (page === "diary") {
@@ -234,8 +233,8 @@ async function start() {
       <div class="measure"><div class="profile"><span class="portrait"></span><div><h2>小青</h2><p>二十岁，快逃科学技术研究院天文专业大二，住四人间。喜欢土星环、奶牛猫小黑和食堂二楼的糖醋里脊。</p></div></div>
       <h2>小青的随身手册</h2><div id="profile-book"></div>
       <h2>怎么玩</h2><p>在<a href="live">直播间</a>轻点小青，看她回头。连点四下，她会抗议。睡觉时戳醒她，还能看见她抱着枕头坐起来。画面左下角可以看她手边的东西，对话框的三角可以听她接着讲。<a href="gallery">图鉴</a>可以自由选场景。</p>
-      <h2>她的一天</h2><p>直播间优先显示正在进行的上网活动，其他时段按人设卡的作息配图。台词和像素插画用于角色演出。</p><div id="routine"></div>
-      <h2>记录从哪来</h2><p>日记、足迹、小课题和统计来自小青生活插件。睡前整理产生日记，有周记时也会收进日记本。上网和研究由小青的 AI 生活系统驱动。</p></div></section>`;
+      <h2>她的一天</h2><p>直播间优先显示正在进行的上网活动，其他时段按人设卡的作息配图；写着前后多少分钟的时段，每天会早一点或晚一点。台词和像素插画用于角色演出。</p><div id="routine"></div>
+      <h2>记录从哪来</h2><p>日记、足迹、小课题和统计来自小青生活插件。睡前她把这一天身上发生的事和网上看到的写成日记，日记下面列着写到的那几件小事；有周记时也会收进日记本。上网和研究由小青的 AI 生活系统驱动。</p></div></section>`;
     showProfile();
     const data = await fetchData("live");
     document.querySelector("#routine").innerHTML = routineRows(data.routine) || empty("当前按安静时段安排休息。");

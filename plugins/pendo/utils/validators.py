@@ -420,7 +420,10 @@ def normalize_ledger_fields(data: dict[str, Any], partial: bool = False) -> dict
         normalized["transaction_type"] = kind
     if "ledger_category" in normalized or not partial:
         category                      = str(normalized.get("ledger_category") or "")
-        normalized["ledger_category"] = sanitize_text(category, MAX_LEDGER_CATEGORY_CHARS) or "其他"
+        normalized["ledger_category"] = (
+            sanitize_text(category, MAX_LEDGER_CATEGORY_CHARS)
+            or PendoConfig.DEFAULT_LEDGER_CATEGORY
+        )
     if "ledger_date" in normalized or not partial:
         normalized["ledger_date"] = _normalize_iso_date(
             normalized.get("ledger_date"), "ledger_date"

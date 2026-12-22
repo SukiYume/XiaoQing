@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from core.runtime.context import PluginContext, plugin_view
 from core.runtime.models import CAPABILITY_COMMANDS, PluginServiceManifest
-from core.runtime.user_schedules import JOB_PREFIX
+from core.runtime.user_schedules import JOB_PREFIX, scheduled_in
 from core.sdk.address import (
     PeerId,
     channel_context,
@@ -28,6 +28,7 @@ from core.sdk.address import (
 from core.sdk.ai import (
     AIModelInfo,
     complete_configured_route,
+    embed_configured_route,
     list_configured_models,
     transcribe_configured_route,
 )
@@ -402,21 +403,48 @@ class PluginContextFactory:
             )
 
     def _user_schedule_service(self, principal: PluginPrincipal) -> SimpleNamespace:
+        """这个人此刻所在会话的定时任务能力：私聊里看得到、取消得了他排的全部（含各个群里排的）；
+        群里只有他在这个群里排的，新排的记在这个群名下，到点回这个群。"""
+
         owner = principal.person_id
+        group = (
+            None
+            if principal.is_private
+            else {
+                "channel_id": principal.channel_id,
+                "group_id"  : str(principal.group_id),
+                "user_id"   : str(principal.user_id),
+            }
+        )
 
         def checked(method: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
             async def call(*args: Any) -> Any:
                 async with self._ownership:
                     require_permission(lambda: self.app.identity_service.owns(principal))
-                    return await method(owner, *args)
+                    return await method(*args)
 
             return call
 
-        book = self.app.user_schedules
+        async def entries() -> list[dict[str, Any]]:
+            mine = await asyncio.to_thread(self.app.user_schedules.entries, owner)
+            if group is None:
+                return mine
+            return [
+                entry
+                for entry in mine
+                if scheduled_in(entry, group["channel_id"], group["group_id"])
+            ]
+
+        async def cancel(schedule_id: str) -> bool:
+            if not any(entry["id"] == schedule_id for entry in await entries()):
+                return False
+            return await self.app.cancel_user_schedule(owner, schedule_id)
+
+        async def create(trigger: Any, task: Any, data: Any) -> dict[str, Any]:
+            return await self.app.create_user_schedule(owner, trigger, task, data, group)
+
         return SimpleNamespace(
-            create  = checked(self.app.create_user_schedule),
-            entries = checked(lambda person: asyncio.to_thread(book.entries, person)),
-            cancel  = checked(self.app.cancel_user_schedule),
+            create=checked(create), entries=checked(entries), cancel=checked(cancel)
         )
 
     def _channel_capabilities(
@@ -494,7 +522,7 @@ class PluginContextFactory:
                 self._service_bindings(plugin_name, principal, request_id, uses_services)
             )
         if user:
-            if "user_schedules" in declared_capabilities and principal.is_private:
+            if "user_schedules" in declared_capabilities:
                 granted["user_schedules"] = self._user_schedule_service(principal)
             local = permit(CAPABILITY_COMMANDS["local_tools"])
             if "local_tools" in declared_capabilities and local():
@@ -630,6 +658,7 @@ class PluginContextFactory:
             functools.partial(call_ai, complete_configured_route),
             list_ai_models,
             functools.partial(call_ai, transcribe_configured_route),
+            functools.partial(call_ai, embed_configured_route),
         )
 
     def settings(self, plugin_name: str) -> PluginSettingsSnapshot:
@@ -662,11 +691,16 @@ class PluginContextFactory:
     async def _forget_scope(self, scope: str) -> ForgetOutcome:
         address = parse_scope(scope)
         self.app.scheduled_settlements.forget(scope)
+        book = self.app.user_schedules
         if address.kind == "private":
             owner   = format_owner_id(address.channel_id, address.target_id)
-            removed = await asyncio.to_thread(self.app.user_schedules.remove_owner, owner)
-            for schedule_id in removed:
-                self.app.scheduler.remove_job(f"{JOB_PREFIX}{schedule_id}")
+            removed = await asyncio.to_thread(book.remove_owner, owner)
+        else:
+            removed = await asyncio.to_thread(
+                book.remove_group, address.channel_id, address.target_id
+            )
+        for schedule_id in removed:
+            self.app.scheduler.remove_job(f"{JOB_PREFIX}{schedule_id}")
         ready, missing = await asyncio.to_thread(self.app.plugin_manager.storage_plugins, "forget")
         missed = await self._run_forgets([(name, scope) for name in sorted([*ready, *missing])])
         failed = tuple(name for name, _scope in missed if name in ready)

@@ -234,7 +234,7 @@ function renderQuickAdd() {
             </div>
             <div class="ledger-qa-field">
                 <label class="ledger-qa-label" for="qa-category">分类</label>
-                <input type="text" id="qa-category" value="${keep('category')}" placeholder="其他" aria-label="分类">
+                <input type="text" id="qa-category" value="${keep('category')}" placeholder="自动" aria-label="分类">
             </div>
             <div class="ledger-qa-field">
                 <label class="ledger-qa-label" for="qa-date">日期</label>

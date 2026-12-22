@@ -10,7 +10,7 @@
 flowchart TD
     SCH["Core scheduler\n(*/15 min)"] --> TICK["scheduled_tick\n跨日结转 + 无模型选活动"]
     TICK -->|"rest"| REST["只写 last_decision"]
-    TICK -->|"wind_down"| WD["睡前整理\n(1 次 reasoning)"]
+    TICK -->|"wind_down"| WD["睡前整理，或补前一天的\n(1 次 reasoning)"]
     TICK -->|"其余活动 (单飞)"| RUN["session.run_session\n按活动分派并记统计"]
     RUN -->|"hot_scroll\ninterest_dive"| HS["fetching -> digest\nactivity -> 开课题"]
     RUN -->|"term_lookup"| TL["百科查词\n查实入 known"]
@@ -75,8 +75,8 @@ flowchart TD
 | `watching.py` | 执行 `requested_watch` 活动：取得资料，选择时间段，读取、整理和保存。`digest_watch` 和 `commit` 也供 `/life watch` 使用 |
 | `watch_digest.py` | 看完一个视频后的提示词和检查。整理感受、原话、触动、视频人物的说话方式（和学到的表达存在一起）、词条和表达 |
 | `resonance.py` | 保存触动（`resonances`）和心得（`growth`）。睡前留下的内容如果和之前的是同一个意思，就更新原记录。`times` 是在几个不同日期留下过，达到 2 天成为心得，只有 1 天仍是念头。心得至多 3 条、念头至多 10 条，分别限制；30 天没有再次留下就淡忘 |
-| `persona_bridge.py` | 读取人设卡事实和〔作息〕；`presence` 判断现在在做什么、离睡觉还有多久，没有〔作息〕时使用 `quiet_hours`。`availability` 用部署配置的人设卡调用它，观测站直接用读到的人设卡调用它 |
-| `planner.py` | `gate` 检查能否上网，`choose` 根据待办、配额和可用来源选择活动，`decide` 把两者串起来；`Decision` 记录选择、原因和参数 |
+| `persona_bridge.py` | 读取人设卡事实和〔作息〕。`persona_facts` 是交给各处提示词的人设：人物事实后面接上她手头的事此刻的进展（`chat.day` 给的 `pursuits`，没有就不接）。`presence` 按当天带浮动的安排（`PersonaCard.day_plan`）判断现在在做什么、离睡下还有几分钟，没有〔作息〕时使用 `quiet_hours`。`availability` 用部署配置的人设卡调用它，观测站直接用读到的人设卡调用它 |
+| `planner.py` | `gate` 检查能否上网，`choose` 根据待办、配额和可用来源选择活动，`decide` 把两者串起来；`Decision` 记录选择、原因和参数。离睡下不足 `wind_down_minutes`、当天还没整理过时选睡前整理（`before_sleep`），不看当天上没上过网；`state.done_on.wind_down` 早于昨天时，在朋友的视频之后、她自己上网之前补做昨天的（`missed_day`）。两种都把要整理的那一天放在 `params["day"]` 里 |
 | `session.py` | 从 `run_session` 开始执行活动，包括浏览、查词、保存内容，以及检查模型建议的课题是否够资格 |
 | `fetching.py` | 读取热榜、搜索 B 站，以及获取视频详情、弹幕、热评和深读内容；根据兴趣先选内容，并记录来源是否成功 |
 | `activity.py` | 各种活动共用的保存工作：`SessionDeps` / `SessionOutcome`、经历、词条、表达、兴趣、清理、活动时间、失败，以及以后选择活动的依据 |
@@ -85,7 +85,7 @@ flowchart TD
 | `threads.py` | 管理小课题的状态、笔记、更正和已查次数：open → reviewing → done / parked / dropped |
 | `knowledge.py` | 判断来源是否可靠。`assess` 把同一 UP 主算成一个来源，百科、维基或两个独立来源算 verified；看法类标为 `views`。`is_rumor` 排除谣言写法，`hedge` 注明没有核实或说法不一 |
 | `chat_topics.py` | 依次处理群聊话题：听到 `heard_topics`，睡前挑选 `chat_topics`，再去看；两次查看至少隔半天。刚选出的话题可以让下一次上网跳过随机选择。也记录没有确认的说法出现在哪些日期（`group_words`），并找出不能放进搜索词的说法 |
-| `wind_down.py` | 睡前写日记，总结课题和来源，整理查法，选择新作品和朋友的话题。周日另写周记 |
+| `wind_down.py` | `run_wind_down` 整理 `day` 这一天，写这一整天的日记：材料是聊天插件交来的那一天的小事（按 `d1`、`d2`… 编号）和那一天的经历，两样都没有时不写。`day` 是今天时是睡前整理，没写成留给下一次检查；是已经过完的一天时是补写，提示词开头说明补的是哪一天，开始时就记为整理过，所以只补这一次，模型调用和当天计数记在今天。`validate_diary` 核对引用的小事和经历，至少引用一件；`validate_weekly` 核对周记引用的日期和经历，这次写成的这一篇也能引用。还总结课题和来源，整理查法，选择新作品和朋友的话题 |
 | `lifecycle.py` | 管理词条 candidate → known → fading → 删除、表达、经历保留与 `is_experience`，也管理看过的内容、兴趣证据和变化。`is_experience` 排除带 `thread_id` 的课题资料；`interest_weights` 返回种子兴趣和已稳定的兴趣；兴趣阶段的规则见下方[兴趣阶段](#兴趣阶段) |
 | `methods.py` | 睡前整理时记录一条查法：对应刚完成的小课题，必须指向课题行动记录里有用的步骤，一天至多一条，总数不超过 30 条。`/life methods` 只读这份记录 |
 | `works.py` / `work_on.py` | 保存小作品、检查改动、为聊天提供作品；执行整理作品的活动，每次至多修改 3 处 |
@@ -93,13 +93,13 @@ flowchart TD
 | `memes.py` | 从固定图片服务器下载梗图，用 vision 判断是否安全，再以 sha256 去重保存。还处理数量过多、撤销和分页导出。送给 vision 的图先取模型在整理时挑的，再用固定规则预选的补齐：点赞不低于该内容评论的中位数，评论不超过 20 字或没有文字；优先选择 gif、webp 和 png，再考虑大的 jpg。总数受 `max_vision_per_session` 限制 |
 | `memory_bridge.py` | 定时检查后，把新经历、日记和查明白的事写进统一记忆，规则见“与 Core 和聊天的桥” |
 | `turn_context.py` | 按问题选择聊天内容，最多使用 780 字，按重要程度选完整的段落，避免重复。规则见“turn_context 取用规则” |
-| `stats.py` | 按生活日保留 14 天计数。续查轮次和发现数写入 `thread_continue.rounds` 和 `thread_continue.findings`。计算小青从凌晨 5 点开始的一天，包括 `day_key` 和 `life_date`；`episode_day` 根据经历的时间戳计算日期；还提供 `DAY`。记录外部来源成功、失败和恢复时间 |
+| `stats.py` | 按生活日保留 14 天计数。续查轮次和发现数写入 `thread_continue.rounds` 和 `thread_continue.findings`。`episode_day` 根据经历的时间戳算出它属于小青的哪一天，`day_episodes` 取某一天的经历；这一天从凌晨 5 点开始，日期键是 `core.sdk.persona.day_key`，聊天插件用的是同一个。还提供 `DAY`。记录外部来源成功、失败和恢复时间 |
 | `stores.py` | `LifeStore` 保存内存数据，并把有变化的集合原子写成 JSON 文件；一把 `asyncio.Lock` 让写入按顺序进行，调用被取消时也会等写盘线程结束再放锁。读不懂的文件直接抛错，插件不会加载。它管理两份每日次数（`OWN_CALLS` / `WATCH_CALLS`）的 `reserve_llm_call` / `calls_today` / `call_limit`，并用 `done_today` / `mark_done` 记录当天是否已做，也记录查不到的词。`read_collection` / `life_data_directory` 让观测站只读数据，也帮助网站和收录命令找到数据目录 |
 | `safety.py` | 清理外部文字，识别模型指令、屏蔽词和脏话；统一原文的写法并检查相似内容 |
 | `bili_auth.py` | B 站扫码登录和只读凭证。Cookie 只发给 `api.bilibili.com`，凭证不写进日志、状态或提示词 |
 | `commands.py` | 生成 `/life` 各子命令的文字 |
 | `website.py` | 观测站的应用 `create_app`：页面、三个只读 JSON 接口和静态资源，页面和接口见 README 的[小青观测站](README.md#小青观测站)。`live_status` 在 `enabled` 打开且有进行中的活动时优先显示这个活动，否则按 `persona_bridge.presence` 判断的此刻状态选择场景；端口由 Core 监听，也支持用 `python -m plugins.xiaoqing_life.website` 单独预览 |
-| `travel.py` | 旅行明信片的提示词和参考图（`build_travel_prompt`）。通过 `codex.travel_postcards` 生成图片，再按天保存为 WebP 和 `entry.json`；也支持用 `python -m plugins.xiaoqing_life.travel` 手工添加 |
+| `travel.py` | 旅行明信片的提示词和参考图（`build_travel_prompt`）：画过的地方全部列出，最近 8 张背面的手记和她最近的一篇日记原样给出。通过 `codex.travel_postcards` 生成图片，再按天保存为 WebP 和 `entry.json`；也支持用 `python -m plugins.xiaoqing_life.travel` 手工添加 |
 | `site/` | 观测站前端：`index.html`、`assets/station.js`（页面和路由）、`stage.js`（直播间）、`stats-view.js`（统计），以及页面文字、样式、场景、角色和随插件附带的明信片。像素字体不在这里，页面从 Core 挂在每个站点下的 `shared/` 读取（`core/sdk/web.py` 的 `SHARED_ASSETS`，文件在 `core/sdk/web_assets/`） |
 | `sources/` | 读取各种来源：`base`（限制 HTTP 内容和内容格式）、`bilibili`、`hotlists`、`watch`（弹幕和最密集的时刻）、`deep`（简介全文、UP 主置顶和回复）、`subtitle`（WBI 签名读取字幕文件，并把逐句字幕并成可引用的段）、`video`（链接、分 P、指定时间的字幕、媒体地址、ffmpeg 截图和切音频）、`media_http`（为 ffmpeg 提供本机 Range 入口）、`baike`、`wiki`，以及研究和作品共同使用的 `reference` |
 
@@ -165,7 +165,7 @@ flowchart TD
 
 ### 时间和调用次数
 
-小青的一天从凌晨 5 点开始。次数、睡前整理、日记日期，以及“昨天 / 前天”都按它计算，所以周一凌晨仍可写周日的周记。经历只保存时间戳，需要日期时现算。一天只做一次的事，记录在 `state.done_on` 的 wind_down 和 method 中。
+小青的一天从凌晨 5 点开始。次数、睡前整理、日记日期，以及“昨天 / 前天”都按它计算，所以周一凌晨仍可写周日的周记。经历只保存时间戳，需要日期时现算。一天只做一次的事，记录在 `state.done_on` 的 wind_down 和 method 中，值是最近做过的那一天。`wind_down` 早于昨天时，规划器在今天补做昨天的睡前整理；补写一开始就把它记成昨天，所以只补一次。
 
 每次调用模型前，先用 `reserve_llm_call` 把次数加 1 并保存。调用失败也不退回。两份每日次数都会在新的一天清零：
 
@@ -215,9 +215,9 @@ flowchart TD
 
 ### 与聊天交换的数据
 
-梗图同步用数值游标依次读取上架和撤销记录。同一时刻的变化也各有独立位置。一页最多含 10 张图和 100 条撤销：上架的图在 `memes` 里，每张有 `label`、`emotion_tags`、`mime` 和 `data_b64`；撤销的在 `revoked` 里，是图片的 sha256。`next_since` 是下一页的游标，`has_more` 表示还有待同步的记录。缺失的本地图片占一个分页位置，仅成功读取的图片计入最近导出时间。
+梗图同步用数值游标依次读取上架和撤销记录。同一时刻的变化也各有独立位置。一页最多含 10 张图和 100 条撤销：上架的图在 `memes` 里，每张有 `label`、`description`、`visible_text`、`emotion_tags`、`usage`、`mime` 和 `data_b64`；撤销的在 `revoked` 里，是图片的 sha256。`next_since` 是下一页的游标，`has_more` 表示还有待同步的记录。缺失的本地图片占一个分页位置，仅成功读取的图片计入最近导出时间。
 
-`plugin.json` 声明 `life.turn_context` 和 `life.export_memes` 两项服务，只给 `xiaoqing_chat` 调用。两个插件约定以下字段。
+`plugin.json` 声明 `life.turn_context` 和 `life.export_memes` 两项服务，只给 `xiaoqing_chat` 调用。两个插件约定以下字段。反方向只有一项：每次上网、`/life watch` 和整理某一天之前，`main._offline_day` 经 `context.capabilities.services["chat.day"]` 向聊天插件取线下生活，最多等 5 秒。取到的 `pursuits` 交给 `persona_bridge.persona_facts` 接在人设后面，`events` 是日记的材料；取不到时两样都按空的处理，提示词里没有手头的事，日记只写网上看到的。
 
 | 方向 | 字段 |
 |---|---|
@@ -228,6 +228,8 @@ flowchart TD
 | 聊天 → life（`mode=proactive`） | `exclude_ids` 是已经说过的内容。群聊还提供 `is_private=false` 和 `topics`，只用来认出哪些经历是因为本群才去看的，不再记成“听到” |
 | life → 聊天（`mode=proactive`） | `share_candidates`，每项有 `episode_id`（经历 ID、查明白的事的 ID 或 `work:<ID>:<日期>`）、`line` 和 `topics`；这个群聊到才去搜的经历，`line` 里写明是听群里在聊才去搜的 |
 | `mode=probe` | 返回 `{"online_life":true}`。插件关闭或没有安装时返回 `None`。`xiaoqing_chat` 据此在生成每日小事时加上一条：网上看过的具体视频和帖子已有真实记录，不再编写 |
+| life → 聊天（`chat.day`） | `{"day": 生活日}`：上网时是今天，整理时是要写日记的那一天 |
+| 聊天 → life（`chat.day`） | `events` 是那一天到此刻为止已经发生的小事，每件有 `at`（钟点）、`text` 和 `detail`；`pursuits` 是她手头的事此刻的进展，每件有 `name` 和 `progress` |
 
 ### 旅行服务
 

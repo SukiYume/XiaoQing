@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import time
+
+import pytest
+
 from core.sdk.message import PluginRequest
 from plugins.xiaoqing_chat.handlers import observe_message, observe_outgoing_action
 from plugins.xiaoqing_chat.llm.prompt_builder import build_dialogue_prompt
 from plugins.xiaoqing_chat.memory.memory import (
     MemoryStore,
+    StoredMessage,
     active_conversation_suffix,
     idle_gap_before_turn,
 )
@@ -14,12 +19,15 @@ from plugins.xiaoqing_chat.message_parts import message_parts_to_content
 from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bound_state
 from tests.helpers import group_scope, private_scope
 from tests.helpers.assertions import message_action
+from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.xiaoqing_chat_test_support import (
     ScriptedChatModel,
     chat_message_event,
     history_message,
+    put_history,
     scripted_chat_context,
     settle_chat_background,
+    user_message,
 )
 
 
@@ -43,6 +51,19 @@ async def test_external_source_survives_reload_and_keeps_chat_turn_boundaries(tm
     rendered = build_dialogue_prompt(history, bot_name="小青", truncate=False)
     assert "earthquake" in rendered
     assert "小青(你)" not in rendered
+    # 办事时交回的话是她自己说的，不按别的插件的通知标。
+    loaded.append(
+        group_scope(1),
+        role          = "assistant",
+        name          = "小青",
+        content       = "票订好了",
+        source_plugin = "xiaoqing_agent",
+        ts            = 104,
+    )
+    errand = build_dialogue_prompt(
+        await loaded.get_async(group_scope(1)), bot_name="小青", truncate=False
+    ).splitlines()[-1]
+    assert "小青(你" in errand and "xiaoqing_agent" not in errand
 
     loaded.append(
         group_scope(1),
@@ -137,6 +158,60 @@ async def test_observe_message_skips_prefixed_xc_command(mock_context, sample_gr
     await settle_chat_background(context, model)
 
 
+async def test_group_talk_she_never_answers_is_still_learned_in_batches(
+    mock_context, sample_group_event
+):
+    """群友的话她回不回都拿去学：攒够条数后再来一条才起一批，这一批不含刚到的那条和交给办事的请求；
+    下一批只学上一批之后的发言。通道的时钟比本机快也一样。"""
+
+    context, model, state = _chat(
+        mock_context,
+        {"expression": {"enable_expression_learning": True}},
+        model=ScriptedChatModel(reasoning="[]"),
+    )
+    chat_id = group_scope(67890)
+    now     = int(time.time()) + 100
+    errand  = StoredMessage(
+        role          = "user",
+        name          = "阿梨",
+        ts            = now - 500,
+        content       = "帮我记一笔午饭",
+        source_plugin = "xiaoqing_agent",
+    )
+    put_history(
+        state,
+        chat_id,
+        [*(user_message(f"第{index}句闲聊", now - 600 + index) for index in range(8)), errand],
+    )
+
+    async def observe(text: str, at: int, message_id: int) -> None:
+        event = chat_message_event(sample_group_event, text, time=at, message_id=message_id)
+        await observe_message(PluginRequest(text=text, event=event), context)
+
+    # 群友的新发言还不够一批：什么都不学。
+    await observe("先到的这一句", now - 30, 501)
+    await wait_until(lambda: not state.background_tasks())
+    assert model.calls == []
+    put_history(state, chat_id, [user_message("又补了一句", now - 20)])
+    await observe("刚到的这一句", now, 502)
+    await wait_until(lambda: state.bw_recorder.get_last_time(chat_id) == now)
+
+    learn, mine = model.calls_of("reasoning")
+    assert "第0句闲聊" in learn.text and "先到的这一句" in learn.text and "又补了一句" in learn.text
+    assert "刚到的这一句" not in learn.text + mine.text
+    assert "帮我记一笔午饭" not in learn.text + mine.text
+
+    put_history(
+        state, chat_id, [user_message(f"后来的第{index}句", now + 60 + index) for index in range(9)]
+    )
+    await observe("隔了一阵的这一句", now + 100, 503)
+    await wait_until(lambda: state.bw_recorder.get_last_time(chat_id) == now + 100)
+    later = model.calls_of("reasoning")[2]
+    assert "刚到的这一句" in later.text and "后来的第0句" in later.text
+    assert "第0句闲聊" not in later.text and "隔了一阵的这一句" not in later.text
+    await settle_chat_background(context, model)
+
+
 def _group_push(*segments: dict, group_id: int = 67890, **extra) -> dict:
     return {**message_action(list(segments), group_id=group_id).model_dump(), **extra}
 
@@ -170,17 +245,28 @@ async def test_observe_outgoing_action_records_external_plugin_text_only(mock_co
     await settle_chat_background(context, model)
 
 
-async def test_observe_outgoing_action_skips_sensitive_external_plugin_output(mock_context):
+@pytest.mark.parametrize(
+    ("source", "lead"),
+    [
+        pytest.param("pendo", "", id="another-plugin"),
+        pytest.param("xiaoqing_agent", "查到的说明。" * 200, id="past-the-kept-part-of-her-result"),
+    ],
+)
+async def test_observe_outgoing_action_skips_sensitive_external_plugin_output(
+    mock_context, source, lead
+):
+    """带登录凭据的消息整条不记；凭据落在办事结果只记开头时会被截掉的那一段里也一样。"""
+
     context, model, state = _chat(mock_context)
     action = message_action(
         (
-            "🔑 Pendo Web 登录 Token\n"
+            f"{lead}🔑 Pendo Web 登录 Token\n"
             "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjMifQ.signature"
         ),
         user_id=123456789,
     ).model_dump()
 
-    await observe_outgoing_action({"action": action, "source_plugin": "pendo"}, context)
+    await observe_outgoing_action({"action": action, "source_plugin": source}, context)
     assert state.memory_store.get(private_scope(123456789)) == []
     assert state.push_log.since(private_scope(123456789), 0.0) == []
     await settle_chat_background(context, model)

@@ -330,11 +330,11 @@ python -c "from core.sdk.address import format_scope; print(format_scope('qq', '
 
 ### 用户的定时任务
 
-用户在私聊里让小青以后再办的事，保存在 `data_root/user_schedules.json`，用法见[用户的定时任务](03-plugin-development.md#用户的定时任务)。想调整每个人能排多少条、多久运行一次时，改 `user_schedules`。没写的项使用默认值。写了其他字段、类型不对或数值超出范围时，配置校验报错。
+用户在私聊或群里让小青以后再办的事，保存在 `data_root/user_schedules.json`，用法见[用户的定时任务](03-plugin-development.md#用户的定时任务)。想调整每个人能排多少条、多久运行一次时，改 `user_schedules`。没写的项使用默认值。写了其他字段、类型不对或数值超出范围时，配置校验报错。
 
 | 字段 | 类型 | 默认值与范围 | 说明 |
 |---|---|---|---|
-| `user_schedules.max_per_user` | integer | `10`，`1..100` | 每人最多同时排多少条，包括任务安排自己再次运行的 |
+| `user_schedules.max_per_user` | integer | `10`，`1..100` | 每人最多同时排多少条，私聊和各个群里排的合在一起算，也包括任务安排自己再次运行的 |
 | `user_schedules.min_interval_minutes` | number | `10`，`1..10080` | 一次性任务最早排在几分钟以后。重复任务的相邻两次至少隔这么久 |
 | `user_schedules.max_runs_per_day` | integer | `100`，`1..10000` | 所有人每天合计最多运行几次，日期按配置时区计算。次数用完后，重复任务跳过这一次，一次性任务留着等下次重排 |
 | `user_schedules.catch_up_hours` | number | `12`，`0..168` | 停机时错过的一次，如果恢复时还没超过这么多小时就补跑，更早的不补。进程启动时按配置的时区重排日程表 |
@@ -518,7 +518,7 @@ Provider 是提供模型接口的服务。换服务地址、代理或接口字�
 | 字段 | 类型 | 默认值 | 规则 |
 |---|---|---|---|
 | `api_base` | absolute HTTP(S) URL | 必填 | 写完整的协议和主机，不能包含凭据、query 和 fragment |
-| `endpoint_path` | absolute URL path | `/chat/completions` | 以 `/` 开头，不能包含 query 与 fragment。语音转写固定使用 `<api_base>/audio/transcriptions` |
+| `endpoint_path` | absolute URL path | `/chat/completions` | 以 `/` 开头，不能包含 query 与 fragment。语音转写固定使用 `<api_base>/audio/transcriptions`，向量请求固定使用 `<api_base>/embeddings` |
 | `proxy` | absolute HTTP(S) URL or empty string | `""` | 只给这个 Provider 使用的代理，可以不设 |
 | `max_tokens_field` | `max_tokens` 或 `max_completion_tokens` | `max_tokens` | 这家接口接收输出 token 上限时使用的字段名。OpenAI 当前的模型只认 `max_completion_tokens`。route 里统一写 `max_tokens`，Core 发请求时换成这里指定的字段 |
 
@@ -530,7 +530,7 @@ Provider 是提供模型接口的服务。换服务地址、代理或接口字�
 |---|---|---|
 | `provider` | string | 必填，`ai.providers` 中的名称 |
 | `model` | string | 发给上游的模型名，省略时使用当前模型的配置名 |
-| `modalities` | string[] | 默认 `["text"]`。显式配置时填写非空列表，可用 `text`、`image`、`audio` |
+| `modalities` | string[] | 默认 `["text"]`。显式配置时填写非空列表，可用 `text`、`image`、`audio`、`embedding`。只算向量的模型写 `["embedding"]`，例如示例配置里的 `"text-embedding-3-small": {"provider": "openai", "modalities": ["embedding"]}` |
 | `request_defaults` | object | 每次请求这个模型都带上的附加字段，例如关闭思考。不能写 `model`、`messages`、`stream`、`temperature`、`top_p`、`max_tokens`、`tools` 和 `tool_choice` |
 | `fixed_sampling` | boolean | 默认 `false`。模型自己固定采样方式，不接受 `temperature` / `top_p` 时设为 `true`。Core 不会发送这两个字段 |
 
@@ -574,6 +574,7 @@ Provider 是提供模型接口的服务。换服务地址、代理或接口字�
 | `xiaoqing_chat.chat` | 日常回复 | 0.8 / 0.6 | 768 | 15 / 60 | 1 |
 | `xiaoqing_chat.reasoning` | 数值或公式类回复、生活记录抽取、表达与黑话学习、每天的生活小事 | 0.6 / 0.9 | 2048 | 15 / 45 | 1 |
 | `xiaoqing_chat.vision` | 读图 | 0.2 / 0.9 | 800 | 20 / 60 | 1 |
+| `xiaoqing_chat.embedding` | 群友说法的语义向量。可以不配，不配时聊天按字面挑说法 | — / — | — | 10 / 20 | 1 |
 | `xiaoqing_agent.agent` | 办事执行 | 0.2 / — | — | 180 / 600 | 1 |
 | `xiaoqing_agent.triage` | 分流 | 0.1 / — | — | 15 / 20 | 1 |
 | `xiaoqing_agent.vision` | `read_image` 读本地图片 | 0.2 / — | 800 | 20 / 60 | 1 |
@@ -613,6 +614,8 @@ AI Service 先调用 route 中第一个有密钥的模型，再根据错误决�
 | `model_unavailable` | 不会 | 会 |
 | `request_timeout`、`conflict` | 会，最多按 `max_retry` 重试 | 不会，需要时写进 `fallback_on` |
 | 认证、权限、请求参数和配置错误 | 不会 | 不会，直接交给发起调用的插件处理 |
+
+上游返回 404（没有这个模型）或 402（账户欠费）时归为 `model_unavailable`：这个模型眼下用不了，重试也没有用，所以直接换下一个。
 
 `total_timeout_seconds` 限制整条模型链的总时间，包括重试等待和备用模型的调用，用完后调用以 `route_timeout` 失败。
 
@@ -738,7 +741,7 @@ python .githooks/check_private.py --all
 
 | 插件 | 要配置什么才能用 | 说明 |
 |---|---|---|
-| `xiaoqing_chat` | `ai.routes` 的 `chat`、`reasoning`、`vision`，可选 `ai.model_aliases` | [配置模型路由](../plugins/xiaoqing_chat/README.md#2-配置模型路由)、[行为配置](../plugins/xiaoqing_chat/README.md#行为配置) |
+| `xiaoqing_chat` | `ai.routes` 的 `chat`、`reasoning`、`vision`，可选 `embedding` 和 `ai.model_aliases` | [配置模型路由](../plugins/xiaoqing_chat/README.md#2-配置模型路由)、[行为配置](../plugins/xiaoqing_chat/README.md#行为配置) |
 | `xiaoqing_agent` | `enabled` 设为 `true`，`ai.routes.agent`（模型要支持工具调用），可选 `vision`、`triage` | [XiaoQing Agent](../plugins/xiaoqing_agent/README.md#开启) |
 | `xiaoqing_life` | `enabled` 设为 `true`，`ai.routes.reasoning`，可选 `vision`、`transcription`；观测站端口 `web_port` | [XiaoQing Life](../plugins/xiaoqing_life/README.md#配置字段)、[观测站](../plugins/xiaoqing_life/README.md#小青观测站) |
 | `xiaoqing_memory` | 默认开启；整理夜间记忆要配置 `ai.routes.reasoning` | [XiaoQing Memory](../plugins/xiaoqing_memory/README.md#配置字段) |

@@ -78,9 +78,8 @@ from .utils.db_ops import (
 from .utils.error_handlers import error_result, success_result
 from .web.server import create_app
 
-log                    = logging.getLogger(__name__)
-_SERVICES_KEY          = "pendo_services"
-TRIGGER_SUBCOMMAND_MAP = {"日程": "event", "待办": "todo", "日记": "diary"}
+log           = logging.getLogger(__name__)
+_SERVICES_KEY = "pendo_services"
 
 # ============================================================
 # 插件初始化
@@ -133,27 +132,29 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return segments("无法确定当前用户。")
     user_id     = context.principal.person_id
     raw_message = request.event.get("raw_message") or f"{request.command} {request.args}".strip()
-    # 快捷命令 /待办 list 等价于 /pendo todo list
-    shortcut   = TRIGGER_SUBCOMMAND_MAP.get(request.command)
-    route_args = f"{shortcut} {request.args.strip()}".strip() if shortcut else request.args
 
-    if _is_explicit_pendo_command(raw_message):
+    if _is_explicit_pendo_command(raw_message, context):
         active = await context.session_manager.peek(request.user_id, request.group_id)
         if active is not None and active.plugin_name == "pendo":
             await context.end_session()
 
     try:
-        return await _handle_command_routing(user_id, route_args, context)
+        return await _handle_command_routing(user_id, request.args, context)
     except PendoException as exc:
         log.info(LogEvent("command.business_error", error_code=exc.error_code))
         return _format_result(error_result(exc.user_message))
 
 
-def _is_explicit_pendo_command(raw_message: str) -> bool:
+def _is_explicit_pendo_command(raw_message: str, context: PluginContextProtocol) -> bool:
+    """原文是不是以 ``pendo`` 或清单里声明的快捷词（``/日程`` 这类）开头。"""
+
+    root = get_context_command_root(context, "pendo.pendo")
+    if root is None:
+        return False
     stripped = raw_message.strip().lower().lstrip("/")
     return any(
         stripped == trigger or stripped.startswith(f"{trigger} ")
-        for trigger in ("pendo", *TRIGGER_SUBCOMMAND_MAP)
+        for trigger in ("pendo", *(word for node in root.walk() for word in node.shortcuts))
     )
 
 

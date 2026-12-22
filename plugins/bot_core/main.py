@@ -15,7 +15,7 @@ from core.sdk.plugin_base import Segments, run_sync, segments, send_sensitive_pr
 from core.sdk.router import (
     CommandCatalogNode,
     get_context_command_root,
-    resolve_catalog_invocation,
+    resolve_command_text,
     subcommand_name,
 )
 from core.shared.log import LogEvent
@@ -328,8 +328,10 @@ def _format_plugin_overview_entry(plugin: str, roots: tuple[CommandCatalogNode, 
         preferred  = ("/help", "/plugins", "/reload")
         available  = {_overview_usage(root) for root in roots}
         entrypoint = " · ".join(usage for usage in preferred if usage in available)
-    elif len(roots) > 1:
-        entrypoint += f"（另有{len(roots) - 1}个入口）"
+    else:
+        others = len(roots) - 1 + sum(len(node.shortcuts) for root in roots for node in root.walk())
+        if others:
+            entrypoint += f"（另有{others}个入口）"
     node_count = sum(len(root.walk()) for root in roots)
     label      = "bot_core（Core）" if plugin == "bot_core" else plugin
     return "\n".join(
@@ -396,14 +398,9 @@ def _find_exact_catalog_nodes(
     catalog: tuple[CommandCatalogNode, ...], query: str
 ) -> tuple[CommandCatalogNode, ...]:
     normalized = _normalized_help_query(query)
-    tokens     = normalized.replace("/", " ").split()
-    if not tokens:
-        return ()
-    for root in catalog:
-        if tokens[0] in {root.name.casefold(), *(alias.casefold() for alias in root.aliases)}:
-            invocation = resolve_catalog_invocation(root, " ".join(tokens[1:]))
-            if not invocation.arguments:
-                return (invocation.node,)
+    invocation = resolve_command_text(catalog, normalized.replace("/", " "))
+    if invocation is not None and not invocation.arguments:
+        return (invocation.node,)
     return tuple(
         node for node in _flatten_catalog(catalog) if normalized in _catalog_exact_terms(node)
     )
@@ -473,12 +470,18 @@ def _wrap_help_tokens(value: str, *, first_prefix: str = "") -> list[str]:
     return lines
 
 
+def _shortcut_line(node: CommandCatalogNode) -> str:
+    return f"快捷入口：{'、'.join(f'/{word}' for word in node.shortcuts)}"
+
+
 def _format_menu_entries(nodes: tuple[CommandCatalogNode, ...]) -> list[str]:
     lines: list[str] = []
     for index, node in enumerate(nodes):
         marker = "▸" if node.children else "•"
         lines.extend(_wrap_help_tokens(f"/{' '.join(node.path)}", first_prefix=f"{marker} "))
         lines.append(f"  {_compact_help_summary(node.help_text)}")
+        if node.shortcuts:
+            lines.append(f"  {_shortcut_line(node)}")
         if index + 1 < len(nodes):
             lines.append("")
     return lines
@@ -552,6 +555,7 @@ def _format_branch_menu(node: CommandCatalogNode, *, page: int) -> str:
         f"📂 /{query}  {page}/{total_pages}",
         f"{len(node.walk())} 个命令 · 本层 {len(node.children)} 个操作",
         _compact_help_summary(node.help_text),
+        *([_shortcut_line(node)] if node.shortcuts else []),
         "",
         *_format_menu_entries(page_nodes),
         "",
@@ -571,6 +575,8 @@ def _format_command_detail(node: CommandCatalogNode) -> str:
     lines = ["📘 命令详情", "", "用法", *_wrap_help_tokens(node.usage), node.help_text]
     if node.aliases:
         lines.extend(("", f"别名：{'、'.join(node.aliases)}"))
+    if node.shortcuts:
+        lines.extend(("", _shortcut_line(node)))
     if node.examples:
         lines.extend(("", "正确示例"))
         for example in node.examples:

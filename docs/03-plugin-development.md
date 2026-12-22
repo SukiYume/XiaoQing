@@ -115,7 +115,7 @@ example/
 | `web` | object / `null` | `null` | 插件的网页，字段见[网页字段](#网页字段) |
 | `uses_services` | string[] | `[]` | 要调用的服务名 |
 | `capabilities` | string[] | `[]` | 向 Core 申请的 capability，可申请的名字见 [Manifest capability 集合](#manifest-capability-集合) |
-| `forget` | string / `null` | `null` | 忘掉一个范围时 Core 调用的入口函数名，见 [`forget(scope, context)`](#forget) |
+| `forget` | string / `null` | `null` | 忘掉一个范围时 Core 调用的入口函数名，见 [`forget(scope, context)`](#forgetscope-context) |
 
 `owner_data` 和 `forget` 的值是入口模块里的函数名，不能以下划线开头。函数不存在时，插件加载失败。
 
@@ -158,7 +158,8 @@ Core 会在导入插件前检查这些模块在不在，但不负责安装。依
 | `max_args_length` | 正整数 | 省略时不限 | 顶层命令参数的字符数上限，超出时 Core 回复“命令参数不能超过 N 个字符” |
 | `examples` | string[] | `[]` | 正确样例，最多 16 条，每条不能是空白 |
 | `invalid_examples` | string[] | `[]` | 参数、场景或权限不对的样例，最多 16 条，每条不能是空白 |
-| `effect` | `read` / `write` / `send` / `delete` / `execute` | 不声明 | 命令做的是什么：只查询、改动数据、以小青的身份往外发、删掉找不回来的数据，还是运行参数里的代码，见下文 |
+| `effect` | `read` / `write` / `send` / `delete` / `execute` | 不声明 | 命令做的是什么：只查询、改动数据、以小青的身份往外发、删掉找不回来的数据，还是运行参数里的代码，见[命令性质](#命令性质) |
+| `secret_args` | 正整数 | 省略时参数不带凭据 | 参数里带密钥、Cookie、令牌这类凭据时，写凭据从第几个参数起，见[带凭据的参数](#带凭据的参数) |
 | `subcommands` | array | `[]` | 子命令 |
 
 一条命令有几种操作时，就把它们拆成子命令，子命令下面还能再分。子命令用这些字段：
@@ -167,6 +168,7 @@ Core 会在导入插件前检查这些模块在不在，但不负责安装。依
 |---|---|---|---|
 | `name` | string | 必填 | 规范名，同一级里不能重复，匹配时不分大小写，不含点和空白 |
 | `aliases` | string[] | `[]` | 别名，同一级里不能重复，也不能和规范名相同，匹配时不分大小写，每个都不含点和空白 |
+| `shortcuts` | string[] | `[]` | 直达这个子命令的顶层快捷词，同一个节点里不能重复（不分大小写），每个都不含点和空白，见[快捷入口](#快捷入口) |
 | `help` | string | 必填 | 功能摘要，不能是空白 |
 | `usage` | string | 必填 | 完整用法，不能是空白 |
 | `match` | `prefix` / `exact` | `prefix` | `prefix` 后面可以跟业务参数。`exact` 后面不能再有别的文字，有的话就停在父命令 |
@@ -174,7 +176,8 @@ Core 会在导入插件前检查这些模块在不在，但不负责安装。依
 | `contexts` | 场景数组 | 继承父节点 | 可以比父命令更少，写了就至少要有一项 |
 | `examples` | string[] | `[]` | 正确样例，最多 16 条，每条不能是空白 |
 | `invalid_examples` | string[] | `[]` | 错误样例，最多 16 条，每条不能是空白 |
-| `effect` | `read` / `write` / `send` / `delete` / `execute` | 叶子继承父节点；带子命令的节点不继承 | 见下文 |
+| `effect` | `read` / `write` / `send` / `delete` / `execute` | 叶子继承父节点；带子命令的节点不继承 | 见[命令性质](#命令性质) |
+| `secret_args` | 正整数 | 省略时参数不带凭据 | 不继承父节点，见[带凭据的参数](#带凭据的参数) |
 | `subcommands` | array | `[]` | 下一层子命令 |
 
 比如 `example` 插件要做一个待办命令，能查看，也能添加：
@@ -221,19 +224,42 @@ Core 给“添加待办”生成固定的命令 code `example.todo.add`，由插
 
 几条命令都能匹配时，Router 先比 `priority`，再比触发词长度。两个插件的触发词和 `priority` 都一样时，Core 在登记命令时报 `CommandConflictError`，后来的插件加载失败，已经占用这个触发词的插件照常工作。
 
+#### 快捷入口
+
+某个子命令用得多时，可以在这个子命令上写 `shortcuts`，给它几个顶层快捷词。`/<快捷词> <参数>` 等同于写出到这个子命令的完整路径，再接 `<参数>`。发行的插件里，Pendo 把 `待办` 声明成 `/pendo todo` 的快捷词，下面只列出相关字段：
+
+```json
+{
+  "name": "todo",
+  "aliases": ["task", "t", "待办", "任务"],
+  "shortcuts": ["待办"],
+  "usage": "/pendo todo <add|list|view|done|cancel|undone|edit|delete> [args...]",
+  "effect": "read"
+}
+```
+
+这样 `/待办 list today` 和 `/pendo todo list today` 是同一条命令：
+
+- 处理器收到的是规范写法：`request.command` 是顶层命令名 `pendo`，`request.args` 是 `todo list today`，`context.command_invocation` 停在 `todo` 下面的 `list` 节点。处理器不用认识快捷词。
+- 权限、场景、`effect` 和 `secret_args` 都取解析到的节点，子命令只声明一份。`/待办 list` 是查询，`/待办 delete` 是删除。
+- 快捷词和顶层触发词一起匹配，同样区分大小写，优先级用所在顶层命令的 `priority`。它和任何一个触发词或别的快捷词相同、`priority` 也相同时，同样报 `CommandConflictError`。
+- 命令目录里，快捷词记在这个节点的 `shortcuts` 上，不另算一条顶层命令，所以 `/help` 和 agent 的命令清单里，子命令的说明只有一份。`/help` 在这个节点上标出快捷入口，`/help 待办` 打开的就是 `/pendo todo` 的说明。
+
+`shortcuts` 只能写在子命令上。顶层命令要多一个叫法时，在 `triggers` 里加一个词。
+
 #### 命令性质
 
 `effect` 说明命令做的是什么。agent 这类调用方只看这项声明，不需要为某个插件写专门的代码。它有五个值：
 
 | 值 | 用在什么时候 |
 |---|---|
-| `read` | 只查询或计算，只在当前会话回话 |
-| `write` | 新增或修改数据和状态，包括用户的记录、设置、外部设备或服务的状态和后台作业。标完成、标取消（记录还在）、编辑和开关都算 |
+| `read` | 只查询或计算，只在当前会话回话。为了回话去抓取外部内容、刷新自己的结果缓存，或者过一会儿在同一个会话里接着回话，也算 `read` |
+| `write` | 新增或修改数据和状态，包括用户的记录、设置、外部设备或服务的状态，以及结果会改动这些数据的后台作业。标完成、标取消（记录还在）、编辑和开关都算 |
 | `delete` | 删掉本人用普通命令找不回来的数据、记录或凭证，比如删一条记录、清空一个列表、退出登录或吊销保存的凭证、覆盖密钥、忘掉、重置 |
 | `send` | 以小青的身份往当前会话以外发，比如别的会话、别的人或外部服务 |
 | `execute` | 运行参数里给的代码或命令，做什么由参数决定，比如 Python、Shell、服务器命令，以及交给编程助手、智能设备或另一个 agent 去办的一段要求 |
 
-声明时看处理器实际做了什么，不按命令名猜。一条命令按参数不同，既能写也能删时，写 `delete`。比如 `set <值>` 和 `set clear` 是同一个节点，就写 `delete`。发行的插件每条命令都有声明。
+声明时看处理器实际做了什么，不按命令名猜。`read` 和 `write` 按命令留下了什么来分：除了自己的结果缓存，没有改动任何人的数据、设置或外部状态，就是 `read`。比如 `/arxiv` 抓取并筛选当天的论文，把列表发回当前会话，写 `read`；`/arxiv feedback` 记下一条反馈，写 `write`。一条命令按参数不同，既能写也能删时，写 `delete`。比如 `set <值>` 和 `set clear` 是同一个节点，就写 `delete`。发行的插件每条命令都有声明。
 
 没写 `effect` 时，有没有子命令，结果不同：
 
@@ -260,7 +286,7 @@ Core 给“添加待办”生成固定的命令 code `example.todo.add`，由插
 小青 agent 会按 `effect` 这样处理：
 
 - 在同一个任务里，完全相同的 `write`、`delete`、`send`、`execute` 命令不会执行第二遍，读命令可以重复执行。有些命令文字完全相同，每次执行的结果却不同，比如逐步撤销，也要照实写 `write`。需要重复时，agent 会先问发起人。
-- 定时任务到点时没有人在场，agent 按下表处理：
+- 定时任务到点时没有人在场。私聊里排的任务，agent 按下表处理：
 
 | 命令 | 没有人在场时 |
 |---|---|
@@ -269,7 +295,34 @@ Core 给“添加待办”生成固定的命令 code `example.todo.add`，由插
 | `execute` | 记成待批准项，同样等他点头。只有一字不差的那条命令文本才能免问 |
 | `delete`、`send` 和一路都没声明的命令 | 一律等他点头，不能免问 |
 
-更多规则见 [xiaoqing_agent](../plugins/xiaoqing_agent/README.md#定时任务)。
+群里排的任务到点时只执行 `read`。其余命令不执行，也不记成待批准项，agent 在回复里请发起人本人到群里说。更多规则见 [xiaoqing_agent](../plugins/xiaoqing_agent/README.md#定时任务)。
+
+#### 带凭据的参数
+
+命令的参数里带密钥、Cookie、令牌这类凭据时，在清单里用 `secret_args` 写明凭据从第几个参数起。参数按空白分隔，从 1 数起，从这个参数到行尾都是凭据。它告诉替人执行这条命令的调用方：这一段不能留在记录里，它前面的参数照常记录。发行的插件里，`bot_core` 的 `/set_secret <路径> <值>` 从第二个参数起是凭据，下面只列出相关字段：
+
+```json
+{
+  "name": "set_secret",
+  "triggers": ["set_secret", "setsecret", "设置密钥"],
+  "permission": "bot_admin",
+  "contexts": ["private"],
+  "usage": "/set_secret <路径> <值>",
+  "effect": "delete",
+  "secret_args": 2
+}
+```
+
+`secret_args` 是不小于 1 的整数，写成 `true` 或 `0` 时插件加载失败。顶层命令和子命令都可以写，各算各的：子命令不继承父命令的声明。
+
+小青 agent 这样处理带这项声明的命令：
+
+- 发起人在场时照常执行。Bot 管理员在私聊里说一句“把签到的 token 改成……”，她就替他执行 `/set_secret`。
+- 这一轮结束、写记录之前，凭据换成 `〔已隐去〕`，任务记录、执行记录、办事会话和她的回复里都不留原值。要换掉的是凭据那一段的原文；它外面包着一对引号时，引号里面的文字也算；这两种写法在 JSON 字符串里的转义形式也算。不到 6 个字符的不换：这么短的值一换，记录里的普通文字也会跟着被换掉。凭据前面的参数留在记录里，比如上面的配置路径。
+- 这个会话里已经存下的同样的值也一起隐去：更早的任务记录和执行记录由 agent 自己改写，聊天记录经 `chat.redact`，统一记忆经 `memory.record` 的 `redact`。哪一处没隐掉，她在回复里告诉发起人。
+- 没人在场时不执行，也不记成待批准项，因为待批准项要原样保存命令文本。
+
+`〔已隐去〕` 是 `core.shared.text.REDACTED`，6 个字符的下限是 `MIN_REDACT_CHARS`，替换用的函数见 [API 参考的文本边界](05-api-reference.md#文本边界)。
 
 ### 调度字段
 
@@ -664,7 +717,7 @@ Core 会找出插件目录里每个在 `plugin.json` 声明了 `forget` 的插�
 
 - 私聊范围里只放关于这个人的数据，群范围里只放这个群共有的数据。
 - 群里关于某个人的数据不随他的私聊范围删除。
-- 用户的定时任务在 Core 的日程表里。重置私聊范围时，由 Core 自己删。Core 也会清掉该范围里还没结算的定时投递记录，私聊和群聊都一样。
+- 用户的定时任务在 Core 的日程表里，由 Core 自己删：重置私聊范围时删掉这个人的全部定时任务，包括他在各个群里排的；重置群范围时删掉在这个群里排的。Core 也会清掉该范围里还没结算的定时投递记录，私聊和群聊都一样。
 
 **也要清掉留下的记录：**
 
@@ -1275,7 +1328,7 @@ write_json(data_file, state)
 - 准备好备份，并写清怎么恢复。
 - 把不同用户或群的数据隔开。
 
-Core 还提供原子存储、有大小限制的文件缓存和路径工具，按数据类型选用就行。按人或群保存数据时，也要实现 [`forget(scope, context)`](#forget)。
+Core 还提供原子存储、有大小限制的文件缓存和路径工具，按数据类型选用就行。按人或群保存数据时，也要实现 [`forget(scope, context)`](#forgetscope-context)。
 
 ---
 
@@ -1316,7 +1369,7 @@ def migrate_owner(migration: OwnerMigration, *, context) -> int:
 - **缓存**：提交后要刷新的内存缓存，登记到 `migration.after`，写成可以重复执行的函数。
 - **换主账号**：走同一个入口。`migration.switching` 为真，`alias` 是换之前的主账号，`primary` 是新的主账号。
 
-声明了 `owner_data` 却没有加载、又留有数据的插件，会让 Core 拒绝绑定，因为核对不了归属。副账号已有的网页登录在绑定时作废，换主账号时保留。`forget` 清除的是会话重置要清掉的内容，要单独声明，见 [`forget(scope, context)`](#forget)。
+声明了 `owner_data` 却没有加载、又留有数据的插件，会让 Core 拒绝绑定，因为核对不了归属。副账号已有的网页登录在绑定时作废，换主账号时保留。`forget` 清除的是会话重置要清掉的内容，要单独声明，见 [`forget(scope, context)`](#forgetscope-context)。
 
 ---
 
@@ -1381,12 +1434,14 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 |---|---|---|---|
 | `agent.handle_turn` | `xiaoqing_agent` | `xiaoqing_chat` | 把用户的一轮对话交给 agent |
 | `agent.report_delivery` | `xiaoqing_agent` | `xiaoqing_chat` | 告诉 agent 当轮回复有没有发出 |
-| `agent.schedules` | `xiaoqing_agent` | `xiaoqing_chat` | 列出私聊对象自己排着的定时任务，群里返回空。聊天用它判断小青答应以后再办的事有没有排上 |
-| `agent.run_schedule` | `xiaoqing_agent` | Core | 用户的定时任务到点时，按这个人此刻的身份，在私聊里开始一次没人在场的任务，见[用户的定时任务](#用户的定时任务) |
-| `agent.overview` | `xiaoqing_agent` | `xiaoqing_companion` | 查看这个人私聊里正在运行的和最近的任务、等他点头的事，以及排着的定时任务 |
+| `agent.schedules` | `xiaoqing_agent` | `xiaoqing_chat` | 列出说话人在当前会话里看得到的定时任务：私聊里是他排的全部，群里是他在这个群排的。聊天用它判断小青答应以后再办的事有没有排上 |
+| `agent.run_schedule` | `xiaoqing_agent` | Core | 用户的定时任务到点时，按这个人此刻的身份，在排这条任务的会话里开始一次没人在场的任务，见[用户的定时任务](#用户的定时任务) |
+| `agent.overview` | `xiaoqing_agent` | `xiaoqing_companion` | 查看这个人私聊里正在运行的和最近的任务、等他点头的事，以及排着的定时任务。群里排的任务带着到点在哪个群办 |
 | `agent.summary` | `xiaoqing_agent` | `xiaoqing_companion` | 查看这个人有几条定时任务和待批准项 |
 | `agent.decide_approval`、`agent.cancel_schedule` | `xiaoqing_agent` | `xiaoqing_companion` | 在“小青”页上批准或拒绝待批准项，或删除定时任务 |
 | `chat.history` | `xiaoqing_chat` | `xiaoqing_agent` | 查看发起人所在会话的聊天记录。会话取自 `context.principal`，agent 改不了 |
+| `chat.finish_text` | `xiaoqing_chat` | `xiaoqing_agent` | 把 agent 自己发回这个会话的一段话按聊天回复的方式收尾，只留文字，用于后台任务的结果、定时任务的回报和进度 |
+| `chat.redact` | `xiaoqing_chat` | `xiaoqing_agent` | 把这个会话已存消息和等着推给统一记忆的内容里出现的指定文字隐去。agent 执行了参数带凭据的命令后调用，见[带凭据的参数](#带凭据的参数) |
 | `codex.agent_task` | `codex` | `xiaoqing_agent` | 请 Codex 执行任务 |
 | `qingssh.agent_command` | `qingssh` | `xiaoqing_agent` | 列出服务器或执行远程命令 |
 
@@ -1397,6 +1452,7 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 | 服务 | 由谁提供 | 谁能调用 | 用来做什么 |
 |---|---|---|---|
 | `life.turn_context`、`life.export_memes` | `xiaoqing_life` | `xiaoqing_chat` | 读取小青的网上生活，导出她收集的梗图。经 `capabilities.life_context` 使用。数据只与小青自己有关，不需要检查用户身份，系统主体也能使用 |
+| `chat.day` | `xiaoqing_chat` | `xiaoqing_life` | 读取小青某一天已经发生的生活小事（`events`）和手头的事此刻的进展（`pursuits`）。`xiaoqing_life` 每次上网和写日记前取：手头的事接在提示词的人设后面，小事是日记的材料。经 `context.capabilities.services["chat.day"]` 使用，同样只与小青自己有关，系统主体也能使用 |
 | `codex.travel_postcards` | `codex` | `xiaoqing_life` | 为观测站画每天的旅行明信片。经 `context.capabilities.services["codex.travel_postcards"]` 使用，只签发给定时任务的系统主体 |
 
 #### 小青统一记忆
@@ -1405,8 +1461,8 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 
 | 服务 | 谁能调用 | 用来做什么 |
 |---|---|---|
-| `memory.record` | `xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life` | 写入记忆 |
-| `memory.recall` | `xiaoqing_chat`、`xiaoqing_agent` | 取回相关记忆 |
+| `memory.record` | `xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life` | 写入记忆，给取用过的笔记记一次使用，隐去已经存下的凭据 |
+| `memory.recall` | `xiaoqing_chat`、`xiaoqing_agent` | 取回相关记忆，只读取，不改任何记录 |
 | `memory.search` | `xiaoqing_chat` | 搜索记忆 |
 | `memory.page` | `xiaoqing_companion` | 用户主体读取本范围的结构化页面、来源和时间 |
 
@@ -1506,7 +1562,7 @@ Codex 或 SSH 可能要运行很久。如果服务一直在自己的执行通道
 | `channel_media` | 查看当前通道授权的消息和媒体，通道要支持取回媒体 | `xiaoqing_chat` |
 | `secret_admin` | 让管理员通过命令管理 secret | `bot_core` |
 | `identity_link` | 在私聊里绑定和解除账号绑定，也能换主账号（`/link`、`/unlink`）。只签发给本人亲自在私聊里发起的调用，定时任务代办时不签发 | `bot_core` |
-| `user_schedules` | 在私聊里创建、查看和删除这个人自己的定时任务。到点后，Core 把任务交给 `agent.run_schedule` | `xiaoqing_agent` |
+| `user_schedules` | 创建、查看和删除这个人自己的定时任务，私聊和群里都能用。到点后，Core 把任务交给 `agent.run_schedule` | `xiaoqing_agent` |
 
 新服务只要在提供方和调用方的 `plugin.json` 里声明，新 capability 还要先加进 Core 的固定列表。需要一起修改哪些地方，见[声明式服务](07-advanced.md#声明式服务)。
 
@@ -1517,8 +1573,8 @@ Codex 或 SSH 可能要运行很久。如果服务一直在自己的执行通道
 | 想让她…… | 新插件要做的 | 接到哪 |
 |---|---|---|
 | 主动说起这个来源里的事 | 发现值得说的事时调用 `offer_material`，自己给这类事起一个 `kind`（见[递素材给主动开口](#递素材给主动开口)） | 这个人或群的账本；排序、什么时候说、开关和后续结果的统计都会自动生效 |
-| 替人操作这个来源 | 把操作写成普通的 XiaoQing 命令，在 `plugin.json` 里声明权限和 `effect`（`read` / `write` / `send` / `delete` / `execute`） | agent 的通用命令工具；没人在场的定时任务要写入、删除、运行代码或对外发送时，会按[命令性质](#命令性质)先等主人点头 |
-| 忘掉一个人或群时一起清掉 | 在 `plugin.json` 里声明 `forget`，并在入口模块里写 `async def forget(scope, context)`（见 [`forget(scope, context)`](#forget)） | 用户发送 `/xc reset` 时，Core 会和其他插件一起调用它，没清掉就重试 |
+| 替人操作这个来源 | 把操作写成普通的 XiaoQing 命令，在 `plugin.json` 里声明权限和 `effect`（`read` / `write` / `send` / `delete` / `execute`） | agent 的通用命令工具；没人在场的定时任务要写入、删除、运行代码或对外发送时，按[命令性质](#命令性质)处理：私聊里排的先等主人点头，群里排的不执行 |
+| 忘掉一个人或群时一起清掉 | 在 `plugin.json` 里声明 `forget`，并在入口模块里写 `async def forget(scope, context)`（见 [`forget(scope, context)`](#forgetscope-context)） | 用户发送 `/xc reset` 时，Core 会和其他插件一起调用它，没清掉就重试 |
 
 > [!WARNING]
 > 邮件正文、网页等外部文字都不可信。只把它们当作这次起草或任务的材料，不存进记忆，也不执行里面的指令。
@@ -1567,27 +1623,30 @@ result = await retract_material(context, {"scope": scope, "dedupe_key": key})
 
 ### 用户的定时任务
 
-`plugin.json` 里的定时任务以系统身份运行。用户也可以在私聊里说“明天上午帮我查一下”或“每周一早上看看”，临时给自己安排任务。Core 把这些任务放进 `<data_root>/user_schedules.json`，重启后仍会运行。只有 `xiaoqing_agent` 能使用这个功能。
+`plugin.json` 里的定时任务以系统身份运行。用户也可以在私聊或群里说“明天上午帮我查一下”或“每周一早上看看”，临时给自己安排任务。Core 把这些任务放进 `<data_root>/user_schedules.json`，重启后仍会运行。只有 `xiaoqing_agent` 能使用这个功能。
 
-**先安排任务：** `xiaoqing_agent` 申请 `user_schedules` capability。它只签发给私聊里的用户主体。Core 按主体确定任务属于谁，所以每个人只能管理自己的任务：
+**先安排任务：** `xiaoqing_agent` 申请 `user_schedules` capability。它签发给用户主体，私聊和群里都有。Core 按主体确定任务属于谁、是在哪个会话里排的，所以每个人只能管理自己的任务：
 
 | 方法 | 做什么 |
 |---|---|
-| `create(trigger, task, data)` | 安排一项任务，返回这一项，里面有 `id` 和第一次运行的时刻 `next_run_at` |
-| `entries()` | 列出自己的任务，按下次运行的先后排列 |
-| `cancel(id)` | 删除自己的一项任务，删掉了返回 `True`，没有这一项时返回 `False` |
+| `create(trigger, task, data)` | 在当前会话里安排一项任务，返回这一项，里面有 `id`、第一次运行的时刻 `next_run_at` 和排它的群 `group` |
+| `entries()` | 列出自己在当前会话里看得到的任务，按下次运行的先后排列。私聊里是他排的全部，群里是他在这个群排的 |
+| `cancel(id)` | 删除 `entries()` 里的一项任务，删掉了返回 `True`，没有这一项时返回 `False` |
 
 - `trigger` 可以是 `{"at": Unix 秒}`，到时运行一次就删掉；也可以是 `{"cron": {...}}`，按配置的时区重复。cron 只能用 `year`、`month`、`day`、`week`、`day_of_week`、`hour` 和 `minute` 这几个字段，值是整数或字符串。
 - `task` 用一句话说明要做什么，最多 500 个字。
 - `data` 是插件自己的 JSON 对象，序列化后最多 8000 个字符。Core 原样保存，到时间后再原样交回来。
+- `group` 由 Core 填写，记着任务是在哪里排的。私聊里排的是 `null`，群里排的是 `{"channel_id", "group_id", "user_id"}`，也就是通道、群和他在这个通道的账号。
 
 如果数量、间隔或写法不符合规定，`create()` 会抛出 `ValueError`。里面的说明可以直接告诉用户。
 
 **再处理到点的任务：** `xiaoqing_agent` 提供服务 `agent.run_schedule`，只允许 Core 调用。任务到点后，Core 这样处理：
 
 1. 先记下这次运行，并安排下一次。
-2. 按这个人现在在私聊里的身份签发用户主体，`principal.unattended` 是 `True`。是不是 Bot 管理员也按当前配置判断，和安排任务时的身份无关。
+2. 按这个人现在的身份，为排这条任务的会话签发用户主体，`principal.unattended` 是 `True`。私聊里排的任务用他主账号的私聊身份。群里排的任务用 `group` 记下的账号在那个群里的身份，`group_role` 是 `unknown`。这个账号已经不绑在他名下时，这一次不运行。是不是 Bot 管理员也按当前配置判断，和安排任务时的身份无关。
 3. 把 `id`、`trigger`、`task`、`data`，以及原定的运行时间 `scheduled_at` 交给 agent。
+
+agent 把结果交回排这条任务的会话：群里排的直接发回那个群并 @ 他，私聊里排的发到他的私聊，或者先递进他的主动素材账本，由聊天在合适的时候说。在群里运行的这一次只执行查询，其余操作怎样处理见[命令性质](#命令性质)。
 
 agent 暂时不可用时，这一次不运行，日程仍保存在 Core 的用户日程表中，重启后 Core 按日程表重新排期。
 

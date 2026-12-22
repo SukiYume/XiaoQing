@@ -37,17 +37,17 @@ Paths are relative to `core/`. To get the import path under `core`, replace slas
 | `runtime/user_schedules.py` | The user schedule book: storage, limit checks, next run times, and catch-up runs for runs missed while stopped |
 | `runtime/web_login.py` | Issues and redeems one-time login codes; stores, checks and revokes browser sessions |
 | `sdk/address.py` | Encodes and decodes channel names, `channel_id:peer_id` accounts, primary-account resolution and conversation scopes |
-| `sdk/ai.py` | Resolves model route configuration, runs bounded completion and audio transcription requests and reads image evidence |
+| `sdk/ai.py` | Resolves model route configuration, runs bounded completion, audio transcription and embedding requests, and reads image evidence |
 | `sdk/args.py` | Tokenizes command arguments and parses options and integers |
 | `sdk/capabilities.py` | Capability objects and their permission checks: secret management (`SecretAdminService`), raw channel actions, service-call settlement, per-person summaries and `AIService` |
 | `sdk/delivery.py` | `DeliveryReceipt`, `DeliverySegments` and `ScheduledDelivery`; schedule target resolution; persistence of per-target delivery progress |
 | `sdk/execution.py` | The shared synchronous worker pool, callback scopes, execution exceptions and `offload_plugin_sync` |
 | `sdk/interfaces.py` | `PluginPrincipal`, `DeliveryTarget`, `PluginCapabilities`, `PluginContextProtocol` and the account migration hook `OwnerMigration` |
 | `sdk/message.py` | `PluginRequest`, message segment scanning, command prefix and bot-name parsing, and the queued-message record `InboundBacklog` |
-| `sdk/persona.py` | Reads the persona card and extracts persona text and routine time slots by the sections tagged `〔聊天〕` (chat), `〔办事〕` (tasks), `〔心境〕` (moods) and `〔作息〕` (routine) |
+| `sdk/persona.py` | Reads the persona card and extracts persona text, the daily routine plan with its drift, and the things she has on hand, by the sections tagged `〔聊天〕` (chat), `〔办事〕` (tasks), `〔心境〕` (moods), `〔作息〕` (routine) and `〔手头〕` (things on hand) |
 | `sdk/plugin_base.py` | Helpers shared by plugins: building message segments and actions, `run_sync`, bounded concurrency, offering proactive material, reading config values, atomic file I/O and splitting long messages |
 | `sdk/public_errors.py` | Translates internal exceptions into public error replies and records sanitized diagnostics |
-| `sdk/router.py` | `CommandRouter` matches triggers; builds the read-only command catalog, resolves aliases and subcommands; `command_access` checks scope and permission |
+| `sdk/router.py` | `CommandRouter` matches triggers and subcommand shortcuts; builds the read-only command catalog, resolves aliases and subcommands; `command_access` checks scope and permission |
 | `sdk/session.py` | `SessionManager` stores sessions by channel, user and group, runs transactions on copies, serializes calls and handles cancellation and expiry |
 | `sdk/types.py` | `CanonicalEvent`, `CanonicalAction`, `Sender` and `CanonicalSegment` |
 | `sdk/web.py` | What plugin pages use: the logged-in person (`WebVisitor`), the CSRF check and shared response headers |
@@ -61,7 +61,7 @@ Paths are relative to `core/`. To get the import path under `core`, replace slas
 | `shared/lifecycle.py` | Cleanup that must finish even when cancelled, background task tracking and keyed locks |
 | `shared/log.py` | Structured logs, request ID correlation, redaction and runtime metrics |
 | `shared/process_tree.py` | Runs external commands, bounds their output and reclaims the whole process tree on timeout or cancellation |
-| `shared/text.py` | Checks control characters, bounds external text and verifies quoted passages |
+| `shared/text.py` | Checks control characters, bounds external text, verifies quoted passages and hides credentials in records |
 | `shared/windows_job.py` | Uses Windows Job Objects to contain and terminate process trees |
 
 ---

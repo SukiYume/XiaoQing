@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from datetime import datetime, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from core.sdk.persona import PersonaCard, RoutineSlot
+from core.sdk.persona import PersonaCard, RoutineSlot, clock_text, life_day
 from core.shared.constants import DEFAULT_CONFIG_TIMEZONE, WEEKDAY_NAMES
 
 
@@ -42,21 +42,25 @@ _ROUTINE_QUESTION_RE = re.compile(
     r"几点的?(?:课|起|醒|睡|上课|下课|吃饭|有空|忙完)|什么时候的?(?:课|起|醒|睡|上课|下课|有空|忙完)"
     r"|早起|起得早|起床|作息|课表|几点到几点|有课|没课|满课"
 )
-_ROUTINE_TAG_RE = re.compile(r"\s*[（(][忙睡闲][)）]\s*$")
 
 
 def asks_about_routine(text: str) -> bool:
     return _ROUTINE_QUESTION_RE.search(text) is not None
 
 
-def routine_block(lines: Sequence[str]) -> str:
-    """被问到作息时交给模型的日程原文：她自己当然知道几点起、几点有课。"""
+def routine_block(slots: Sequence[RoutineSlot]) -> str:
+    """被问到作息时交给模型的日程：她自己当然知道几点起、几点有课；每天浮动的时段写明是前后多少分钟。"""
 
-    if not lines:
+    if not slots:
         return ""
     return (
         "你的作息（对方问到几点起、几点睡、什么时候有课时照这个说，说个大概就行，不用背课表）：\n"
-        + "\n".join("- " + _ROUTINE_TAG_RE.sub("", line) for line in lines)
+        + "\n".join(
+            f"- {slot.when} {clock_text(slot.start)}-{clock_text(slot.end)}"
+            + (f"（前后{slot.drift}分钟）" if slot.drift else "")
+            + f" {slot.activity}"
+            for slot in slots
+        )
     )
 
 
@@ -71,29 +75,30 @@ def routine_factor(slot: RoutineSlot | None, *, busy: float, asleep: float) -> f
     return asleep if slot.availability == "asleep" else busy
 
 
-def clock_text(minute: int) -> str:
-    """当天第几分钟写成 ``HH:MM``。"""
-
-    return f"{minute // 60:02d}:{minute % 60:02d}"
-
-
 def routine_day_plan(card: PersonaCard, moment: datetime) -> str:
-    """她今天按作息的安排，按开始时间排；没写作息时为空。
+    """她今天按作息的安排（带着当天的浮动），按先后排；没写作息时为空。
 
     只知道“此刻在做什么”时，被问到“今天下午有课吗”“早八上完回宿舍了吗”就无从说起：
     怎么答都没有依据。今天具体发生了什么仍以生活记录为准，这里只是这一天的框架。
     """
 
-    today = sorted(
-        (slot for slot in card.slots if moment.weekday() in slot.days), key=lambda slot: slot.start
-    )
-    if not today:
+    day              = life_day(moment)
+    plan             = card.day_plan(day)
+    items: list[str] = []
+    for span in plan:
+        if span.slot is None:
+            continue
+        if span.slot.availability != "asleep":
+            items.append(f"{clock_text(span.start)}-{clock_text(span.end)} {span.slot.activity}")
+        elif span is plan[0]:
+            # 一天开头的那段觉是前一晚睡下的，只说睡到几点
+            items.append(f"{span.slot.activity}到 {clock_text(span.end)}")
+        else:
+            items.append(f"{clock_text(span.start)} {span.slot.activity}")
+    if not items:
         return ""
-    items = "；".join(
-        f"{clock_text(slot.start)}-{clock_text(slot.end)} {slot.activity}" for slot in today
-    )
     return (
-        f"按作息你今天（周{WEEKDAY_NAMES[moment.weekday()]}）的安排：{items}。"
+        f"按作息你今天（周{WEEKDAY_NAMES[day.weekday()]}）的安排：{'；'.join(items)}。"
         "没写到的时段是自己的时间。被问到今天有没有课、某个时段在哪在干嘛时可以照这个说。"
     )
 

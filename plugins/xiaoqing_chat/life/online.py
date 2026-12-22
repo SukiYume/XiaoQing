@@ -375,12 +375,13 @@ _MEME_MAX_PAGES  = 10
 _CURSOR_FILE     = "life_memes_cursor.json"
 
 
-def _decode_meme(
-    raw: dict[str, Any], runtime: ChatRuntime
-) -> tuple[bytes, str, str, tuple[str, ...]] | None:
-    """解出一张导出的梗图；返回 (字节, 后缀, 名字, 标签)。格式不支持或超出表情库自己的图片预算时返回 None。"""
+def _decode_meme(raw: dict[str, Any], runtime: ChatRuntime) -> dict[str, Any] | None:
+    """解出一张导出的梗图，返回放进表情库要用的各项：字节、后缀、名字、描述（画面和图上的字）、
+    情绪标签、什么时候发和聊天记录里的标记。格式不支持或超出表情库自己的图片预算时返回 None。"""
 
+    from ..media.event_media_analysis import merge_visible_text
     from ..media.loading import image_validation_limits
+    from ..media.markers import build_marker
 
     mime   = raw["mime"]
     suffix = WEB_IMAGE_FORMAT_EXTENSIONS.get(WEB_IMAGE_MIME_FORMATS.get(mime, ""))
@@ -396,18 +397,22 @@ def _decode_meme(
         )
     except ImageValidationError:
         return None
-    return (
-        image,
-        suffix,
-        raw["label"].strip()[:8],
-        tuple(tag.strip()[:6] for tag in raw["emotion_tags"][:3]),
-    )
+    label = raw["label"].strip()[:8]
+    tags  = tuple(tag.strip()[:6] for tag in raw["emotion_tags"][:3])
+    return {
+        "image_bytes" : image,
+        "suffix"      : suffix,
+        "label"       : label,
+        "description" : merge_visible_text(raw["description"][:40], raw["visible_text"][:30]),
+        "emotion_tags": tags,
+        "usage"       : raw["usage"].strip()[:30],
+        "marker"      : build_marker("emoji", label, tags),
+    }
 
 
 async def _apply_page(context: Any, runtime: ChatRuntime, page: dict[str, Any]) -> tuple[int, bool]:
     from ..media.emoji_library import import_external_emoji, remove_external_emoji
     from ..media.loading import run_media_blocking
-    from ..media.markers import build_marker
 
     changed  = 0
     complete = True
@@ -415,19 +420,8 @@ async def _apply_page(context: Any, runtime: ChatRuntime, page: dict[str, Any]) 
         decoded = await run_media_blocking(_decode_meme, raw, runtime)
         if decoded is None:
             continue
-        image, suffix, label, tags = decoded
         try:
-            changed += bool(
-                await run_media_blocking(
-                    import_external_emoji,
-                    context,
-                    image_bytes  = image,
-                    suffix       = suffix,
-                    description  = label,
-                    emotion_tags = tags,
-                    marker       = build_marker("emoji", label, tags),
-                )
-            )
+            changed += bool(await run_media_blocking(import_external_emoji, context, **decoded))
         except Exception as exc:
             complete = False
             log.info(LogEvent("life.memes.import_error", error=exc))

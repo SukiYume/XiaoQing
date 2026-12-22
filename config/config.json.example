@@ -52,6 +52,7 @@
     "models": {
       "gpt-terra": {"provider": "openai", "model": "gpt-6.1-terra", "modalities": ["text", "image"], "request_defaults": {"reasoning_effort": "none"}},
       "gpt-transcribe": {"provider": "openai", "modalities": ["audio"]},
+      "text-embedding-3-small": {"provider": "openai", "modalities": ["embedding"]},
       "deepseek-flash": {"provider": "deepseek", "request_defaults": {"thinking": {"type": "disabled"}}},
       "deepseek-pro": {"provider": "deepseek", "model": "deepseek-v4-pro", "request_defaults": {"thinking": {"type": "enabled"}, "reasoning_effort": "high"}},
       "glm-5.2": {"provider": "zhipu"},
@@ -102,7 +103,7 @@
       "ai": {"routes": {"reasoning": "general"}}
     },
     "xiaoqing_companion": {"default_on": [], "max_inbox_offers": 30, "max_offers_per_source_per_day": 10},
-    "xiaoqing_chat": {"ai": {"routes": {"chat": "general", "reasoning": "general", "vision": "vision"}}},
+    "xiaoqing_chat": {"ai": {"routes": {"chat": "general", "reasoning": "general", "vision": "vision", "embedding": "text-embedding-3-small"}}},
     "qingssh": {
       "command_timeout_seconds": 30,
       "delivery_max_actions": 6,

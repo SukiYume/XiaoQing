@@ -51,10 +51,13 @@ async def test_services_enforce_scope_and_disabled_switch(temp_data_dir):
     context = _context(temp_data_dir)
     out = await _call("record", context, GROUP, events=[user_event("在吗", ALI, "阿梨", "k1")])
     assert out["seqs"] == [1]
+    assert await _call("record", context, GROUP, redact=["短"]) == {"error": "bad_redact"}
     refused = await _call("recall", context, GROUP, scope=group_scope(999))
     assert refused == {"error": "scope_mismatch"}
     recalled = await _call("recall", context, GROUP, text="在吗")
     assert "blocks" in recalled
+    # 写入处理出错时交回 error，调用方分得清这次没写成；关着时两样都是 None。
+    assert await _call("record", context, GROUP, events=7) == {"error": "failed"}
     off = _context(temp_data_dir / "off", enabled=False)
     assert await _call("recall", off, GROUP) is None
     assert await _call("record", off, GROUP) is None

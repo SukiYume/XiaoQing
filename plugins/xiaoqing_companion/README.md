@@ -132,7 +132,7 @@
 |---|---|---|
 | 等你点头的事 | `xiaoqing_agent` | 同意后马上照存下来的原样执行一次，或者选择不要 |
 | 在跑的任务、最近的任务 | `xiaoqing_agent` | 查看 |
-| 定时任务 | `xiaoqing_agent` | 删除 |
+| 定时任务 | `xiaoqing_agent` | 查看下次什么时候办、怎么重复，群里排的标出到点在哪个群办；可以删除 |
 | 主动素材账本 | 本插件 | 开关，查看还没说的素材和近 30 天的结局 |
 | 她眼里的你 | `xiaoqing_memory` | 查看记忆页和每条的来源 |
 
@@ -164,7 +164,7 @@
 | [`ads_paper`](../ads_paper/README.md#主动素材) | 新引用、研究主题的新论文和快到的截稿日期 |
 | [`codex`](../codex/README.md#让小青以后提起摘要) | arXiv 每日摘要的正文 |
 | [`pendo`](../pendo/README.md#交给小青的主动素材) | 到点的日程和待办，以及每日简报 |
-| [`xiaoqing_agent`](../xiaoqing_agent/README.md#定时任务) | 定时任务里适合稍后再说的结果 |
+| [`xiaoqing_agent`](../xiaoqing_agent/README.md#定时任务) | 私聊里排的定时任务里适合稍后再说的结果 |
 | [`github`](../github/README.md#主动素材) | 每日 Trending 上命中关键词的项目 |
 | [`apod`](../apod/README.md#递给主动素材账本) | 每天的天文图 |
 | [`twitter`](../twitter/README.md#主动素材) | 抓到的新图 |

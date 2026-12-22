@@ -11,6 +11,8 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import Any
 
+from core.sdk.persona import day_key
+
 from .config import LifeConfig
 from .lifecycle import TOPIC_CHARS, interest_stage
 from .safety import (
@@ -22,7 +24,7 @@ from .safety import (
     overlap,
     similar,
 )
-from .stats import DAY, day_key
+from .stats import DAY
 from .stores import LifeStore, new_id
 
 WORK_ON = "work_on"

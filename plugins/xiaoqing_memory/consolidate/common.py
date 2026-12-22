@@ -12,7 +12,7 @@ from core.shared.constants import WEEKDAY_NAMES
 from ..model import Event
 from ..text import clip
 
-# 提示词改版时加一；笔记和页面记下版本，改版后可以只重建旧版本的内容。
+# 提示词改版时加一；页面记下写它时的版本，改版后只重写旧版本的页面。
 PROMPT_VERSION = 3
 
 Complete = Callable[[list[dict[str, str]]], Awaitable[str]]
@@ -51,11 +51,17 @@ def day_end(day: str, zone: ZoneInfo, *, said_at: float) -> float:
     return datetime.combine(parsed + timedelta(days=1), datetime.min.time(), zone).timestamp()
 
 
-def event_line(event: Event, zone: ZoneInfo, bot_name: str) -> str:
+def event_line(event: Event, zone: ZoneInfo, bot_name: str, asked: int) -> str:
+    """一条记录写成给模型看的一行。办事记录写发起人的请求和办理结果；``asked`` 是这一批里已经写着
+    这句请求的那条消息的编号（没有时为 0），有它时请求不再抄一遍，指回那条消息。"""
+
     when = local_time(event.ts, zone)
     if event.kind == "task":
-        who = f"{event.name or '有人'}<{event.user_id}>" if event.user_id else "有人"
-        return f"e{event.seq} [{when}] {who}（办事请求）：{clip(event.speaker_text, 800)}"
+        who    = f"{event.name or '有人'}<{event.user_id}>" if event.user_id else "有人"
+        said   = f"原话见 e{asked}" if asked else clip(event.speaker_text, 800)
+        result = clip(event.refs.get("result"), 300)
+        done   = f"（办理结果，不是他说的话：{result}）" if result else ""
+        return f"e{event.seq} [{when}] {who}（办事请求）：{said}{done}"
     if event.role == "assistant":
         return f"e{event.seq} [{when}] {bot_name}（你）：{clip(event.text, 400)}"
     who = f"{event.name or '有人'}<{event.user_id}>" if event.user_id else (event.name or "有人")

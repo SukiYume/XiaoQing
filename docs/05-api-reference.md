@@ -212,6 +212,14 @@ quote_in(quote: object, source: object) -> bool
 
 比较前，函数会去掉两段文字里的全部空白。空摘录返回 `False`。记忆整理用它核对笔记的出处，agent 用它核对发起人对待批准项的回答。
 
+`redact()` 把记录里出现的凭据换成 `REDACTED`（`"〔已隐去〕"`）：
+
+```text
+redact(value: Any, secrets: Collection[str]) -> Any
+```
+
+`value` 可以是字符串，也可以是嵌套着字符串的列表、元组和字典。函数返回替换后的新值，字典的键不动，其他类型原样返回。`secrets` 里一个值包含另一个时先换长的，不会只换掉里面那一段。agent、聊天记录和统一记忆用它隐去[带凭据的参数](03-plugin-development.md#带凭据的参数)，它们只收不少于 `MIN_REDACT_CHARS`（6）个字符的值：更短的值换掉会把记录里的普通文字一起换掉。
+
 ### 外部命令
 
 `run_process()` 运行一条外部命令，收集退出码和输出，并停掉它启动的全部子进程：
@@ -540,7 +548,7 @@ secrets  = settings.plugin_secrets(context.plugin_name)
 | `group_role` | `Literal["owner", "admin", "member", "unknown"]` | 这个人在当前群里的身份 |
 | `delivery_targets` | `tuple[DeliveryTarget, ...]` | Core 校验过的主动投递目标。用户主体是这条消息所在的会话，插件的定时任务是解析出的目标群 |
 | `schedule_delivery` | `ScheduleDeliveryMode \| None` | 插件定时任务的投递模式 |
-| `unattended` | `bool` | Core 在用户自己的定时任务到点时签发私聊身份，这一项为真，称为无人值守主体。当时没有入站消息。他是不是 Bot 管理员，按签发时的配置判断 |
+| `unattended` | `bool` | Core 在没有入站消息时替这个人签发的用户主体，这一项为真，称为无人值守主体。用户自己的定时任务到点时，签发的是他在排这条任务的会话里的身份：私聊里排的是私聊身份，群里排的是他在那个群里的身份，`group_role` 是 `unknown`。他是不是 Bot 管理员，按签发时的配置判断 |
 
 `DeliveryTarget(kind, target_id, channel_id)` 标识原始收件人。`kind` 取 `private` 或 `group`，`target_id` 使用通道内的标识，`channel_id` 不传时取当前通道。后台投递时显式传入保存的通道名。它有三个只读属性：`scope` 是这个会话的范围键，`user_id` 在私聊时是收件人，`group_id` 在群聊时是群，另一个为 `None`。持久化地址使用 `format_scope`，当前个人或群资料使用 `principal.scope`。
 
@@ -606,7 +614,7 @@ audio = await voice({"text": "早上好"})
 | `inbound_backlog` | XiaoQing Chat | 查询同一个人后面还排着哪些消息，见下文 | 用户主体 |
 | `command_runner` | XiaoQing Agent | 以发起人身份执行已发布的命令，见下文 | 用户主体 |
 | `local_tools` | XiaoQing Agent | 在本机执行代码或读写文件前，用 `local_tools()` 确认授权 | 跟随 `/shell` |
-| `user_schedules` | XiaoQing Agent | 管理私聊对象自己的定时任务，见下文 | 私聊里的用户主体，包括无人值守主体 |
+| `user_schedules` | XiaoQing Agent | 管理当前用户自己的定时任务，见下文 | 用户主体，私聊和群里都有，包括无人值守主体 |
 | `scope_forget` | XiaoQing Chat 的 `/xc reset` | 忘掉当前会话范围的数据，见下文 | 私聊跟随 `/xc reset`，群聊跟随 `/xc reset confirm` |
 | `web` | Pendo、XiaoQing Companion | 签发登录码、取得网页地址，见下文 | 清单的 `web` 写了 `path`，且网页服务开着 |
 
@@ -640,11 +648,11 @@ await context.capabilities.command_runner(
 
 | 方法 | 作用 |
 |---|---|
-| `await create(trigger, task, data)` | 创建定时任务，返回新建的这一条。条数、间隔或格式不符合规定时，抛出带说明的 `ValueError` |
-| `await entries()` | 列出当前用户自己的任务，按下次运行的先后排列 |
-| `await cancel(id)` | 删除自己的任务。没有这一条或不是他的时返回 `False` |
+| `await create(trigger, task, data)` | 在当前会话里创建定时任务，返回新建的这一条。条数、间隔或格式不符合规定时，抛出带说明的 `ValueError` |
+| `await entries()` | 列出当前用户在这个会话里看得到的任务，按下次运行的先后排列。私聊里是他的全部任务，群里是他在这个群创建的 |
+| `await cancel(id)` | 删除 `entries()` 里的一条任务。没有这一条时返回 `False` |
 
-Core 根据当前用户的主账号确定任务属于谁，插件不能改成别人。时间格式、上限和到点后的处理见[用户的定时任务](03-plugin-development.md#用户的定时任务)。
+Core 根据当前用户的主账号确定任务属于谁，根据主体所在的会话确定任务是在哪里创建的，插件都不能改。每条任务的 `group` 记着创建它的群：私聊里创建的是 `None`，群里创建的是 `{"channel_id", "group_id", "user_id"}`。时间格式、上限和到点后的处理见[用户的定时任务](03-plugin-development.md#用户的定时任务)。
 
 #### `scope_forget`
 
@@ -653,7 +661,7 @@ Core 根据当前用户的主账号确定任务属于谁，插件不能改成别
 - `failed`：已经加载、但这次没清成的插件名。Core 会定时重试。
 - `unloaded`：现在没加载、数据目录里有内容的插件名。它们下次加载时再清理。没有存过数据的插件不在这里。
 
-权限与 `/xc reset` 相同，群里使用 `/xc reset confirm` 的权限。Core 在提供能力时和每次调用前都会检查。清理规则见 [`forget()`](03-plugin-development.md#forget)。
+权限与 `/xc reset` 相同，群里使用 `/xc reset confirm` 的权限。Core 在提供能力时和每次调用前都会检查。清理规则见 [`forget()`](03-plugin-development.md#forgetscope-context)。
 
 #### `web`
 
@@ -681,6 +689,7 @@ Core 根据当前用户的主账号确定任务属于谁，插件不能改成别
 | `codex.travel_postcards` | Life | `prompt` 和 `references`，返回旅行图和文字 | 系统主体 |
 | `qingssh.agent_command` | Agent | `{"op": "list"}` 或 `op="run"` 加 `server`、`command` 和必填的 `timeout_seconds`（(0, 86400] 秒） | `/ssh` 权限 |
 | `chat.history` | XiaoQing Agent 使用 XiaoQing Chat | 读取当前会话的聊天记录，见下文 | 用户主体 |
+| `chat.finish_text`、`chat.redact` | XiaoQing Agent 使用 XiaoQing Chat | 给 agent 自己发出的话收尾，隐去当前会话聊天记录里的凭据，见下文 | 用户主体 |
 | `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule` | Companion | 个人任务、审批与取消，见下文 | 本人当面的私聊 |
 | `arxiv.feedback`、`chat.rhythm` | XiaoQing Companion 使用 arXiv Filter 与 XiaoQing Chat | 给 `/companion status` 取两段当前范围的摘要，见下文 | 用户主体 |
 | `person_services` | Companion | 私聊范围内的 `arxiv.feedback` 和 `agent.summary` | 私聊范围 |
@@ -689,6 +698,7 @@ Core 根据当前用户的主账号确定任务属于谁，插件不能改成别
 | `chat.ledger_switched` | XiaoQing Companion 使用 XiaoQing Chat | 通知聊天账本已开启或关闭，见下文 | 不限身份，包括系统主体 |
 | `chat.urgent_offer` | XiaoQing Companion 使用 XiaoQing Chat | 通知聊天有一条急事，见下文 | 不限身份，包括系统主体 |
 | `life_context` | XiaoQing Chat 使用 XiaoQing Life | 读取小青自己的网上生活，见下文 | 包括系统主体，不按用户身份限制 |
+| `chat.day` | XiaoQing Life 使用 XiaoQing Chat | 读取小青某一天的生活小事和手头的事的进展，见下文 | 不限身份，包括系统主体 |
 | `memory` | XiaoQing Chat、Agent、Life 和 Companion 使用 XiaoQing Memory | 读写或查看统一记忆，见下文 | 不限身份，包括系统主体 |
 | `companion` | 使用 XiaoQing Companion | 读写小青的主动素材账本，见下文 | 不限身份，包括系统主体 |
 
@@ -698,7 +708,7 @@ Core 根据当前用户的主账号确定任务属于谁，插件不能改成别
 |---|---|
 | `context.capabilities.services["agent.handle_turn"](turn)` | 让 agent 判断是否接手。`turn` 的 `phase` 为 `decide` 时只判断，为 `act` 时带着判断结果去执行，不写就一次做完。返回 `None` 时照常聊天 |
 | `context.capabilities.services["agent.report_delivery"]({"task_id": task_id, "delivered": delivered})` | 告诉 agent 当轮回复是否发出。`delivered` 使用 `True`、`False` 或 `None` |
-| `context.capabilities.services["agent.schedules"]({})` | 列出私聊对象自己排着的任务。每项有任务内容 `task`、下次运行的 Unix 秒 `next_run_at` 和重复方式 `repeat`。在群里或 agent 关闭时返回空列表 |
+| `context.capabilities.services["agent.schedules"]({})` | 列出说话人在当前会话里看得到的定时任务：私聊里是他的全部任务，群里是他在这个群创建的。每项有任务内容 `task`、下次运行的 Unix 秒 `next_run_at` 和重复方式 `repeat`。agent 关闭时返回空列表 |
 
 这三个方法都要 `await`。
 
@@ -713,6 +723,13 @@ Core 根据当前用户的主账号确定任务属于谁，插件不能改成别
 
 返回值包含会话范围键 `chat`、`messages`、`total`、`matched`、`earlier` 和下一页要传的 `before`。翻页位置失效时，只返回 `chat`、`total`、`matched`（为 0）、空的 `messages` 和说明原因的 `error`。
 
+#### `chat.finish_text` 与 `chat.redact`
+
+这两项服务都只处理发起人所在的会话，会话取自 `context.principal`，调用方不能指定：
+
+- `await context.capabilities.services["chat.finish_text"]({"text": text})` 返回 `{"text": 整理后的文字}`。聊天对照这个会话最近的记录，用聊天回复的收尾函数整理这段话：去掉句尾带出来的多余词、开头误带的“你：”或角色名、首尾引号、落单的【】和多余空白，她最近几条用过波浪号或 emoji 时这一条不带。她写的表情标记和句尾当文字打出来的表情名也去掉，返回值只有文字；整段只剩这些内容时是空串。不超过 80 字的一段还会去掉行尾的单个句号。agent 用它整理自己发回会话的话，也就是后台任务的结果、定时任务的回报和进度。`text` 缺失或为空时抛出 `ValueError`。
+- `await context.capabilities.services["chat.redact"]({"values": values})` 把这个会话聊天记录里出现的这些文字换成 `〔已隐去〕` 并保存，等着推给统一记忆的事件和笔记操作里同样的文字也一并换掉。它没有返回值。`values` 是字符串的列表，每项至少 6 个字符（`core.shared.text.MIN_REDACT_CHARS`），写错时抛出 `ValueError`。agent 执行了[带凭据的参数](03-plugin-development.md#带凭据的参数)的命令后调用它。
+
 #### `agent.overview`
 
 `await context.capabilities.services["agent.overview"]({})` 返回这个人私聊中的任务、待批准的事和定时任务。agent 关闭时返回 `None`。返回值有四部分：
@@ -720,7 +737,7 @@ Core 根据当前用户的主账号确定任务属于谁，插件不能改成别
 - `running`：正在运行的任务。
 - `recent`：最近结束的任务。
 - `approvals`：等他批准的事，每条都有完整的 `what`。
-- `schedules`：排着的定时任务。
+- `schedules`：排着的定时任务，每条有 `id`、`task`、下次运行的 Unix 秒 `next_run_at`、重复方式 `repeat` 和 `where`。群里排的任务，`where` 写着到点在哪个群办；私聊里排的是空串。
 
 XiaoQing Companion 的网页还使用两个方法：
 
@@ -765,14 +782,26 @@ Companion 改完账本开关后，调用 `await context.capabilities.services["c
 
 `await turn_context(payload)` 返回这一轮聊天能用的内容，`await export_memes(payload)` 返回一页供聊天导入的梗图。没有内容时，两者都返回 `None`。数据只与小青自己有关。没有声明 `life.export_memes` 时，这个方法不存在，访问它抛出 `AttributeError`，和 `memory` 一样。
 
+#### `chat.day`
+
+`await context.capabilities.services["chat.day"]({"day": day})` 返回小青 `day` 这一天的线下生活。`day` 写成 `YYYY-MM-DD`，按她的一天算，也就是[人设卡](#人设卡coresdkpersona)的 `day_key()` 给出的日期。返回值有两项：
+
+- `events`：这一天到此刻为止已经发生的生活小事，每件有钟点 `at`（`HH:MM`）、`text` 和 `detail`。这一天没有安排过小事时是空列表。
+- `pursuits`：她手头的事此刻的进展，每件有 `name` 和 `progress`，和 `day` 无关。
+
+XiaoQing Life 每次上网、执行 `/life watch` 和写日记前调用它：`pursuits` 接在提示词的人设后面，`events` 是日记的材料。写日记时，`day` 是要写的那一天，可以是今天，也可以是补写的前一天。数据只与小青自己有关，不按用户身份限制。
+
 #### `memory`
 
-`record`、`recall`、`search` 和 `page` 都接收一个载荷映射，返回映射或 `None`。记忆插件关闭，或插件内部处理出错时返回 `None`。范围或载荷不合规时，返回带 `error` 的映射。四个方法都要 `await`。
+`record`、`recall`、`search` 和 `page` 都接收一个载荷映射，返回映射或 `None`。记忆插件关闭时，四个方法都返回 `None`。插件内部处理出错时，`recall`、`search` 和 `page` 也返回 `None`，`record` 返回 `{"error": "failed"}`，调用方由此知道这次没写成。范围或载荷不合规时，返回带 `error` 的映射。四个方法都要 `await`。
 
 - XiaoQing Chat、Agent 和 Life 可以使用各自声明的读写方法。
 - XiaoQing Companion 用 `page` 查看用户主体所在范围的页面。`page` 只用于用户主体。
+- `recall` 只读取，不改任何记录。结果里的 `note_ids` 是实际用到的笔记。带着这些内容的话确认发出后，调用方在 `record` 的 `ops` 里用 `{"op": "use", "ids": note_ids}` 给它们记一次使用，没发出去就不记。
+- 群聊里为回复取记忆时，可以在 `recall` 的 `others` 里给出这段对话里另外几个人（每项是 `{"user_id", "name"}`），结果的 `blocks["others"]` 是他们在这个群的简短页面。
+- `record` 的 `redact` 是一组要隐去的文字，个数不限，每项不少于 6 个字符（`core.shared.text.MIN_REDACT_CHARS`）。这个范围里已经存下的事件（文字和附加字段）、笔记（文字、摘录和附加字段）和页面（简介和各行）里出现的都换成 `〔已隐去〕`，同一次请求里的事件和操作也照样替换，返回值的 `redacted` 是改写的记录数。只有能往这个范围写事件的调用方可以带，格式不对时整次请求被拒绝，返回 `{"error": "bad_redact"}`，什么也不写。
 
-Core 只提供 `uses_services` 中声明的方法。没有声明的方法不存在，访问时抛出 `AttributeError`。
+Core 只提供 `uses_services` 中声明的方法。没有声明的方法不存在，访问时抛出 `AttributeError`。载荷的其余字段见 [XiaoQing Memory](../plugins/xiaoqing_memory/README.md)。
 
 #### `companion`
 
@@ -865,6 +894,19 @@ await context.capabilities.ai.transcribe(
 ```
 
 音频是 MP3，最多 25,000,000 字节，不能为空。静音音频可能得到空字符串。大小或 route 配置不对时，抛出 `AIConfigError`。请求失败时，抛出 `AIRequestError`。
+
+`embed()` 使用一条支持向量的 route，把几段文字各算成一条向量：
+
+```text
+await context.capabilities.ai.embed(
+    route: str,
+    texts: Sequence[str],
+    *,
+    dimensions: int | None = None,
+) -> list[list[float]]
+```
+
+route 里的模型要声明 `embedding` 模态。一次传 1 到 64 段文字（`core.sdk.ai.MAX_EMBED_TEXTS`），返回的向量和 `texts` 条数相同、顺序相同。`dimensions` 让接口把向量降到这个维数，模型不支持降维时不要传。route 没有配置、条数不对或模型没有声明 `embedding` 时，抛出 `AIConfigError`。请求失败，或者响应里向量的条数和内容不对时，抛出 `AIRequestError`。超时、重试和换用后备模型的规则与 `complete()` 相同。
 
 ### AI 异常与 route 声明
 
@@ -999,6 +1041,8 @@ score = None if answer is None else answer.get("score")  # 8
 | `children` | `tuple[CommandCatalogNode, ...]` | 直接子命令 |
 | `effect` | `str \| None` | 命令的作用：`read` / `write` / `send` / `delete` / `execute`。没有子命令的节点没写时，继承父命令。带子命令的节点只看自己的声明。没有声明时为 `None` |
 | `list_in_agent` | `bool` | 命令是否出现在 agent 的命令清单里 |
+| `secret_args` | `int \| None` | 从第几个参数起到行尾是凭据，参数按空白分隔、从 1 数起。只看这个节点自己的声明，没有声明时为 `None`。见[带凭据的参数](03-plugin-development.md#带凭据的参数) |
+| `shortcuts` | `tuple[str, ...]` | 直达这个节点的顶层快捷词，根命令没有。见[快捷入口](03-plugin-development.md#快捷入口) |
 
 ```text
 node.walk() -> tuple[CommandCatalogNode, ...]
@@ -1032,8 +1076,9 @@ node.to_dict() -> dict[str, Any]
 | `resolve_context_command_invocation(context, code, args) -> CommandInvocation \| None` | 取得这次调用的命令路径。Dispatcher 已经解析过时直接复用，直接调用处理器时按同一份目录解析。读不到命令目录时返回 `None` |
 | `get_context_command_root(context, code) -> CommandCatalogNode \| None` | 取得指定根命令的目录节点，`code` 写成 `"<插件名>.<命令名>"` |
 | `resolve_catalog_invocation(root, args) -> CommandInvocation` | 从 `root` 开始按空白逐级匹配最长的子命令，并保留每一级之后的文字。`exact` 命令后面还有文字时停在这一级 |
+| `resolve_command_text(catalog, text) -> CommandInvocation \| None` | 按整份目录解析一条不带前缀的命令文本。第一个词可以是根命令的名字或别名，也可以是某个节点的快捷词，都不分大小写；快捷词解析到的节点和写出完整路径时相同。第一个词不是任何入口时返回 `None` |
 | `subcommand_name(node, word) -> str` | `word` 在 `node` 下对应的直接子命令规范名，名字和别名都认，不分大小写。不是子命令或 `node` 为 `None` 时返回空串 |
-| `format_command_catalog(root, *, title) -> str` | 把一棵目录子树渲染成可读的帮助文字，命令码和用法完整保留 |
+| `format_command_catalog(root, *, title) -> str` | 把一棵目录子树渲染成可读的帮助文字，命令码和用法完整保留。节点有别名、快捷入口，或者权限和场景有限制时，各多一行 |
 
 ### `resolve_context_subcommand()`
 
@@ -1309,7 +1354,7 @@ session.is_expired() -> bool
 
 ## 人设卡（`core.sdk.persona`）
 
-聊天、办事和生活插件用同一个解析器读取人设卡。标题末尾的〔聊天〕〔办事〕〔心境〕〔作息〕决定一节交给谁，不带标记的是人物事实：
+聊天、办事和生活插件用同一个解析器读取人设卡。标题末尾的〔聊天〕〔办事〕〔心境〕〔作息〕〔手头〕决定一节交给谁，不带标记的是人物事实：
 
 ```python
 from core.sdk.persona import PersonaCard
@@ -1322,18 +1367,26 @@ card.for_agent(config.get("bot_name"))  # 人物事实和〔办事〕各节
 card.slot_at(context.now())             # 此刻的作息时段，自由时间为 None
 ```
 
-卡片是空的、标记不认识或作息条目写错时抛出 `ValueError`。
+〔作息〕每条写成“日子 开始-结束 在做什么（忙/睡/闲）”。时段后面写 `±分钟` 的条目每天浮动：起和止各在这个范围内偏一点，偏多少由日期和这条作息定下来，所以同一天不管哪个插件、哪个进程来读都是同一份。她的一天从凌晨 5 点（`DAY_START_HOUR`）算到次日凌晨 5 点。〔手头〕每条写成“名字：进展”，是她手头的一件事的起点。
+
+卡片是空的、标记不认识，或者作息、手头的事的条目写错时抛出 `ValueError`。
 
 | 接口 | 说明 |
 |---|---|
 | `PersonaCard.parse(text)`、`PersonaCard.load(path)` | 从文字或文件解析人设卡 |
 | `PersonaCard.configured(config)` | 部署配置 `persona_file` 指定的人设卡，没写时用自带的 `core/persona.md`（`BUNDLED_PERSONA_FILE`） |
 | `card.facts(bot_name)` | 人物事实：名字加上不带标记的各节。文字里的 `{{name}}` 换成当前名字 |
-| `card.scoped(scope, bot_name)` | 带某个标记的各节。`scope` 取 `SCOPE_CHAT`（聊天）或 `SCOPE_AGENT`（办事）。〔心境〕和〔作息〕两节不作为正文返回，按条目读下面的 `card.moods`、`card.routine` |
+| `card.scoped(scope, bot_name)` | 带某个标记的各节。`scope` 取 `SCOPE_CHAT`（聊天）或 `SCOPE_AGENT`（办事）。〔心境〕〔作息〕〔手头〕三节不作为正文返回，按条目读下面的 `card.moods`、`card.slots`、`card.pursuits` |
 | `card.for_agent(bot_name)` | 人物事实加上〔办事〕各节 |
-| `card.slot_at(moment)` | 此刻命中的第一条作息 `RoutineSlot`，自由时间和没写作息时为 `None`。`RoutineSlot` 有 `days`、`start`、`end`（当天的第几分钟）、`activity`、`availability`（`Availability`：`free`、`busy` 或 `asleep`），`covers(moment)` 判断时刻是否落在时段内 |
+| `card.day_plan(day)` | 她 `day` 这一天从凌晨 5 点到次日凌晨 5 点相连的各段，带着当天的浮动，前面的条目优先。每段是 `DaySpan`：`start`、`end` 从这一天 0 点起按分钟算（凌晨 5 点前的时段接在前一天后面，落在 300 到 1740 之间），`slot` 是这一段的 `RoutineSlot`，自由时间为 `None` |
+| `card.slot_at(moment)` | 此刻按当天的 `day_plan` 命中的作息 `RoutineSlot`，自由时间和没写作息时为 `None`。`RoutineSlot` 有 `when`（卡片上写的日子，例如 `周一至周五`）、`days`（解析出的星期，周一为 0）、`start`、`end`（当天的第几分钟，卡片上写的基准）、`drift`（起止每天各浮动多少分钟以内，没写为 0）、`activity`、`availability`（`Availability`：`free`、`busy` 或 `asleep`） |
+| `life_day(moment) -> date` | `moment` 落在她的哪一天，凌晨 5 点前算前一天 |
+| `day_key(moment) -> str` | 同一个日期写成 `YYYY-MM-DD`，按天存取记录时用作键 |
+| `day_minute(day, moment) -> int` | `moment` 是从 `day` 那天 0 点起的第几分钟，过了午夜接着往上数，和 `DaySpan` 的起止同一把尺 |
+| `clock_text(minute) -> str` | 这一天的第几分钟写成 `HH:MM`，过了午夜接着数的分钟数回到 00 点起。一天的分钟数是 `DAY_MINUTES`（1440） |
 | `parse_clock(value) -> int` | `HH:MM` 转成当天的第几分钟，`24:00` 算一天的末尾 |
-| `card.moods`、`card.routine`、`card.slots` | 〔心境〕和〔作息〕各节的条目，以及解析好的 `RoutineSlot` 元组 |
+| `card.moods`、`card.slots` | 〔心境〕一节的条目，和〔作息〕一节解析好的 `RoutineSlot` 元组 |
+| `card.pursuits` | 〔手头〕一节的条目，每条是 `(名字, 进展)` |
 
 ---
 

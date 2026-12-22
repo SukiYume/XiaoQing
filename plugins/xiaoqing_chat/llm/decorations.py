@@ -1,8 +1,8 @@
 """发出前收拾一条回复里的装饰：emoji、波浪号、括号动作，以及当成文字打出来的内置表情名。
 
-人设卡要求这些十条里最多一条。只写在提示词里管不住：模型照着自己前几条的样子接着写，
+这些装饰偶尔带一个才像她。只写在提示词里管不住：模型照着自己前几条的样子接着写，
 一个 🙄 能连着挂好几条，“捂脸”会被直接打在句尾。这里按她最近实际发出的消息算：
-刚用过就去掉，没用过就留着；句尾的表情名换成真正的内置表情。
+刚用过就去掉，没用过就留着；句尾的表情名在这一轮给了可发素材时换成真正的内置表情。
 """
 
 from __future__ import annotations
@@ -12,8 +12,8 @@ from collections.abc import Sequence
 
 # 她最近这么多条回复里出现过装饰，这一条就不再带。
 RECENT_WINDOW = 6
-# 清单、文稿这类成品里的符号是内容，不是装饰。
-_MAX_CASUAL_CHARS = 80
+# 随口一句的长度上限：更长的是清单、讲解、文稿这类成品，里面的符号和行尾句号是内容，照原样发，也不配表情。
+MAX_CASUAL_CHARS = 80
 
 _EMOJI_RE = re.compile(r"[\U0001F000-\U0001FAFF☀-➿⭐⭕️‍]+")
 _TILDE_RE = re.compile(r"[～~]+(?=$|[\s，,。.！!？?…）)])")
@@ -21,7 +21,6 @@ _TILDE_RE = re.compile(r"[～~]+(?=$|[\s，,。.！!？?…）)])")
 _ACTION_RE = re.compile(
     r"\s*[（(](?:笑|笑哭|捂脸|逃|跑|溜|躺|叹气|摊手|扶额|歪头|小声|狗头)[）)]\s*$", re.M
 )
-_BUILTIN_STICKER_OUT_RE = re.compile(r"\s*\[想发内置表情[:：][^\[\]]{1,24}\]")
 # 她发出去的内置表情和表情包在聊天记录里的样子。
 _BUILTIN_STICKER_SENT_RE = re.compile(r"\[(?:内置表情[:：][^\[\]]{1,24}|表情包[:：][^\[\]]*)\]")
 _ANY_MARKER_RE           = re.compile(r"\[想发(?:表情|内置表情|图片)[:：]")
@@ -65,15 +64,19 @@ def has_decoration(text: str) -> bool:
     )
 
 
-def tame_decorations(text: str, recent_replies: Sequence[str], face_labels: Sequence[str]) -> str:
+def tame_decorations(
+    text: str, recent_replies: Sequence[str], face_labels: Sequence[str], *, offered: bool
+) -> str:
     """按她最近的发言收拾这条候选里的装饰，返回可以继续解析的文本。
 
-    - 句尾当文字打出来的表情名：最近没用过装饰就换成 ``[想发内置表情:名字]``，用过就删掉。
-    - 最近 ``RECENT_WINDOW`` 条里用过装饰：这条的 emoji、句尾波浪号、括号动作和内置表情标记都去掉。
+    - 句尾当文字打出来的表情名：这一轮给了可发素材（``offered``）就换成 ``[想发内置表情:名字]``，没给就删掉。
+    - 最近 ``RECENT_WINDOW`` 条里用过装饰：这条的 emoji、句尾波浪号和括号动作都去掉。
     - 清单、代码、长文不动；去掉以后什么都不剩（对方就是要一个表情）时保持原样。
+
+    出站标记本身发不发只看这一轮给没给素材，由解析标记的一方处理，这里不动它。
     """
 
-    if not text.strip() or len(text) > _MAX_CASUAL_CHARS or "```" in text or text.count("\n") > 2:
+    if not text.strip() or len(text) > MAX_CASUAL_CHARS or "```" in text or text.count("\n") > 2:
         return text
     used_recently = any(has_decoration(reply) for reply in recent_replies[-RECENT_WINDOW:])
     result        = text
@@ -86,12 +89,11 @@ def tame_decorations(text: str, recent_replies: Sequence[str], face_labels: Sequ
     )
     if match is not None:
         head = result[: match.start("face")].rstrip()
-        if used_recently or _ANY_MARKER_RE.search(result):
-            result = head
-        else:
+        if offered and not _ANY_MARKER_RE.search(result):
             result = f"{head} [想发内置表情:{match.group('face')}]"
+        else:
+            result = head
     if used_recently:
-        result = _BUILTIN_STICKER_OUT_RE.sub("", result)
         result = _ACTION_RE.sub("", result)
         result = _EMOJI_RE.sub("", result)
         result = _TILDE_RE.sub("", result)

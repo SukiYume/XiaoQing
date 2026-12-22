@@ -1,7 +1,7 @@
 """持久化按隐私范围隔离的表情库，并修复其派生元数据。
 
 收到的表情只复制到插件数据目录，自动收集项只对来源会话可见；从 xiaoqing_life 导入的
-梗图（``life:<sha256>``）已过安全判定，全局可见。索引路径均视为
+梗图（``life:<sha256>``）已过安全判定，全局可见，带着那边起的名字和“什么时候发”。索引路径均视为
 不可信，任何文件系统变更前都要验证其位于表情库目录内。
 """
 
@@ -38,11 +38,16 @@ _LIBRARY_CACHE: dict[str, tuple[tuple[int, int], list[EmojiLibraryEntry]]] = {}
 class EmojiLibraryEntry:
     """单个有效表情库条目的不可变、提示词安全视图。"""
 
-    media_hash     : str
-    file_path      : str
-    description    : str
-    emotion_tags   : tuple[str, ...]
-    marker         : str
+    media_hash  : str
+    file_path   : str
+    description : str
+    emotion_tags: tuple[str, ...]
+    marker      : str
+    # 名字和“什么时候发”：只有从 xiaoqing_life 导入的梗图带着，收来的表情为空。
+    label: str
+    usage: str
+    # 最近一次发出去的时刻，没发过为 0。
+    last_used_ts   : float
     source_chat_ids: tuple[str, ...]
     visible_to_all : bool
 
@@ -239,7 +244,7 @@ def _library_record(
     perceptual_hash: str,
     file_identity: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
-    """整理成一行索引：换上新的描述和文件信息，可见范围、归属、使用和收集历史沿用 ``existing``。"""
+    """整理成一行索引：换上新的描述和文件信息，名字、用法、可见范围、归属、使用和收集历史沿用 ``existing``。"""
 
     existing      = existing or {}
     file_identity = file_identity or _file_identity(file_path)
@@ -249,6 +254,8 @@ def _library_record(
         "file_path"        : file_path.resolve().relative_to(data_root).as_posix(),
         "description"      : description,
         "emotion_tags"     : list(emotion_tags),
+        "label"            : existing.get("label", ""),
+        "usage"            : existing.get("usage", ""),
         "usage_count"      : existing.get("usage_count", 0),
         "last_used_ts"     : existing.get("last_used_ts", 0.0),
         "marker"           : marker,
@@ -271,6 +278,9 @@ def _entry_from_record(record: dict[str, Any]) -> EmojiLibraryEntry:
         description     = record["description"],
         emotion_tags    = tuple(record["emotion_tags"]),
         marker          = record["marker"],
+        label           = record["label"],
+        usage           = record["usage"],
+        last_used_ts    = record["last_used_ts"],
         source_chat_ids = tuple(record["source_chat_ids"]),
         visible_to_all  = record["visibility"] == "global" and record["global_approved"],
     )
@@ -467,14 +477,16 @@ def import_external_emoji(
     *,
     image_bytes: bytes,
     suffix: str,
+    label: str,
     description: str,
     emotion_tags: tuple[str, ...],
+    usage: str,
     marker: str,
 ) -> bool:
     """把外部插件（xiaoqing_life）已校验的梗图放进表情库，全局可见；返回是否新增或更新。
 
-    按内容 sha256 幂等：同一张图重复导入什么都不改；已有的手动 / 自动收集条目不被覆盖。来源记成
-    ``life:<sha256>``，之后只能按这个来源删除。
+    ``label`` 是那边给这张图起的名字，``usage`` 是什么时候发。按内容 sha256 幂等：同一张图重复导入
+    什么都不改；已有的手动 / 自动收集条目不被覆盖。来源记成 ``life:<sha256>``，之后只能按这个来源删除。
     """
 
     sha    = hashlib.sha256(image_bytes).hexdigest()
@@ -505,7 +517,7 @@ def import_external_emoji(
             existing        = existing,
             source          = source,
             perceptual_hash = _average_hash(target),
-        ) | {"visibility": "global", "global_approved": True}
+        ) | {"label": label, "usage": usage, "visibility": "global", "global_approved": True}
         _save_index(context, payload)
         return True
 

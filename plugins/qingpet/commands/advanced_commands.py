@@ -232,7 +232,7 @@ def handle_use(user_id: str, group_id: int, args: str, db: Database) -> tuple[bo
 def handle_gift(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
     match = re.fullmatch(r"(\S+)\s+(\S+)(?:\s+([1-9]\d*))?", args.strip())
     if not match or not (target_user_id := parse_target_user(match.group(1))):
-        return False, "格式错误\n用法: /宠物 送礼 @用户标识 <道具名> [数量]"
+        return False, "格式错误\n用法: /宠物 送礼 @用户标识 <道具ID> [数量]"
 
     item_id     = match.group(2)
     amount_text = match.group(3)

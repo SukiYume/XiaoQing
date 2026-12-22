@@ -45,6 +45,8 @@ MAX_IMAGES      = 9
 MAX_IMAGE_BYTES = 30 * 1024 * 1024
 MAX_FILE_BYTES  = 100 * 1024 * 1024
 MAX_UPLOADS     = 5
+# 结果里没有话要说时她说的那一句。
+NOTHING_TO_ADD = "弄完了，没有要另外交代的"
 
 
 def classify_files(paths: list[str]) -> tuple[list[Path], list[Path], list[str]]:
@@ -85,7 +87,7 @@ def outcome_message(outcome: Outcome) -> tuple[list[dict[str, Any]], list[Path],
     """返回同一条消息里的文字与图片段、其中内嵌的图片，以及之后单独发送的语音、视频和文件。"""
 
     images, uploads, problems = classify_files(outcome.files)
-    body = outcome.text.strip() or "做完了，但没有可以说明的结果。"
+    body = outcome.text.strip() or NOTHING_TO_ADD
     if problems:
         body = f"{body}\n（{'；'.join(problems)}）"
     message = [text(body), *(image(str(path)) for path in images)]

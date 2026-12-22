@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from datetime import datetime
 from typing import Any
@@ -20,6 +20,7 @@ from core.sdk.ai import route_configured
 from core.sdk.delivery import CommandOutcome, ScheduledDelivery, command_result
 from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
+from core.sdk.persona import day_key
 from core.sdk.plugin_base import Segments, segments
 from core.sdk.router import resolve_context_subcommand
 from core.shared.lifecycle import BackgroundTasks
@@ -42,7 +43,6 @@ from .lifecycle import seed_interests
 from .planner import REST, WIND_DOWN, Decision, decide, watch_readiness
 from .session import SessionDeps, run_session
 from .sources.base import BoundedFetcher
-from .stats import day_key
 from .stores import WATCH_CALLS, LifeStore, roll_day, video_job_scopes
 from .travel import TRAVEL_ZONE, generate_travel_day
 from .video import AUTO_KEEP, VideoReader
@@ -51,7 +51,9 @@ from .wind_down import run_wind_down
 
 log = logging.getLogger(__name__)
 
-_RUNTIME_KEY  = "xiaoqing_life.runtime"
+_RUNTIME_KEY = "xiaoqing_life.runtime"
+# 向聊天插件要她一天的线下生活最多等多久（秒）：等不到就当那边什么都没有。
+_DAY_TIMEOUT  = 5.0
 _DISABLED_TIP = "网上生活没有开启：把 config.plugins.xiaoqing_life.enabled 设为 true 后再试。"
 
 
@@ -116,7 +118,11 @@ async def shutdown(context: PluginContextProtocol) -> None:
 # ───────────────────────────── 上网任务 ─────────────────────────────
 
 
-def _deps(context: Any, runtime: LifeRuntime, cfg: LifeConfig) -> SessionDeps:
+def _deps(
+    context: Any, runtime: LifeRuntime, cfg: LifeConfig, pursuits: Sequence[Mapping[str, str]]
+) -> SessionDeps:
+    """一次上网或整理的依赖；``pursuits`` 是她手头的事此刻的进展（``_offline_day`` 取来的），接在人设后面。"""
+
     async def complete(route: str, messages: list[dict[str, str]]) -> str:
         result = await context.capabilities.ai.complete(route, messages)
         return str(result.content)
@@ -140,7 +146,7 @@ def _deps(context: Any, runtime: LifeRuntime, cfg: LifeConfig) -> SessionDeps:
         complete      = complete,
         rng           = runtime.rng,
         now           = clock,
-        persona       = persona_bridge.persona_facts(context),
+        persona       = persona_bridge.persona_facts(context, pursuits),
         reasoning_ok  = route_configured(context, REASONING_ROUTE),
         activity_text = presence.activity,
         download      = memes_mod.download_image if can_see else None,
@@ -150,23 +156,42 @@ def _deps(context: Any, runtime: LifeRuntime, cfg: LifeConfig) -> SessionDeps:
     )
 
 
-async def _run_wind_down(context: Any, runtime: LifeRuntime, cfg: LifeConfig) -> None:
-    deps   = _deps(context, runtime, cfg)
-    moment = deps.now()
-    line   = digest_mod.moment_line(moment, deps.activity_text)
-    result = await run_wind_down(
+async def _offline_day(context: Any, day: str) -> dict[str, Any]:
+    """向聊天插件要她的线下生活（``chat.day``）：``day`` 这一天已经发生的小事 ``events``，和手头的事此刻的进展
+    ``pursuits``；聊天插件不在、超时或出错时两样都是空的。"""
+
+    service = context.capabilities.services.get("chat.day")
+    try:
+        if service is not None:
+            return dict(await asyncio.wait_for(service({"day": day}), timeout=_DAY_TIMEOUT))
+    except Exception as exc:
+        log.warning(LogEvent("chat_day.unavailable", error=exc))
+    return {"events": [], "pursuits": []}
+
+
+async def _run_wind_down(context: Any, runtime: LifeRuntime, cfg: LifeConfig, day: str) -> None:
+    """整理 ``day`` 这一天：今天，或补写的前一天。"""
+
+    offline = await _offline_day(context, day)
+    deps    = _deps(context, runtime, cfg, offline["pursuits"])
+    moment  = deps.now()
+    line    = digest_mod.moment_line(moment, deps.activity_text)
+    result  = await run_wind_down(
         runtime.store,
         cfg,
         moment,
         deps.complete,
+        day          = day,
         persona      = deps.persona,
         moment_line  = line,
         reasoning_ok = deps.reasoning_ok,
+        happened     = offline["events"],
     )
     log.log(
         logging.WARNING if result.status == "failed" else logging.INFO,
         LogEvent(
             "wind_down",
+            day         = day,
             status      = result.status,
             reason_code = result.reason or None,
             diary       = result.diary,
@@ -185,9 +210,11 @@ async def _run_guarded(
 ) -> None:
     try:
         if decision.choice == WIND_DOWN:
-            await _run_wind_down(context, runtime, cfg)
+            await _run_wind_down(context, runtime, cfg, decision.params["day"])
         else:
-            await run_session(runtime.store, cfg, decision, _deps(context, runtime, cfg))
+            offline = await _offline_day(context, day_key(runtime.clock(context)))
+            deps    = _deps(context, runtime, cfg, offline["pursuits"])
+            await run_session(runtime.store, cfg, decision, deps)
             await _remind_login(context, runtime)
     except Exception as exc:
         log.warning(LogEvent("session.crashed", error=exc))
@@ -261,7 +288,9 @@ async def scheduled_travel(context: PluginContextProtocol) -> list[ScheduledDeli
     if runtime.closing or (runtime.travel_task is not None and not runtime.travel_task.done()):
         return []
     day                 = runtime.clock(context).astimezone(TRAVEL_ZONE).date()
-    runtime.travel_task = runtime.spawn(generate_travel_day(context, day))
+    journal             = reversed(runtime.store.journal)
+    diary               = next((j["text"] for j in journal if j["kind"] == "diary"), "")
+    runtime.travel_task = runtime.spawn(generate_travel_day(context, day, diary))
     return []
 
 
@@ -313,9 +342,7 @@ async def turn_context(
             if turn_context_mod.wants_plans(text)
             else []
         )
-        ready = watch_readiness(
-            cfg, store.state, store.episodes, moment, presence, running=runtime.running
-        )
+        ready = watch_readiness(cfg, store.state, moment, presence, running=runtime.running)
         response, dirty = turn_context_mod.turn_context(
             store, cfg, payload, moment, runtime.rng, slots, ready=ready, activity=presence.activity
         )
@@ -457,7 +484,8 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     if action == "run":
         return (await _run_command(context)).segments()
     if action == "watch":
-        deps = _deps(context, runtime, cfg)
+        offline = await _offline_day(context, day_key(moment))
+        deps    = _deps(context, runtime, cfg, offline["pursuits"])
         return await video_commands.command(
             context, runtime, cfg, rest, request.user_id, request.group_id, deps
         )

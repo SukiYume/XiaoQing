@@ -81,6 +81,51 @@ async def test_chat_and_web_create_the_same_item(entries, command, body):
     assert from_chat == from_web
 
 
+async def test_ledger_without_a_category_takes_the_one_most_used_for_its_summary(entries, db):
+    """没写分类的账目沿用本人同方向、同摘要账目里用得最多的分类；没有这样的账目才用推测的分类。"""
+
+    send, web, rows = entries
+
+    def category():
+        return rows()[-1]["ledger_category"]
+
+    for date, used in (("2031-06-01", "交通"), ("2031-06-02", "交通"), ("2031-06-10", "服务")):
+        await send(f"ledger quick 30 洗车 cat:{used} date:{date}")
+    await send("ledger quick 30 洗车")
+    assert category() == "交通", "两笔对一笔，最近一笔的分类不算数"
+    web("POST", "/items", {"type": "ledger", "title": "洗车", "amount": 30})
+    assert category() == "交通"
+    await send('ledger record {"amount_cents": 3000, "title": "洗车"}')
+    assert category() == "交通"
+    await send("ledger quick 30 洗车 guess:娱乐")
+    assert category() == "交通", "有历史时不用推测的分类"
+    await send("ledger quick 30 洗车 cat:购物")
+    assert category() == "购物", "指定的分类照写"
+
+    # 别人的账目、另一个方向的账目都不算；没有历史时用推测的分类，推测也没有就是“其他”。
+    await send("ledger quick 30 洗车", owner=2002)
+    assert category() == "其他"
+    await send("ledger quick 30 洗车 guess:保养", owner=2002)
+    assert category() == "保养", "记成“其他”的旧账不算历史"
+    await send("ledger quick 30 洗车 in guess:报销")
+    assert category() == "报销"
+    await send(
+        'ledger record {"amount_cents": 1500, "title": "加班餐", "category_guess": "餐饮类支出"}'
+    )
+    assert category() == "餐饮"
+
+    # 次数相同时取账目日期最近的一笔，和记账先后无关；删掉的账目不再算。
+    await send("ledger quick 99 年费 cat:娱乐 date:2031-06-05")
+    await send("ledger quick 99 年费 cat:服务 date:2031-06-01")
+    await send("ledger quick 99 年费")
+    assert category() == "娱乐"
+    for item in db.get_all_items(OWNER, {"type": "ledger"}):
+        if item.title == "年费" and item.ledger_category == "娱乐":
+            await send(f"ledger delete {item.id}")
+    await send("ledger quick 99 年费")
+    assert category() == "服务"
+
+
 async def test_late_evening_task_is_planned_for_tomorrow_and_the_form_shows_it(entries):
     send, web, rows = entries
     await send("todo add 交报告")

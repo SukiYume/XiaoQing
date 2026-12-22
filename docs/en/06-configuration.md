@@ -330,11 +330,11 @@ The process loads plugin code and manifests at startup.
 
 ### User scheduled tasks
 
-When someone asks XiaoQing in a private chat to do something later, the task is saved in `data_root/user_schedules.json`. See [User scheduled tasks](03-plugin-development.md#user-scheduled-tasks). Change `user_schedules` to adjust how many tasks each person can have or how often tasks can run. Anything you leave out uses its default. If you add other fields, use the wrong type, or go out of range, validation fails.
+When someone asks XiaoQing in a private chat or a group to do something later, the task is saved in `data_root/user_schedules.json`. See [User scheduled tasks](03-plugin-development.md#user-scheduled-tasks). Change `user_schedules` to adjust how many tasks each person can have or how often tasks can run. Anything you leave out uses its default. If you add other fields, use the wrong type, or go out of range, validation fails.
 
 | Field | Type | Default and range | Description |
 |---|---|---|---|
-| `user_schedules.max_per_user` | integer | `10`, `1..100` | The most tasks one person can have at once, including runs that a task schedules for itself |
+| `user_schedules.max_per_user` | integer | `10`, `1..100` | The most tasks one person can have at once. Tasks from their private chat and from every group count together, and so do runs that a task schedules for itself |
 | `user_schedules.min_interval_minutes` | number | `10`, `1..10080` | How many minutes ahead a one-time task must be. Repeating tasks also need at least this long between two runs |
 | `user_schedules.max_runs_per_day` | integer | `100`, `1..10000` | The most runs per day for everyone combined, based on the configured timezone. Once the limit is reached, a repeating task skips that run. A one-time task waits for the next time tasks are put back on the schedule |
 | `user_schedules.catch_up_hours` | number | `12`, `0..168` | If XiaoQing was down when a run was due, it catches up the run when it recovers within this many hours. Older runs are not caught up. Tasks are put back on the schedule at startup |
@@ -518,7 +518,7 @@ A provider is a service that hosts a model API. Change these fields to use anoth
 | Field | Type | Default | Rule |
 |---|---|---|---|
 | `api_base` | absolute HTTP(S) URL | required | Include the full scheme and host. Do not include credentials, a query, or a fragment |
-| `endpoint_path` | absolute URL path | `/chat/completions` | Must start with `/` and have no query or fragment. Speech transcription always uses `<api_base>/audio/transcriptions` |
+| `endpoint_path` | absolute URL path | `/chat/completions` | Must start with `/` and have no query or fragment. Speech transcription always uses `<api_base>/audio/transcriptions`, and embedding requests always use `<api_base>/embeddings` |
 | `proxy` | absolute HTTP(S) URL or empty string | `""` | An optional proxy used only for this provider |
 | `max_tokens_field` | `max_tokens` or `max_completion_tokens` | `max_tokens` | The field this API uses for the output token limit. Current OpenAI models accept only `max_completion_tokens`. Always use `max_tokens` in routes. Core changes it to this field when it sends a request |
 
@@ -530,7 +530,7 @@ Under `models`, name each model you want to use. Follow the upstream API's docum
 |---|---|---|
 | `provider` | string | Required. A name from `ai.providers` |
 | `model` | string | Upstream model name. Defaults to the profile name |
-| `modalities` | string[] | Defaults to `["text"]`. Declare a nonempty list of `text`, `image` or `audio` for other inputs |
+| `modalities` | string[] | Defaults to `["text"]`. Declare a nonempty list of `text`, `image`, `audio` or `embedding` for other inputs. A model that only computes embeddings declares `["embedding"]`, such as `"text-embedding-3-small": {"provider": "openai", "modalities": ["embedding"]}` in the example configuration |
 | `request_defaults` | object | Extra fields sent with every request to this model, such as one that turns off thinking. Do not put `model`, `messages`, `stream`, `temperature`, `top_p`, `max_tokens`, `tools`, or `tool_choice` here |
 | `fixed_sampling` | boolean | Defaults to `false`. Set this to `true` if the model uses fixed sampling and does not accept `temperature` / `top_p`. Core will not send either field |
 
@@ -574,6 +574,7 @@ Plugins set their defaults in code with `declare_route_defaults`. The bundled pl
 | `xiaoqing_chat.chat` | Replies | 0.8 / 0.6 | 768 | 15 / 60 | 1 |
 | `xiaoqing_chat.reasoning` | Replies with numbers or formulas, life-record extraction, learning expressions and slang, small daily events | 0.6 / 0.9 | 2048 | 15 / 45 | 1 |
 | `xiaoqing_chat.vision` | Image reading | 0.2 / 0.9 | 800 | 20 / 60 | 1 |
+| `xiaoqing_chat.embedding` | Embeddings for the expressions learned from group members. Optional: without it, chat picks expressions by word overlap | — / — | — | 10 / 20 | 1 |
 | `xiaoqing_agent.agent` | Task execution | 0.2 / — | — | 180 / 600 | 1 |
 | `xiaoqing_agent.triage` | Triage | 0.1 / — | — | 15 / 20 | 1 |
 | `xiaoqing_agent.vision` | `read_image` on local images | 0.2 / — | 800 | 20 / 60 | 1 |
@@ -613,6 +614,8 @@ AI Service first calls the first model in the route that has an API key. The err
 | `model_unavailable` | No | Yes |
 | `request_timeout`, `conflict` | Yes, up to `max_retry` times | No. Add the type to `fallback_on` if you want this |
 | Authentication, permission, request-parameter, and configuration errors | No | No. The error goes straight to the plugin that made the call |
+
+An upstream 404 (no such model) or 402 (the account is out of credit) counts as `model_unavailable`: the model can't be used right now and retrying won't help, so the service moves straight to the next model.
 
 `total_timeout_seconds` covers the whole model chain, including waits between retries and calls to backup models. When it runs out, the call fails with `route_timeout`.
 
@@ -738,7 +741,7 @@ This table lists the plugins that need configuration, and where their fields, de
 
 | Plugin | What to configure | Where it is described |
 |---|---|---|
-| `xiaoqing_chat` | The `chat`, `reasoning`, and `vision` entries of `ai.routes`, and optionally `ai.model_aliases` | [Model routes (Chinese)](../../plugins/xiaoqing_chat/README.md#2-配置模型路由), [behavior settings (Chinese)](../../plugins/xiaoqing_chat/README.md#行为配置) |
+| `xiaoqing_chat` | The `chat`, `reasoning`, and `vision` entries of `ai.routes`, and optionally `embedding` and `ai.model_aliases` | [Model routes (Chinese)](../../plugins/xiaoqing_chat/README.md#2-配置模型路由), [behavior settings (Chinese)](../../plugins/xiaoqing_chat/README.md#行为配置) |
 | `xiaoqing_agent` | Set `enabled` to `true` and set `ai.routes.agent` (the model must support tool calls). `vision` and `triage` are optional | [XiaoQing Agent (Chinese)](../../plugins/xiaoqing_agent/README.md#开启) |
 | `xiaoqing_life` | Set `enabled` to `true` and set `ai.routes.reasoning`. `vision` and `transcription` are optional. The observatory port is `web_port` | [XiaoQing Life (Chinese)](../../plugins/xiaoqing_life/README.md#配置字段), [observatory (Chinese)](../../plugins/xiaoqing_life/README.md#小青观测站) |
 | `xiaoqing_memory` | On by default. Set `ai.routes.reasoning` to consolidate memory at night | [XiaoQing Memory (Chinese)](../../plugins/xiaoqing_memory/README.md#配置字段) |

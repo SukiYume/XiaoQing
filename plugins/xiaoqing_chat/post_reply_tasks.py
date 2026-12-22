@@ -1,19 +1,14 @@
-"""调度回复成功后的表达学习、未完话头结算和生活记录任务。
+"""调度回复成功后的记忆取用与未完话头的结算和生活记录任务。
 
 关于人和群的长期记忆由统一记忆从事件日志里每晚整理，不在这里提取。
 """
 
 from __future__ import annotations
 
-import logging
 import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from core.shared.log import LogEvent
-
-from .constants import EXPRESSION_LEARN_MIN_INTERVAL, EXPRESSION_LEARN_MIN_MESSAGES
-from .expression.bw_message_recorder import extract_and_learn
 from .life.extract import extract_life_records
 from .life.open_loops import mentions as reply_mentions_loop
 from .memory import client as memory_client
@@ -23,8 +18,6 @@ from .task_scheduler import spawn_bg_task
 
 if TYPE_CHECKING:
     from .reply_payload import SmalltalkTurn
-
-log = logging.getLogger(__name__)
 
 
 def spawn_life_extraction(
@@ -65,72 +58,47 @@ def spawn_life_extraction(
     )
 
 
-async def _settle_surfaced_open_loop(turn: SmalltalkTurn, history: Sequence[Any]) -> None:
-    """这一轮提示过的未完话头：真的问出口了就记为已问，对方答过的那一轮之后结束。"""
+async def _settle_memory(turn: SmalltalkTurn, history: Sequence[Any]) -> None:
+    """回复发出后结算这一轮用过的记忆：取用过的笔记记一次使用；提示过的未完话头真的问出口了就记为
+    已问，对方答过的那一轮之后结束。"""
 
-    if turn.open_loop is None or not history:
-        return
-    loop, mode = turn.open_loop
-    if mode == "review":
-        op = {"op": "close", "id": loop.loop_id, "status": "done"}
-    elif reply_mentions_loop(render_stored_message(history[-1]), loop):
-        op = {
-            "op"  : "update",
-            "id"  : loop.loop_id,
-            "data": {"loop": "asked", "asked_at": time.time()},
-        }
-    else:
-        # 换了说法问的，由随后的生活记录抽取认出并记为已问。
-        op = {"op": "update", "id": loop.loop_id, "data": {"surfaced": loop.surfaced + 1}}
-    hctx = turn.hctx
-    await memory_client.push_pending(
-        hctx.context, hctx.state, hctx.chat_id, bot_name=hctx.bot_name, ops=[op]
-    )
+    ops: list[dict[str, Any]] = []
+    if turn.recalled_notes:
+        ops.append(memory_client.use_op(turn.recalled_notes))
+    if turn.open_loop is not None and history:
+        loop, mode = turn.open_loop
+        if mode == "review":
+            ops.append({"op": "close", "id": loop.loop_id, "status": "done"})
+        elif reply_mentions_loop(render_stored_message(history[-1]), loop):
+            asked = {"loop": "asked", "asked_at": time.time()}
+            ops.append({"op": "update", "id": loop.loop_id, "data": asked})
+        else:
+            # 换了说法问的，由随后的生活记录抽取认出并记为已问。
+            ops.append(
+                {"op": "update", "id": loop.loop_id, "data": {"surfaced": loop.surfaced + 1}}
+            )
+    if ops:
+        hctx = turn.hctx
+        await memory_client.push_pending(
+            hctx.context, hctx.state, hctx.chat_id, bot_name=hctx.bot_name, ops=ops
+        )
 
 
 async def spawn_post_reply_tasks(turn: SmalltalkTurn, history_snapshot: list[Any]) -> None:
-    """回复发送后启动表达学习、话头结算和生活记录抽取。"""
-    hctx     = turn.hctx
-    context  = hctx.context
-    runtime  = hctx.runtime
-    state    = hctx.state
-    chat_id  = hctx.chat_id
-    bot_name = hctx.bot_name
-    secrets  = hctx.secrets
-    if not session_is_current(context.data_dir, chat_id, turn.session_generation):
+    """回复发送后结算话头和记忆取用，启动生活记录抽取。"""
+    hctx = turn.hctx
+    if not session_is_current(hctx.data_dir, hctx.chat_id, turn.session_generation):
         return
 
-    # 锁外调度后台任务（不阻塞其他请求）
-    if runtime.cfg.expression.enable_expression_learning:
-        spawn_bg_task(
-            context,
-            extract_and_learn(
-                secrets              = secrets,
-                bot_name             = bot_name,
-                chat_id              = chat_id,
-                memory_store         = state.memory_store,
-                expr_store           = state.bw_expr_store,
-                jargon_store         = state.bw_jargon_store,
-                recorder             = state.bw_recorder,
-                personality          = runtime.cfg.personality,
-                min_interval_seconds = EXPRESSION_LEARN_MIN_INTERVAL,
-                min_messages         = EXPRESSION_LEARN_MIN_MESSAGES,
-                max_store            = runtime.cfg.expression.max_store,
-                llm                  = runtime.cfg.llm_config("reasoning"),
-            ),
-            name=f"expression_learn:{chat_id}",
-        )
-        log.info(LogEvent("smalltalk.expression_learn.spawn", chat_id=chat_id))
-
-    await _settle_surfaced_open_loop(turn, history_snapshot)
+    await _settle_memory(turn, history_snapshot)
     if history_snapshot and history_snapshot[-1].role == "assistant":
         spawn_life_extraction(
-            context,
-            runtime,
-            state,
-            chat_id  = chat_id,
-            bot_name = bot_name,
-            secrets  = secrets,
+            hctx.context,
+            hctx.runtime,
+            hctx.state,
+            chat_id  = hctx.chat_id,
+            bot_name = hctx.bot_name,
+            secrets  = hctx.secrets,
             history  = history_snapshot,
             source   = "chat",
         )

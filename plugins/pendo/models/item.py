@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any
 
+from ..config import PendoConfig
 from ..utils.identifiers import new_internal_id, public_id
 from ..utils.time_utils import utc_now_iso
 
@@ -144,7 +145,7 @@ class LedgerItem(Item):
     amount          : float      = 0.0  # 金额（元）镜像：写入前由 utils.validators 按 amount_cents 换算
     amount_cents    : int        = 0  # 金额（分，正整数，账本计算主字段）
     transaction_type: str        = "expense"  # expense | income
-    ledger_category : str        = "其他"  # 账目分类（餐饮、交通等）
+    ledger_category : str        = PendoConfig.DEFAULT_LEDGER_CATEGORY  # 账目分类（餐饮、交通等）
     ledger_date     : str | None = None  # 账目日期 YYYY-MM-DD
 
 

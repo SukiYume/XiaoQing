@@ -145,9 +145,9 @@ sequenceDiagram
 
 处理器返回 `CommandMessage`。`main.handle(request, context)` 把业务结果转成带 `CommandOutcome` 的消息段。成功创建记录时，`record_id` 取自处理器返回的 `item_id`。Pendo 提供业务错误的公开说明，Core 为意外错误记录诊断和请求号。
 
-快捷命令 `/日程`、`/待办` 和 `/日记` 使用 `TRIGGER_SUBCOMMAND_MAP` 找到对应模块。例如，`/待办 list` 会转换为 `todo list`。用户再次发送明确的 `/pendo` 或快捷命令时，`handle()` 会先结束正在进行的 Pendo 会话。
+快捷命令 `/日程`、`/待办` 和 `/日记` 是 `plugin.json` 里 `event`、`todo`、`diary` 三个节点声明的快捷词（`shortcuts`）。Core 匹配到快捷词时，把到这个节点的路径补在参数前面再交给 `handle()`，所以 `/待办 list` 和 `/pendo todo list` 走同一个节点，子命令、别名和 `effect` 只声明一份：`/待办 list` 是查询、`/待办 delete` 是删除。用户再次发送明确的 `/pendo` 或快捷命令时，`handle()` 会先结束正在进行的 Pendo 会话，哪些词算快捷命令从命令目录里读。
 
-帮助文本集中在 `core/router.py` 的 `HELP_MAP`，`confirm` 和 `snooze` 共用 `reminder` 一节，`undo` 在 `common` 一节。日程、待办、笔记、日记和账本几节在标题下列出 `plugin.json` 里这条命令的别名。`/pendo help <模块> <操作>` 直接读取命令目录里该节点的用法和示例。
+帮助文本集中在 `core/router.py` 的 `HELP_MAP`，`confirm` 和 `snooze` 共用 `reminder` 一节，`undo` 在 `common` 一节。日程、待办、笔记、日记和账本几节在标题下列出 `plugin.json` 里这条命令的别名，声明了快捷词的再列出快捷入口。`/pendo help <模块> <操作>` 直接读取命令目录里该节点的用法和示例。
 
 ## Session 流程
 
@@ -184,7 +184,8 @@ sequenceDiagram
 - 待办没写计划日期时默认当天，用户时区 20:00 起默认第二天。明确写成空值表示还没安排。
 - 日记没写心情时按本地规则判断。聊天里用户允许把日记交给 AI 时，`DiaryHandler` 先请模型判断，失败时退到本地规则。
 - 只改日程的开始时间时，保持时长和提前提醒。
-- 账目的方向和分类独立编辑。修改金额时，整数分和元值在同一次写入中更新。
+- 新建账目没写分类时，沿用所有者同方向、同摘要（`title` 完全相同）的账目里用得最多的分类，记成“其他”的不算，次数相同取账目日期最近的一笔用的，由 `Database.usual_ledger_category` 查询。没有这样的账目时，取调用方随账目字段另带的 `category_guess`（聊天命令的 `guess:`，不入库），也没有就记为“其他”。
+- 账目的方向和分类独立编辑，清空分类记为“其他”。修改金额时，整数分和元值在同一次写入中更新。
 - 修改笔记的关联时，只核对新加的条目。引用过已删除条目的笔记仍能编辑。
 
 ## 业务处理器

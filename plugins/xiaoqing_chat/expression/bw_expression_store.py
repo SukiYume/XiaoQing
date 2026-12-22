@@ -12,15 +12,22 @@ from .baseline_store import BaselineMergeStore
 
 @dataclass
 class ExpressionRecord:
-    expression_id   : str
-    chat_id         : str
-    situation       : str
-    style           : str
-    content_list    : list[str] = field(default_factory=list)
+    """一个会话里学到的一句群友说法。"""
+
+    expression_id: str
+    chat_id      : str
+    # 群友原话里的一小段，逐字照录。
+    phrase: str
+    # 这句话在什么时候说。
+    situation: str
+    # 群友说过这句话的条数。
     count           : int = 1
     last_active_time: float = field(default_factory=lambda: time.time())
-    checked         : bool = False
-    rejected        : bool = False
+    # 审核通过才会给她参考；被否决的留着，同一句不再学。
+    checked : bool = False
+    rejected: bool = False
+    # 审核通过后算出的语义向量（``pack_vector`` 的结果）；还没算出来时为空，取用时这一句只看字面。
+    vector: str = ""
 
 
 class ExpressionSnapshot(list[ExpressionRecord]):
@@ -43,13 +50,13 @@ class ExpressionStore(BaselineMergeStore[ExpressionRecord]):
         return ExpressionRecord(
             expression_id    = item["expression_id"],
             chat_id          = item["chat_id"],
+            phrase           = item["phrase"],
             situation        = item["situation"],
-            style            = item["style"],
-            content_list     = item["content_list"],
             count            = item["count"],
             last_active_time = item["last_active_time"],
             checked          = item["checked"],
             rejected         = item["rejected"],
+            vector           = item["vector"],
         )
 
     def load(self) -> ExpressionSnapshot:
@@ -71,27 +78,14 @@ class ExpressionStore(BaselineMergeStore[ExpressionRecord]):
         baseline: ExpressionRecord | None,
         desired: ExpressionRecord,
     ) -> ExpressionRecord:
-        if latest is None:
+        # 两者都为空是新记录。键是随机编号，磁盘上已有而这次读到时没有的同一条不会出现。
+        if latest is None or baseline is None:
             return deepcopy(desired)
-        merged = deepcopy(latest)
-        original_count = baseline.count if baseline is not None else 0
-        merged.count = max(0, latest.count + (desired.count - original_count))
-        original_content = baseline.content_list if baseline is not None else []
-        removed = set(original_content) - set(desired.content_list)
-        additions = [item for item in desired.content_list if item not in original_content]
-        merged.content_list = [item for item in latest.content_list if item not in removed]
-        merged.content_list.extend(item for item in additions if item not in merged.content_list)
-        for field_name in (
-            "chat_id",
-            "situation",
-            "style",
-            "last_active_time",
-            "checked",
-            "rejected",
-        ):
-            original      = getattr(baseline, field_name) if baseline is not None else None
+        merged       = deepcopy(latest)
+        merged.count = latest.count + desired.count - baseline.count
+        for field_name in ("situation", "last_active_time", "checked", "rejected", "vector"):
             desired_value = getattr(desired, field_name)
-            if baseline is None or desired_value != original:
+            if desired_value != getattr(baseline, field_name):
                 setattr(merged, field_name, desired_value)
         return merged
 

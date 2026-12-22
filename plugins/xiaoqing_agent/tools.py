@@ -23,9 +23,10 @@ from core.sdk.router import (
     CommandInvocation,
     command_access,
     resolve_catalog_invocation,
+    resolve_command_text,
 )
 from core.shared.process_tree import ProcessResult, run_process
-from core.shared.text import head_tail_preview
+from core.shared.text import MIN_REDACT_CHARS, head_tail_preview
 
 from . import receipts
 from .approvals import (
@@ -141,6 +142,9 @@ class ToolEnv:
     fenced: dict[str, str] = field(default_factory=dict)
     # 无人值守的这一轮又让自己过一阵醒来接着做：这一轮结束时不打扰发起人。
     woke_later: bool = False
+    # 本任务执行过的带凭据命令（清单里 ``secret_args``）的凭据（``secret_values``）：任务结束时从办事
+    # 记录、聊天记录和统一记忆里隐去（``runtime.AgentRuntime._redact_turn``）。
+    secrets: set[str] = field(default_factory=set)
 
     def remaining(self) -> float:
         return self.deadline - time.monotonic()
@@ -699,6 +703,20 @@ def catalog_lines(context: Any, query: str, *, include_unavailable: bool = False
     return lines
 
 
+def service_contract(context: Any, plugin: str) -> list[str]:
+    """一个服务交给模型的整份命令说明：它列给 agent 的每个入口各自的目录行。
+
+    分流选定服务时放进系统提示，没选定的服务第一次写入时随回报交给模型；两处是同一份，不截断。
+    """
+
+    return [
+        line
+        for root in context.get_command_catalog()
+        if root.list_in_agent and root.plugin == plugin
+        for line in catalog_lines(context, root.name)
+    ]
+
+
 async def _xiaoqing_commands(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     query = string_arg(args, "query", required=False)
     page = args.get("page", 1)
@@ -865,11 +883,17 @@ async def _xiaoqing_command(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
 async def hold_for_approval(
     env: ToolEnv, name: str, args: dict[str, Any], *, code: str = "", effect: str | None = None
 ) -> ToolResult:
-    """没有人在场时不执行这次调用，原样记成待批准项，随这次的结果发给发起人。"""
+    """没有人在场时不执行这次调用：私聊里排的任务原样记成待批准项，随这次的结果发给发起人；
+    群里排的任务不记（待批准项只能由他在私聊里当面决定，按私聊的身份执行），回复里请他本人在群里说。"""
 
     unattended = env.task.unattended
     assert unattended is not None
     env.unresolved_commands[call_key(name, args)] = "incomplete"
+    if not env.task.chat.is_private:
+        return _halted(
+            "没有执行：现在没有人在场，群里的定时任务只做查询和提醒，这一步要发起人本人在群里说了才做。"
+            "接着做不依赖它的事，交代时说清这一步等他本人来说。"
+        )
     known = next((item for item in env.held if (item.name, item.args) == (name, args)), None)
     if known is not None:
         return _halted(f"没有执行：这一步已经记成待批准项 [{known.approval_id}]。")
@@ -980,14 +1004,30 @@ def resolve_command(
 ) -> tuple[CommandCatalogNode, CommandInvocation] | None:
     """按命令目录解析一条命令：返回顶层入口与具体调用；不是已知入口时为 ``None``。"""
 
-    tokens = command.strip().lstrip("/").split(maxsplit=1)
-    if not tokens:
-        return None
-    scope = tokens[0].casefold()
-    for root in context.get_command_catalog():
-        if scope in _names(root):
-            return root, resolve_catalog_invocation(root, tokens[1] if len(tokens) > 1 else "")
-    return None
+    invocation = resolve_command_text(context.get_command_catalog(), command.strip().lstrip("/"))
+    return None if invocation is None else (invocation.root, invocation)
+
+
+def secret_values(arguments: str, start: int) -> set[str]:
+    """带凭据命令的参数里要从记录中隐去的文字；``start`` 是清单里的 ``secret_args``。
+
+    凭据是第 ``start`` 个参数（空白分隔，从 1 数）起到行尾的原文，前面的参数（比如配置路径）不算。
+    外面包着一对引号时，引号里面的也算一份；每一份另带它在 JSON 字符串里的转义写法，工具调用的参数是
+    JSON 文本，引号和反斜杠在那里是转义过的。短于 ``MIN_REDACT_CHARS`` 的不算。
+    """
+
+    parts = arguments.split(maxsplit=start - 1)
+    if len(parts) < start:
+        return set()
+    value = parts[-1]
+    forms = {value}
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        forms.add(value[1:-1])
+    for form in tuple(forms):
+        forms.update(
+            json.dumps(form, ensure_ascii=ascii_only)[1:-1] for ascii_only in (True, False)
+        )
+    return {form for form in forms if len(form) >= MIN_REDACT_CHARS}
 
 
 _NUMERIC_TOKEN_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
@@ -1038,6 +1078,24 @@ def _corrected_write(env: ToolEnv, write_key: str, retry_of: str) -> str:
     return matches[0] if len(matches) == 1 else write_key
 
 
+def _contract_first(env: ToolEnv, scope: str) -> ToolResult | None:
+    """还没看过说明的服务第一次写入：这次不执行，把整份说明交回模型，省掉“被拒 → 再查用法”的那一轮；
+    之后这个服务可以直接用。看过说明的服务，和没有列给 agent 的入口、没有说明可给的服务，返回 ``None``。"""
+
+    if scope in env.selected_plugins:
+        return None
+    env.selected_plugins.add(scope)
+    env.catalog_plugins.add(scope)
+    usage = service_contract(env.context, scope)
+    if not usage:
+        return None
+    return ToolResult(
+        f"没有执行：上下文里还没有 {scope} 服务的命令说明。说明如下，按它核对参数后直接执行。\n\n"
+        + "\n\n".join(usage),
+        state="error",
+    )
+
+
 async def _run_xiaoqing_command(
     env: ToolEnv,
     command: str,
@@ -1073,6 +1131,14 @@ async def _run_xiaoqing_command(
         if command_access(node, env.context.principal):
             env.unresolved_commands[command_key] = "blocked"
             return ToolResult("当前身份或会话场景不能使用这条命令。", state="blocked")
+        if node.secret_args is not None:
+            if unattended is not None:
+                # 待批准项要把命令原文存下来等他回答：带凭据的命令不存。
+                env.unresolved_commands[command_key] = "blocked"
+                return _halted(
+                    "没有执行：这条命令的参数带凭据，没有人在场时不执行，也不记成待批准项。"
+                )
+            env.secrets.update(secret_values(invocation.arguments, node.secret_args))
         if unattended is not None and not runs_unattended(
             node.effect, node.code, command, unattended.exempt
         ):
@@ -1080,17 +1146,9 @@ async def _run_xiaoqing_command(
                 env, "xiaoqing_command", {"command": command}, code=node.code, effect=node.effect
             )
         if node.effect in WRITE_EFFECTS:
-            if not is_help and scope not in env.selected_plugins:
-                # 还没看过说明的服务：查询直接执行（写错了插件自己会报）；写入先把说明交给模型，
-                # 省掉“被拒 → 再查用法”的那一轮。说明给过之后这个服务就可以直接用。
-                env.selected_plugins.add(scope)
-                env.catalog_plugins.add(scope)
-                usage = "\n\n".join(catalog_lines(env.context, root.name))
-                return ToolResult(
-                    f"没有执行：上下文里还没有 {scope} 服务的命令说明。说明如下，按它核对参数后直接执行。\n\n"
-                    + truncate(usage, env.config.max_tool_output_chars),
-                    state="error",
-                )
+            briefing = None if is_help else _contract_first(env, scope)
+            if briefing is not None:
+                return briefing
             write_key = canonical
             if command_key == canonical:
                 command_key = _corrected_write(env, write_key, retry_of)
@@ -1101,16 +1159,13 @@ async def _run_xiaoqing_command(
             "没有再执行。",
             state="blocked",
         )
-    runner = env.context.capabilities.command_runner
-    if runner is None:
-        raise ToolError("命令能力不可用")
     env.task.activity = f"执行 {command.split()[0][:30]}"
     # 每次调用一个独立的操作标识：插件按它防重复结算时，同一任务里两次独立调用不会被当成一次。
     env.command_counter += 1
     # 发起人本人在这个会话里的原话交给插件，由插件核对写入的字段和数量确实出自原话。
     if write_key:
         env.unresolved_commands.setdefault(command_key, "error")
-    result = await runner(
+    result = await env.context.capabilities.command_runner(
         command,
         sender_name   = env.task.sender,
         operation_id  = f"{env.task.task_id}-{env.command_counter}",
@@ -1460,6 +1515,7 @@ def build_tools(env: ToolEnv) -> dict[str, Tool]:
 
     执行代码、读写本机文件（``local_tools``）、SSH 与 Codex 都由 Core 只签发给 Bot 管理员，
     和 ``/shell``、``/ssh``、``/codex`` 同权限，每次调用复核；XiaoQing 命令照常按各自的权限执行。
+    命令工具总在：agent 的每个入口都以用户主体运行，Core 对用户主体都签发 ``command_runner``。
     """
 
     tools: dict[str, Tool] = {}
@@ -1518,8 +1574,7 @@ def build_tools(env: ToolEnv) -> dict[str, Tool]:
             "seconds",
             seconds="number",
         )
-    if capabilities.command_runner is not None:
-        _command_tools(add)
+    _command_tools(add)
     _service_tools(env, add)
     return tools
 

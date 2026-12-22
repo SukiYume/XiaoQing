@@ -9,7 +9,7 @@
         {
             "name": "paper",
             "triggers": ["paper"],
-            "help": "SciX（NASA ADS 的继任服务）论文检索、文献调研与个人文献资料。search/author/abstract/stats/journal/cite/cite-network/related/summarize/daily/ref_add 需要已配置 SciX Token；note/writing/topics/deadline/refs/me 使用本地个人资料。具体用法可直接查 /help paper 子命令。",
+            "help": "SciX（NASA ADS 的继任服务）论文检索、文献调研与个人文献资料。search <检索式> 检索，author <作者> 查作者，abstract <论文标识> 取摘要原文，summarize 写中文摘要，stats 统计命中分布，journal 查期刊缩写，cite 导出引用，cite-network 看引用网络，related 找相近论文；论文标识可用 Bibcode、arXiv ID、DOI 或链接。note、writing、topics、deadline、refs、ref_add、me、daily 是本人的笔记、写作想法、研究兴趣、截稿日期、文献库、作者身份和每日推荐，仅私聊。",
             "usage": "/paper <子命令> [参数]",
             "effect": "read",
             "examples": ["/paper search abs:\"fast radio burst\" year:2023-2025", "/paper topics"],

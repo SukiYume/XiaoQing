@@ -1,7 +1,9 @@
-"""校验控制字符、清洗并截断外部文本，核对原文摘录。"""
+"""校验控制字符、清洗并截断外部文本，核对原文摘录，隐去记录里的凭据。"""
 
 import math
 import re
+from collections.abc import Collection
+from typing import Any
 
 _EXTERNAL_ANSI_PATTERN = re.compile(r"(?:\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~])")
 # 与 ``has_control_characters(allow_formatting_whitespace=True, include_c1=True)`` 判定的是
@@ -98,3 +100,25 @@ def quote_in(quote: object, source: object) -> bool:
 
     needle = _WHITESPACE_PATTERN.sub("", str(quote or ""))
     return bool(needle) and needle in _WHITESPACE_PATTERN.sub("", str(source or ""))
+
+
+# 记录里被隐去的凭据留下的标记；短于 MIN_REDACT_CHARS 的值不隐去，换掉会把记录里的普通文字一起换掉。
+REDACTED         = "〔已隐去〕"
+MIN_REDACT_CHARS = 6
+
+
+def redact(value: Any, secrets: Collection[str]) -> Any:
+    """把 ``value``（字符串，或嵌套着字符串的列表、元组、字典）里出现的每个 ``secrets`` 换成 ``REDACTED``。
+
+    先换长的：一个值包含另一个时不会只换掉里面那一段。字典的键不动；其他类型原样返回。
+    """
+
+    if isinstance(value, str):
+        for secret in sorted(secrets, key=len, reverse=True):
+            value = value.replace(secret, REDACTED)
+        return value
+    if isinstance(value, (list, tuple)):
+        return type(value)(redact(item, secrets) for item in value)
+    if isinstance(value, dict):
+        return {key: redact(item, secrets) for key, item in value.items()}
+    return value

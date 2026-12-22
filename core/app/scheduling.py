@@ -400,6 +400,7 @@ class AppSchedulingMixin:
         trigger: Mapping[str, Any],
         task: str,
         data: Mapping[str, Any],
+        group: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         entry = await asyncio.to_thread(
             self.user_schedules.create,
@@ -407,6 +408,7 @@ class AppSchedulingMixin:
             trigger,
             task,
             data,
+            group=group,
             **self._schedule_options(),
         )
         if self._schedules_enabled():
@@ -446,13 +448,25 @@ class AppSchedulingMixin:
             if not entry["ran"]:
                 return
             primary = entry["owner"]
-            if self.identity_service.resolve(primary) != primary:
+            group   = entry["group"]
+            if group is None:
+                channel, target_id = parse_owner_id(primary)
+                group_id = None
+            else:
+                # 群里排的：回到那个群，用他在那个通道的账号；这个账号得还是他的。
+                channel, target_id, group_id = (
+                    group["channel_id"],
+                    group["user_id"],
+                    group["group_id"],
+                )
+            if self.identity_service.resolve_owner(channel, target_id) != primary:
                 logger.error(LogEvent("user_schedule.owner_changed", schedule=schedule_id))
                 return
-            channel, target_id = parse_owner_id(primary)
-            principal = self.identity_service.issue_unattended_principal(target_id, channel)
-            context   = self.plugin_manager.build_context(
-                service.owner, target_id, None, request_id, principal
+            principal = self.identity_service.issue_unattended_principal(
+                target_id, channel, group_id
+            )
+            context = self.plugin_manager.build_context(
+                service.owner, target_id, group_id, request_id, principal
             )
             payload = {key: entry[key] for key in ("id", "trigger", "task", "data", "scheduled_at")}
             logger.info(LogEvent("user_schedule.run", schedule=schedule_id, owner=primary))

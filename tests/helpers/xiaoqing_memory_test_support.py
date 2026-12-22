@@ -73,9 +73,12 @@ def record(
     *,
     events: list[dict[str, Any]] | None = None,
     ops: list[dict[str, Any]] | None    = None,
+    redact: Any                         = None,
     now: float                          = T0,
 ) -> dict[str, Any]:
-    payload = {"events": events or [], "ops": ops or []}
+    payload: dict[str, Any] = {"events": events or [], "ops": ops or []}
+    if redact is not None:
+        payload["redact"] = redact
     return apply_record(
         store, payload, caller, scope, task_keep_days=MemoryConfig().task_note_days, now=now
     )

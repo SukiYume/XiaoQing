@@ -212,6 +212,14 @@ quote_in(quote: object, source: object) -> bool
 
 It removes all whitespace from both texts before comparing them. An empty excerpt gives `False`. Memory consolidation uses it to check note evidence. The agent uses it to check the initiator's answers to pending approvals.
 
+`redact()` replaces credentials that appear in a record with `REDACTED` (`"〔已隐去〕"`):
+
+```text
+redact(value: Any, secrets: Collection[str]) -> Any
+```
+
+`value` can be a string, or lists, tuples, and dictionaries with strings nested inside. The function returns a new value with the replacements made. Dictionary keys stay as they are, and other types are returned unchanged. When one value in `secrets` contains another, the longer one is replaced first, so the function never replaces only the inner part. The agent, chat history, and unified memory use it to hide [arguments that carry credentials](03-plugin-development.md#arguments-that-carry-credentials). They accept only values of at least `MIN_REDACT_CHARS` (6) characters, because replacing a shorter value would also replace ordinary text in the records.
+
 ### External commands
 
 `run_process()` runs an external command, collects its exit code and output, and stops every child process it started:
@@ -540,7 +548,7 @@ Each status is `valid`, `missing`, `invalid`, or `unavailable`. A snapshot from 
 | `group_role` | `Literal["owner", "admin", "member", "unknown"]` | This person's role in the current group |
 | `delivery_targets` | `tuple[DeliveryTarget, ...]` | Proactive delivery targets checked by Core. For a user principal it is the conversation the message came from, and for a plugin's scheduled task it is the resolved target groups |
 | `schedule_delivery` | `ScheduleDeliveryMode \| None` | Delivery mode of the plugin's scheduled task |
-| `unattended` | `bool` | Core issues a private-chat identity with this set to true when a user's own scheduled task is due. This is an unattended principal. There is no inbound message. Bot administrator status comes from the configuration when Core issues it |
+| `unattended` | `bool` | True for a user principal that Core issues for a person when there is no inbound message. This is an unattended principal. When a user's own scheduled task is due, Core issues their identity for the chat where the task was scheduled: the private-chat identity for a task scheduled in private chat, or their identity in the group for a task scheduled there, with `group_role` set to `unknown`. Bot administrator status comes from the configuration when Core issues it |
 
 `DeliveryTarget(kind, target_id, channel_id)` identifies the original recipient. Use `private` or `group`, and put the channel-specific ID in `target_id`. Without `channel_id` it uses the current channel. Pass the saved channel explicitly in background jobs. It has three read-only properties: `scope` is the scope key of that conversation, `user_id` is the recipient in a private chat, and `group_id` is the group in a group chat. The other one is `None`. Compute storage keys with `format_scope` or use `principal.scope` for the current person or group.
 
@@ -606,7 +614,7 @@ In the table, “follows a command” means that Core provides the capability on
 | `inbound_backlog` | XiaoQing Chat | Looks up messages from the same person that are still waiting, as described below | User principals |
 | `command_runner` | XiaoQing Agent | Runs published commands as the initiator, as described below | User principals |
 | `local_tools` | XiaoQing Agent | Checks access with `local_tools()` before running local code or reading and writing files | Follows `/shell` |
-| `user_schedules` | XiaoQing Agent | Manages the private-chat person's scheduled tasks, as described below | User principals in private chats, including unattended principals |
+| `user_schedules` | XiaoQing Agent | Manages the current user's own scheduled tasks, as described below | User principals, in private chats and in groups, including unattended principals |
 | `scope_forget` | XiaoQing Chat's `/xc reset` | Forgets data for the current chat scope, as described below | Follows `/xc reset` in private chats and `/xc reset confirm` in groups |
 | `web` | Pendo, XiaoQing Companion | Issues login codes and gives the page address, as described below | When the manifest's `web` has a `path` and the web service is on |
 
@@ -640,11 +648,11 @@ In the `request.event` a command handler receives, `core.sdk.interfaces.COMMAND_
 
 | Method | What it does |
 |---|---|
-| `await create(trigger, task, data)` | Creates a scheduled task and returns the new entry. Raises `ValueError` with an explanation if its format or a count or interval limit is not allowed |
-| `await entries()` | Lists the current user's own tasks, in order of next run |
-| `await cancel(id)` | Deletes one of the user's tasks. Returns `False` if there is no such task or it is not theirs |
+| `await create(trigger, task, data)` | Creates a scheduled task in the current chat and returns the new entry. Raises `ValueError` with an explanation if its format or a count or interval limit is not allowed |
+| `await entries()` | Lists the tasks the current user can see in this chat, in order of next run. In a private chat these are all of their tasks. In a group they are the ones created in that group |
+| `await cancel(id)` | Deletes one of the tasks in `entries()`. Returns `False` if there is no such task |
 
-Core uses the current user's primary account to set the task owner. Your plugin cannot change it. See [User scheduled tasks](03-plugin-development.md#user-scheduled-tasks) for trigger formats, limits, and what happens when a task is due.
+Core uses the current user's primary account to set the task owner and the principal's chat to record where the task was created. Your plugin cannot change either. Each entry's `group` records the group it was created in: `None` for a private chat, or `{"channel_id", "group_id", "user_id"}` for a group. See [User scheduled tasks](03-plugin-development.md#user-scheduled-tasks) for trigger formats, limits, and what happens when a task is due.
 
 #### `scope_forget`
 
@@ -653,7 +661,7 @@ Core uses the current user's primary account to set the task owner. Your plugin 
 - `failed`: Names of loaded plugins that did not clear their data this time. Core retries on a timer.
 - `unloaded`: Names of plugins that are not loaded and have content in their data directories. They clear it the next time they load. Plugins that have never saved data are not listed.
 
-It uses the permission of `/xc reset`, or `/xc reset confirm` in a group. Core checks it when providing the capability and before every call. See [`forget()`](03-plugin-development.md#forget) for the cleanup rules.
+It uses the permission of `/xc reset`, or `/xc reset confirm` in a group. Core checks it when providing the capability and before every call. See [`forget()`](03-plugin-development.md#forgetscope-context) for the cleanup rules.
 
 #### `web`
 
@@ -681,6 +689,7 @@ Declare dependencies in `uses_services`. The table lists the keys and inputs for
 | `codex.travel_postcards` | Life | `prompt` and `references` return travel images and text | System |
 | `qingssh.agent_command` | Agent | `{"op": "list"}` or `op="run"` with `server`, `command` and a required `timeout_seconds` in (0, 86400] | `/ssh` access |
 | `chat.history` | XiaoQing Agent uses XiaoQing Chat | Reads the current chat's history, as described below | User principals |
+| `chat.finish_text`, `chat.redact` | XiaoQing Agent uses XiaoQing Chat | Finishes what the agent sends on its own, and hides credentials in the current chat's history, as described below | User principals |
 | `agent.overview`, `agent.decide_approval`, `agent.cancel_schedule` | Companion | Owner tasks, approvals and cancellation, as described below | Attended private chat |
 | `arxiv.feedback`, `chat.rhythm` | XiaoQing Companion uses arXiv Filter and XiaoQing Chat | Gets two summaries of the current scope for `/companion status`, as described below | User principals |
 | `person_services` | Companion | `arxiv.feedback` and `agent.summary` for one person | Private scope |
@@ -689,6 +698,7 @@ Declare dependencies in `uses_services`. The table lists the keys and inputs for
 | `chat.ledger_switched` | XiaoQing Companion uses XiaoQing Chat | Tells chat that a ledger was switched on or off, as described below | Any principal, including system principals |
 | `chat.urgent_offer` | XiaoQing Companion uses XiaoQing Chat | Tells chat about an urgent item, as described below | Any principal, including system principals |
 | `life_context` | XiaoQing Chat uses XiaoQing Life | Reads XiaoQing's own online life, as described below | Including system principals. User identity does not affect access |
+| `chat.day` | XiaoQing Life uses XiaoQing Chat | Reads the small events of one of XiaoQing's days and where the things she has on hand stand, as described below | Any identity, including system principals |
 | `memory` | XiaoQing Chat, Agent, Life, and Companion use XiaoQing Memory | Reads, writes, or views the unified memory, as described below | Any principal, including system principals |
 | `companion` | Uses XiaoQing Companion | Reads and writes XiaoQing's proactive material ledger, as described below | Any principal, including system principals |
 
@@ -698,7 +708,7 @@ Declare dependencies in `uses_services`. The table lists the keys and inputs for
 |---|---|
 | `context.capabilities.services["agent.handle_turn"](turn)` | Asks the agent whether to take over. With `phase` set to `decide` in `turn` it only decides, with `act` it runs using that decision, and without `phase` it does both at once. A result of `None` means chat continues normally |
 | `context.capabilities.services["agent.report_delivery"]({"task_id": task_id, "delivered": delivered})` | Tells the agent whether the current reply was sent. Pass `True`, `False`, or `None` for `delivered` |
-| `context.capabilities.services["agent.schedules"]({})` | Lists the private-chat person's scheduled tasks. Each item has the task in `task`, the next run's Unix time in seconds in `next_run_at`, and the repeat schedule in `repeat`. It returns an empty list in groups and when the agent is off |
+| `context.capabilities.services["agent.schedules"]({})` | Lists the scheduled tasks the speaker can see in the current chat: all of theirs in a private chat, or the ones they created in this group. Each item has the task in `task`, the next run's Unix time in seconds in `next_run_at`, and the repeat schedule in `repeat`. It returns an empty list when the agent is off |
 
 Await all three methods.
 
@@ -713,6 +723,13 @@ Await all three methods.
 
 The result includes the scope key `chat`, `messages`, `total`, `matched`, `earlier`, and a `before` value for the next page. If the page cursor is invalid, it has only `chat`, `total`, `matched` (0), an empty `messages`, and an `error` that gives the reason.
 
+#### `chat.finish_text` and `chat.redact`
+
+Both services work only on the initiator's current chat. The chat comes from `context.principal`, and the caller cannot choose it:
+
+- `await context.capabilities.services["chat.finish_text"]({"text": text})` returns `{"text": finished text}`. Chat checks the text against this chat's recent history and runs it through the function that finishes chat replies: it removes stray words carried at the end of a sentence, a leading “你：” or character name added by mistake, surrounding quotes, an unpaired `【` or `】`, and extra whitespace, and it drops the tilde or emoji when her last few messages already used one. It also removes any sticker marker she wrote and a sticker name typed as text at the end of a sentence, so the result is text only, and it is an empty string when nothing else is left. A text of up to 80 characters also loses a single full stop at the end of a line. The agent uses it for what it sends back to the chat on its own: background results, scheduled reports, and progress. A missing or empty `text` raises `ValueError`.
+- `await context.capabilities.services["chat.redact"]({"values": values})` replaces these texts with `〔已隐去〕` wherever they appear in this chat's history and saves it. It replaces the same texts in the events and note operations that are waiting to be pushed to unified memory. It returns nothing. `values` is a list of strings of at least 6 characters each (`core.shared.text.MIN_REDACT_CHARS`), and anything else raises `ValueError`. The agent calls it after running a command with [arguments that carry credentials](03-plugin-development.md#arguments-that-carry-credentials).
+
 #### `agent.overview`
 
 `await context.capabilities.services["agent.overview"]({})` returns this person's private-chat tasks, pending approvals, and scheduled tasks. It returns `None` when the agent is off. The result has four parts:
@@ -720,7 +737,7 @@ The result includes the scope key `chat`, `messages`, `total`, `matched`, `earli
 - `running`: Tasks that are running.
 - `recent`: Recently finished tasks.
 - `approvals`: Items waiting for this person's approval, each with the full action in `what`.
-- `schedules`: Their scheduled tasks.
+- `schedules`: Their scheduled tasks. Each one has `id`, `task`, the next run time `next_run_at` in Unix seconds, how it repeats in `repeat`, and `where`. For a task scheduled in a group, `where` says which group it runs in. For one scheduled in a private chat, it is an empty string.
 
 The XiaoQing Companion web page also uses two other methods:
 
@@ -765,14 +782,26 @@ When the `scope` in a payload is a private scope, Core first replaces it with th
 
 `await turn_context(payload)` returns material for the current chat turn. `await export_memes(payload)` returns one page of meme images for chat to import. Both return `None` when nothing is available. The data is only about XiaoQing herself. Without declaring `life.export_memes`, the method does not exist and accessing it raises `AttributeError`, as with `memory`.
 
+#### `chat.day`
+
+`await context.capabilities.services["chat.day"]({"day": day})` returns XiaoQing's offline life for the day `day`. Write `day` as `YYYY-MM-DD`. It follows her own days, so it is the date that `day_key()` in [Persona card](#persona-card-coresdkpersona) gives. The result has two parts:
+
+- `events`: the small events of that day that have already happened by now. Each has the clock time `at` (`HH:MM`), `text`, and `detail`. The list is empty when no events were planned for that day.
+- `pursuits`: where the things she has on hand stand right now. Each has `name` and `progress`. They do not depend on `day`.
+
+XiaoQing Life calls it before each browsing session, before running `/life watch`, and before writing the journal: `pursuits` follow the persona in its prompts, and `events` are material for the journal entry. When it writes the journal, `day` is the day the entry is about, which can be today or the previous day it is catching up on. The data is only about XiaoQing herself, and user identity does not affect access.
+
 #### `memory`
 
-`record`, `recall`, `search`, and `page` each take a payload mapping and return a mapping or `None`. They return `None` if the memory plugin is disabled or hits an internal error. An invalid scope or payload returns a mapping with `error`. Await all four methods.
+`record`, `recall`, `search`, and `page` each take a payload mapping and return a mapping or `None`. All four return `None` if the memory plugin is disabled. On an internal error, `recall`, `search`, and `page` also return `None`, while `record` returns `{"error": "failed"}` so the caller knows nothing was written this time. An invalid scope or payload returns a mapping with `error`. Await all four methods.
 
 - XiaoQing Chat, Agent, and Life can use the read and write methods they declare.
 - XiaoQing Companion uses `page` to view the page for the user principal's scope. `page` works only for user principals.
+- `recall` only reads and changes no record. `note_ids` in its result lists the notes it actually used. Once a message carrying that content is confirmed as sent, the caller marks them as used with `{"op": "use", "ids": note_ids}` in the `ops` of `record`. A message that is never sent marks nothing.
+- When recalling for a reply in a group, the caller can list a few other people in the conversation in `others` of `recall`, each as `{"user_id", "name"}`. `blocks["others"]` in the result holds their short pages in that group.
+- `redact` in `record` is a list of texts to hide. It can have any number of items, each of at least 6 characters (`core.shared.text.MIN_REDACT_CHARS`). Wherever they appear in what is already stored for the scope, they are replaced with `〔已隐去〕`: the text and extra fields of events, the text, quote, and extra fields of notes, and the brief and lines of pages. The events and operations in the same request are replaced the same way, and `redacted` in the result is the number of records changed. Only a caller that can write events to the scope may send it. If its format is wrong, the whole request is rejected with `{"error": "bad_redact"}` and nothing is written.
 
-Core provides only methods declared in `uses_services`. Undeclared methods don't exist, and accessing one raises `AttributeError`.
+Core provides only methods declared in `uses_services`. Undeclared methods don't exist, and accessing one raises `AttributeError`. For the other payload fields, see [XiaoQing Memory (Chinese)](../../plugins/xiaoqing_memory/README.md).
 
 #### `companion`
 
@@ -865,6 +894,19 @@ await context.capabilities.ai.transcribe(
 ```
 
 The audio is MP3. It must not be empty and can have up to 25,000,000 bytes. Silent audio may return an empty string. A bad size or route configuration raises `AIConfigError`. A failed request raises `AIRequestError`.
+
+`embed()` uses a route that supports embeddings and turns each of several texts into a vector:
+
+```text
+await context.capabilities.ai.embed(
+    route: str,
+    texts: Sequence[str],
+    *,
+    dimensions: int | None = None,
+) -> list[list[float]]
+```
+
+The models in the route must declare the `embedding` modality. Pass 1 to 64 texts at a time (`core.sdk.ai.MAX_EMBED_TEXTS`). The result has one vector per text, in the same order as `texts`. `dimensions` asks the endpoint to shorten the vectors to that many dimensions. Leave it out for a model that can't do that. An unconfigured route, a wrong number of texts, or a model that doesn't declare `embedding` raises `AIConfigError`. A failed request, or a response with the wrong number of vectors or invalid ones, raises `AIRequestError`. Timeouts, retries, and fallback models follow the same rules as `complete()`.
 
 ### AI exceptions and route declarations
 
@@ -999,6 +1041,8 @@ These are the interfaces plugin web pages use. See [Plugin web pages in Advanced
 | `children` | `tuple[CommandCatalogNode, ...]` | Direct subcommands |
 | `effect` | `str \| None` | What the command does: `read` / `write` / `send` / `delete` / `execute`. If a node without subcommands does not declare it, it inherits its parent's value. A node with subcommands uses only its own value. It is `None` when undeclared |
 | `list_in_agent` | `bool` | Whether the command appears in the agent's command list |
+| `secret_args` | `int \| None` | The position of the first argument that is a credential; everything from there to the end of the line is one. Arguments are separated by whitespace and counted from 1. Only the node's own declaration counts, and an undeclared node has `None`. See [Arguments that carry credentials](03-plugin-development.md#arguments-that-carry-credentials) |
+| `shortcuts` | `tuple[str, ...]` | Top-level shortcut words that lead straight to this node. A root command has none. See [Shortcuts](03-plugin-development.md#shortcuts) |
 
 ```text
 node.walk() -> tuple[CommandCatalogNode, ...]
@@ -1032,8 +1076,9 @@ These functions in `core.sdk.router` let a plugin reuse Core's parse result:
 | `resolve_context_command_invocation(context, code, args) -> CommandInvocation \| None` | Gets the command path of this call. If the Dispatcher already parsed it, it reuses that result. When a handler is called directly, it parses with the same catalog. It returns `None` if the catalog cannot be read |
 | `get_context_command_root(context, code) -> CommandCatalogNode \| None` | Gets the catalog node of a root command. Write `code` as `"<plugin name>.<command name>"` |
 | `resolve_catalog_invocation(root, args) -> CommandInvocation` | Starting at `root`, matches the longest chain of subcommands by whitespace and keeps the text left after each level. It stops at an `exact` command that still has text after it |
+| `resolve_command_text(catalog, text) -> CommandInvocation \| None` | Resolves a command text without its prefix against the whole catalog. The first word can be a root command's name or alias, or a shortcut of any node, all case-insensitive. A shortcut resolves to the same node as the full path. Returns `None` when the first word is not an entry word |
 | `subcommand_name(node, word) -> str` | The canonical name of the direct subcommand of `node` that `word` names, by name or alias, in any case. It returns an empty string when `word` is not a subcommand or `node` is `None` |
-| `format_command_catalog(root, *, title) -> str` | Renders a catalog subtree as readable help, keeping every command code and usage |
+| `format_command_catalog(root, *, title) -> str` | Renders a catalog subtree as readable help, keeping every command code and usage. A node gets one more line each for its aliases, its shortcuts, and a restricted permission or context |
 
 ### `resolve_context_subcommand()`
 
@@ -1309,7 +1354,7 @@ Changes to the `session` passed to `handle_session()` or to the copy in an `upda
 
 ## Persona card (`core.sdk.persona`)
 
-The Chat, Agent and Life plugins read the persona card with the same parser. A tag at the end of a heading, 〔聊天〕 (chat), 〔办事〕 (tasks), 〔心境〕 (moods) or 〔作息〕 (routine), decides who receives the section. Sections without a tag are facts about the character:
+The Chat, Agent and Life plugins read the persona card with the same parser. A tag at the end of a heading, 〔聊天〕 (chat), 〔办事〕 (tasks), 〔心境〕 (moods), 〔作息〕 (routine) or 〔手头〕 (things on hand), decides who receives the section. Sections without a tag are facts about the character:
 
 ```python
 from core.sdk.persona import PersonaCard
@@ -1322,18 +1367,26 @@ card.for_agent(config.get("bot_name"))  # facts plus the 〔办事〕 sections
 card.slot_at(context.now())             # the current routine slot, None in free time
 ```
 
-An empty card, an unknown tag or a malformed routine entry raises `ValueError`.
+Each routine entry reads "days start-end activity (忙/睡/闲)". An entry with `±minutes` after the time range drifts every day: its start and its end each move by up to that many minutes. The offsets are derived from the date and the entry, so every plugin and every process reads the same plan for a given day. Her day runs from 05:00 (`DAY_START_HOUR`) to 05:00 the next morning. Each 〔手头〕 entry reads "name：progress" and is the starting point of one thing she has on hand.
+
+An empty card, an unknown tag, or a malformed routine or 〔手头〕 entry raises `ValueError`.
 
 | Interface | Description |
 |---|---|
 | `PersonaCard.parse(text)`, `PersonaCard.load(path)` | Parse a persona card from text or a file |
 | `PersonaCard.configured(config)` | The card named by the deployment setting `persona_file`, or the bundled `core/persona.md` (`BUNDLED_PERSONA_FILE`) when it is unset |
 | `card.facts(bot_name)` | Facts about the character: the name plus every untagged section. `{{name}}` in the text becomes the current name |
-| `card.scoped(scope, bot_name)` | The sections that carry one tag. `scope` is `SCOPE_CHAT` or `SCOPE_AGENT`, which select the chat and task sections. The mood and routine sections are never returned as text; read their entries from `card.moods` and `card.routine` below |
+| `card.scoped(scope, bot_name)` | The sections that carry one tag. `scope` is `SCOPE_CHAT` or `SCOPE_AGENT`, which select the chat and task sections. The mood, routine and 〔手头〕 sections are never returned as text; read their entries from `card.moods`, `card.slots` and `card.pursuits` below |
 | `card.for_agent(bot_name)` | Facts plus the tasks sections |
-| `card.slot_at(moment)` | The first routine entry that matches now, as a `RoutineSlot`. `None` in free time or when no routine is written. A `RoutineSlot` has `days`, `start` and `end` (minute of the day), `activity` and `availability` (an `Availability`: `free`, `busy` or `asleep`), and `covers(moment)` tells whether a time falls inside it |
+| `card.day_plan(day)` | Her day `day`, from 05:00 to 05:00 the next morning, as consecutive spans with that day's drift applied; earlier entries win. Each span is a `DaySpan`: `start` and `end` count minutes from midnight of that day (hours before 05:00 continue after the previous day, so they lie between 300 and 1740), and `slot` is the span's `RoutineSlot`, or `None` in free time |
+| `card.slot_at(moment)` | The routine entry that the day's `day_plan` gives for now, as a `RoutineSlot`. `None` in free time or when no routine is written. A `RoutineSlot` has `when` (the days as written on the card, such as `周一至周五`), `days` (the parsed weekdays, Monday is 0), `start` and `end` (minute of the day, the baseline written on the card), `drift` (how many minutes the start and the end may each move per day, 0 when unset), `activity` and `availability` (an `Availability`: `free`, `busy` or `asleep`) |
+| `life_day(moment) -> date` | Which of her days `moment` falls in; times before 05:00 belong to the previous day |
+| `day_key(moment) -> str` | The same date written as `YYYY-MM-DD`, used as the key when records are stored by day |
+| `day_minute(day, moment) -> int` | The minute `moment` falls on, counted from midnight of `day` and continuing past the next midnight, on the same scale as `DaySpan` |
+| `clock_text(minute) -> str` | A minute of the day written as `HH:MM`; minutes counted past midnight start again from 00. A day has `DAY_MINUTES` (1440) minutes |
 | `parse_clock(value) -> int` | Turns `HH:MM` into the minute of the day. `24:00` is the end of the day |
-| `card.moods`, `card.routine`, `card.slots` | The entries of the moods and routine sections, and the parsed `RoutineSlot` tuple |
+| `card.moods`, `card.slots` | The entries of the moods section, and the routine section parsed into a tuple of `RoutineSlot` |
+| `card.pursuits` | The entries of the 〔手头〕 section, each as `(name, progress)` |
 
 ---
 

@@ -18,6 +18,7 @@ from core.sdk.ai import (
     AIRequestError,
     complete_configured_route,
     declare_route_defaults,
+    embed_configured_route,
     first_json_object,
     image_message_adapter,
     list_configured_models,
@@ -88,6 +89,59 @@ async def test_audio_route_validates_size_modalities_and_json_contract(ai_settin
     config["plugins"]["demo"]["ai"]["routes"]["chat"].update(models=["primary-text"], max_retry=0)
     with pytest.raises(AIRequestError, match="invalid_response"):
         await call(session=json_session({"text": 42}))
+
+
+async def _embed(session, config, secrets, texts, **options):
+    return await embed_configured_route(
+        session     = session,
+        config      = config,
+        secrets     = secrets,
+        plugin_name = "demo",
+        route_name  = "chat",
+        texts       = texts,
+        **options,
+    )
+
+
+async def test_embedding_route_returns_one_vector_per_text_in_request_order(ai_settings):
+    config, secrets = ai_settings
+    config["ai"]["models"]["primary-text"]["modalities"] = ["embedding"]
+    config["plugins"]["demo"]["ai"]["routes"]["chat"].update(models=["primary-text"])
+    rows    = [{"index": 1, "embedding": [0, 1]}, {"index": 0, "embedding": [0.6, 0.8]}]
+    session = QueuedAiohttpSession(
+        aiohttp_json_response({"data": rows}), aiohttp_json_response({"data": rows})
+    )
+
+    assert await _embed(session, config, secrets, ["甲", "乙"]) == [[0.6, 0.8], [0.0, 1.0]]
+    await _embed(session, config, secrets, ["甲", "乙"], dimensions=2)
+    method, url, kwargs = session.requests[0]
+    assert (method, url) == ("POST", "https://primary.example/v1/embeddings")
+    assert kwargs["proxy"] == "http://proxy.example:8080"
+    assert kwargs["headers"]["Authorization"] == "Bearer <PRIMARY_API_KEY>"
+    assert kwargs["json"] == {"model": "primary-model", "input": ["甲", "乙"]}
+    assert session.requests[1][2]["json"]["dimensions"] == 2
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        [{"index": 0, "embedding": [0.6, 0.8]}],
+        [{"index": 0, "embedding": [0.6, 0.8]}, {"index": 1, "embedding": []}],
+        [{"index": 0, "embedding": [0.6, 0.8]}, {"index": 1, "embedding": ["x"]}],
+        [{"index": 0, "embedding": [0.6, 0.8]}, {"index": 1}],
+    ],
+)
+async def test_embedding_route_validates_count_modalities_and_json_contract(ai_settings, data):
+    config, secrets = ai_settings
+
+    with pytest.raises(AIConfigError):
+        await _embed(QueuedAiohttpSession(), config, secrets, [])
+    with pytest.raises(AIConfigError, match="does not support"):
+        await _embed(QueuedAiohttpSession(), config, secrets, ["甲", "乙"])
+    config["ai"]["models"]["primary-text"]["modalities"] = ["embedding"]
+    config["plugins"]["demo"]["ai"]["routes"]["chat"].update(models=["primary-text"], max_retry=0)
+    with pytest.raises(AIRequestError, match="invalid_response"):
+        await _embed(json_session({"data": data}), config, secrets, ["甲", "乙"])
 
 
 @pytest.fixture
@@ -205,7 +259,7 @@ async def test_image_input_follows_the_selected_model_capability(ai_settings, tm
 
     path = tmp_path / "photo.png"
     Image.new("RGB", (2, 2), "blue").save(path)
-    ai      = AIService(complete, lambda **_: (), complete)
+    ai      = AIService(complete, lambda **_: (), complete, complete)
     content = "请读这张图"
     if mode == "cached":
         content += "\n[图片：第一行写着蓝色雨伞]"
@@ -334,7 +388,7 @@ async def test_ai_route_uses_first_model_and_merges_explicit_request_layers(ai_s
     }
 
 
-@pytest.mark.parametrize("status,retries", [(429, 0), (500, 1)])
+@pytest.mark.parametrize("status,retries", [(429, 0), (500, 1), (402, 0)])
 async def test_ai_exhausts_retry_budget_before_fallback(ai_settings, status, retries):
     config, secrets = ai_settings
     config["plugins"]["demo"]["ai"]["routes"]["chat"]["max_retry"] = retries

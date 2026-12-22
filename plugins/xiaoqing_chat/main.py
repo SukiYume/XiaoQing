@@ -1,6 +1,6 @@
 """拟人智能对话插件的生命周期、命令路由、Core 观察入口、忘掉一个范围、给 ``/companion status`` 的节律、
-账本开关和高优素材的通知，以及定时任务交出的消息由 Core 按名字调用的发前确认（``confirm_delivery``）和结算
-（``settle_delivery``）。"""
+给 xiaoqing_life 的当天生活、账本开关和高优素材的通知，以及定时任务交出的消息由 Core 按名字调用的发前
+确认（``confirm_delivery``）和结算（``settle_delivery``）。"""
 
 from __future__ import annotations
 
@@ -25,6 +25,10 @@ from core.sdk.router import (
 )
 from core.shared.log import LogEvent
 
+from .agent_bridge import (  # noqa: F401 - agent 经 chat.finish_text、chat.redact 服务调用
+    finish_text,
+    redact_messages,
+)
 from .channel_admin import handle_channel
 from .chat_event import COMMAND_FORCED_EVENT_KEY
 from .chat_history import read_history  # noqa: F401 - agent 经 chat.history 服务调用
@@ -53,6 +57,7 @@ from .handlers import (
 from .life import proactive
 from .life.online import sync_life_memes
 from .life.proactive_private import consider_private
+from .life.schedule import local_datetime
 from .life.watch_requests import report_watched, run_followups, waiting_for
 from .media.loading import run_media_blocking
 from .memory.client import sync_all as sync_memory
@@ -286,6 +291,29 @@ async def urgent_offer(payload: dict[str, Any], context) -> None:
     log.info(
         LogEvent("proactive.woken", chat_id=scope, offer_id=payload["offer_id"], queued=queued)
     )
+
+
+async def day(payload: dict[str, Any], context) -> dict[str, Any]:
+    """``chat.day``：她 ``payload["day"]`` 这一天（凌晨 5 点起算）的线下生活，xiaoqing_life 每次上网前和写日记
+    （当晚的，或第二天补前一天的）时来取。
+
+    ``{"events": [{"at", "text", "detail"}], "pursuits": [{"name", "progress"}]}``：``events`` 是那一天到此刻
+    为止已经发生的小事（没安排过就是空的），``pursuits`` 是她手头的事此刻的进展。
+    """
+
+    store    = bound_state(context).daily_life
+    moment   = local_datetime()
+    record   = await asyncio.to_thread(store.get, payload["day"])
+    pursuits = await asyncio.to_thread(
+        store.pursuits, load_runtime(context).cfg.personality.card.pursuits, moment
+    )
+    return {
+        "events": [
+            {"at": event.clock, "text": event.text, "detail": event.detail}
+            for event in (record.happened(moment) if record is not None else ())
+        ],
+        "pursuits": [{"name": item.name, "progress": item.progress} for item in pursuits],
+    }
 
 
 async def scheduled_life_followups(context: PluginContextProtocol) -> list[ScheduledDelivery]:

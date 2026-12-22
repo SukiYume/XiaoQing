@@ -6,6 +6,8 @@ import asyncio
 import json
 import re
 import time
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -17,6 +19,7 @@ from core.runtime.context import PluginContext
 from core.sdk.delivery import CommandOutcome, DeliveryReceipt, DeliverySegments
 from core.sdk.plugin_base import load_json
 from core.sdk.router import build_command_catalog_node
+from core.shared.text import REDACTED
 from plugins.xiaoqing_agent import receipts
 from plugins.xiaoqing_agent.approvals import Approval
 from plugins.xiaoqing_agent.config import AgentConfig
@@ -29,8 +32,13 @@ from plugins.xiaoqing_agent.tasks import (
     Outcome,
     Unattended,
 )
+from plugins.xiaoqing_chat import agent_bridge
+from plugins.xiaoqing_chat.message_parts import render_stored_message
+from plugins.xiaoqing_chat.runtime_state import bound_state
 from tests.helpers import private_scope
+from tests.helpers.assertions import message_parts
 from tests.helpers.asyncio_tools import wait_until
+from tests.helpers.settings_snapshot import principal_in
 from tests.helpers.xiaoqing_agent_test_support import (
     ADMIN_ID,
     GROUP_ID,
@@ -41,7 +49,14 @@ from tests.helpers.xiaoqing_agent_test_support import (
     sent_texts,
     tool_call,
 )
-from tests.helpers.xiaoqing_chat_test_support import MemoryHarness
+from tests.helpers.xiaoqing_chat_test_support import (
+    MemoryHarness,
+    chat_context,
+    put_history,
+    reset_chat_state,
+    user_message,
+)
+from tests.helpers.xiaoqing_memory_test_support import user_event
 
 CONFIG = AgentConfig(enabled=True)
 CHAT = ChatRef(ADMIN_ID, None, "qq")
@@ -146,7 +161,7 @@ async def test_done_claim_over_a_pending_confirmation_is_recorded_as_needs_user(
 
 async def test_memory_gets_an_errand_record_only_for_turns_that_did_something(runtime, tmp_path):
     """直接答话、只查了命令说明就说办不了的一轮不留办事记录，原话和回复已经是聊天消息；
-    执行过命令的一轮留一条，关于发起人。"""
+    执行过命令的一轮留一条，关于发起人：整理能引用的只有他的原话，办理结果是结局和执行过的命令。"""
 
     memory = MemoryHarness(tmp_path / "memory")
     runner = SimpleNamespace(
@@ -180,7 +195,33 @@ async def test_memory_gets_an_errand_record_only_for_turns_that_did_something(ru
     notes  = [note for note in memory.store.notes(CHAT.key).values() if note.kind == "work.task"]
     assert [event.kind for event in events] == ["task"] and "预约甲" in events[0].text
     assert events[0].speaker_text == "预约甲" and "约好了。" in events[0].text
+    result = events[0].refs["result"]
+    assert "/reserve 甲" in result and "已预约" not in result and "约好了" not in result
     assert len(notes) == 1 and notes[0].subject == f"person:qq:{ADMIN_ID}"
+
+
+async def test_recalled_memory_reaches_a_new_session_even_if_marking_it_used_fails(
+    runtime, tmp_path
+):
+    """开新办事会话时取到的记忆进系统提示，取到的笔记另记一次使用；记使用这一步失败不丢已经取到的记忆。"""
+
+    used: list[dict] = []
+
+    async def recall(_payload):
+        return {"blocks": {"speaker": "他的咖啡都记在饮品这一类"}, "note_ids": ["n1"]}
+
+    async def record(payload):
+        used.extend(payload.get("ops", ()))
+        raise RuntimeError("memory is busy")
+
+    context = agent_context(
+        tmp_path, memory=SimpleNamespace(recall=recall, record=record), ai=FakeAI([_final("好")])
+    )
+    task = runtime.start(context, CONFIG, CHAT, request_text="记一笔咖啡", source="chat")
+    await task.runner
+    await runtime.shutdown()
+    assert "他的咖啡都记在饮品这一类" in context.ai.calls[0][1][0]["content"]
+    assert used == [{"op": "use", "ids": ["n1"]}]
 
 
 def _final(text: str, files: list[str] | None = None) -> dict:
@@ -240,9 +281,13 @@ async def test_stop_cancels_without_delivering_and_records_it(runtime, tmp_path)
 
 
 async def test_result_handed_to_a_cancelled_waiter_is_still_delivered(runtime, tmp_path):
-    context           = agent_context(tmp_path)
+    async def finish_text(payload):
+        return {"text": payload["text"].removesuffix("】")}
+
+    # 她主动发回会话的话先交给聊天侧收尾（chat.finish_text）。
+    context = agent_context(tmp_path, services={"chat.finish_text": finish_text})
     release           = asyncio.Event()
-    context.ai.script = [_gate(release, _final("结果"))]
+    context.ai.script = [_gate(release, _final("结果】"))]
     task = runtime.start(context, CONFIG, CHAT, request_text="g", source="chat", admin=True)
     waiting = asyncio.create_task(runtime.wait_inline(context, task, 5))
     await wait_until(lambda: task.inline_waiter is not None)
@@ -517,6 +562,167 @@ async def test_a_scheduled_run_holds_its_write_and_the_owner_approves_it_in_pers
     assert await runtime.approvals.pending(f"qq:{ADMIN_ID}", time.time()) == []
 
 
+async def test_a_scheduled_run_in_a_group_reports_there_and_leaves_writes_to_him_in_person(
+    tmp_path,
+):
+    """群里排的事到点回到那个群并 @ 他：查询照常做；写入不执行，也不记成待批准项。"""
+
+    runner = _reservation_runner()
+    look   = "/page https://example.org/agenda"
+    away   = agent_context(
+        tmp_path,
+        group_id       = GROUP_ID,
+        catalog        = (_reservation_root(), _page_root()),
+        command_runner = runner.run,
+        unattended     = True,
+        ai             = FakeAI(
+            [
+                ai_response("", [tool_call("xiaoqing_command", {"commands": [look, _RESERVE]})]),
+                ai_response("该开组会了，预约那一步等你自己说一声"),
+            ]
+        ),
+    )
+    runtime = AgentRuntime(tmp_path)
+    task    = runtime.start(
+        away,
+        CONFIG,
+        ChatRef(ADMIN_ID, GROUP_ID, "qq"),
+        request_text = "每周一提醒我开组会",
+        source       = "schedule",
+        unattended=_scheduled(on_time=True),
+    )
+    await task.runner
+    await runtime.shutdown()
+
+    assert [call.args[0] for call in runner.run.await_args_list] == [look]
+    assert await runtime.approvals.pending(f"qq:{ADMIN_ID}", time.time()) == []
+    (action,) = away.actions
+    assert (action.target.kind, action.target.target_id) == ("group", str(GROUP_ID))
+    mention, *_rest = message_parts(action)
+    assert (mention["type"], mention["data"]["user_id"]) == ("mention", str(ADMIN_ID))
+    assert sent_texts(away) == [" 该开组会了，预约那一步等你自己说一声"]
+
+
+def _vault_root():
+    return build_command_catalog_node(
+        "vault",
+        {
+            "name"       : "vault",
+            "triggers"   : ["vault"],
+            "help"       : "保存一项凭据",
+            "usage"      : "/vault <名字> <值>",
+            "effect"     : "write",
+            "secret_args": 2,
+        },
+        root=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "core"),
+    [
+        ("sk-test-0123456789", "sk-test-0123456789"),
+        ("slow amber kettle 42", "slow amber kettle 42"),
+        ('"slow amber kettle 42"', "slow amber kettle 42"),
+        ('{"sid": "amber kettle", "uid": 42}', "amber kettle"),
+    ],
+)
+async def test_the_credential_of_a_secret_command_stays_out_of_every_record(
+    runtime, tmp_path, chat, value, core
+):
+    """清单写明从第几个参数起是凭据的命令：办完以后任务记录、执行记录、办事会话和回复里，它前面的参数
+    还在，凭据没有了，他更早一轮说起这个值时留下的记录也一样；聊天记录和统一记忆里已有的这句原话
+    同样隐去，新写进记忆的办事经过也不带它。``core`` 是凭据里不含引号的那一段，转义几层都认得出。"""
+
+    said   = f"邮箱的新密钥是 {value} 先别动"
+    hidden = f"邮箱的新密钥是 {REDACTED} 先别动"
+    memory = MemoryHarness(tmp_path / "memory")
+    await memory.service(CHAT.key).record(
+        {"scope": CHAT.key, "events": [user_event(said, ADMIN_ID, "阿树", "m1", ts=time.time())]}
+    )
+    state = bound_state(chat)
+    put_history(state, CHAT.key, [user_message(said, time.time(), user_id=ADMIN_ID)])
+
+    runner = _reservation_runner()
+    save   = _command(f"/vault mailbox.key {value}")
+    # 第一轮只是说起这个值；第二轮才存：第一次写入先拿到这个服务的说明，第二次才执行。
+    context = agent_context(
+        tmp_path,
+        catalog        = (_vault_root(),),
+        command_runner = runner.run,
+        services={"chat.redact": partial(agent_bridge.redact_messages, context=chat)},
+        memory=memory.service(CHAT.key, caller="xiaoqing_agent"),
+        ai=FakeAI([ai_response("好，等你说"), save, save, ai_response(f"存好了，是 {value}")]),
+    )
+    for text in (said, "存进去吧"):
+        task = runtime.start(context, CONFIG, CHAT, request_text=text, source="chat", admin=True)
+        await task.runner
+    await runtime.shutdown()
+
+    assert runner.run.await_args.args == (f"/vault mailbox.key {value}",)
+    assert [render_stored_message(message) for message in state.memory_store.get(CHAT.key)] == [
+        hidden
+    ]
+    events = [event.to_json() for event in memory.store.events.events(CHAT.key)]
+    stored = "".join(
+        [
+            *(path.read_text(encoding="utf-8") for path in tmp_path.rglob("*.json")),
+            json.dumps(events, ensure_ascii=False),
+            *sent_texts(context),
+        ]
+    )
+    assert "/vault mailbox.key" in stored and core not in stored
+    assert [event["kind"] for event in events] == ["message", "task"] and events[0][
+        "text"
+    ] == hidden
+
+
+async def test_the_reply_names_the_place_that_could_not_hide_a_credential(tmp_path):
+    """聊天记录或记忆没能隐去凭据时，这一轮的回复后面告诉他是哪一处；都隐去了，或者记忆关着
+    （没有可隐去的记录）时，只有她原来的话。"""
+
+    async def unavailable(_payload):
+        raise LookupError("store is gone")
+
+    async def hides(_payload):
+        return {"redacted": 0}
+
+    async def recall(_payload):
+        return None
+
+    async def record(_payload):
+        return {"seqs": [], "ids": [], "rejected": [], "redacted": 0}
+
+    switched_off = MemoryHarness(tmp_path / "memory")
+    switched_off.context.config["plugins"]["xiaoqing_memory"]["enabled"] = False
+    working = SimpleNamespace(recall=recall, record=record)
+    memories = {
+        "nothing"   : working,
+        "chat"      : working,
+        "memory"    : SimpleNamespace(recall=recall, record=unavailable),
+        "memory off": switched_off.service(CHAT.key, caller="xiaoqing_agent"),
+    }
+    replies: dict[str, str] = {}
+    save                    = _command("/vault mailbox.key slow amber kettle 42")
+    for broken, memory in memories.items():
+        context = agent_context(
+            tmp_path / broken,
+            catalog        = (_vault_root(),),
+            command_runner = _reservation_runner().run,
+            services       = {"chat.redact": unavailable if broken == "chat" else hides},
+            memory         = memory,
+            ai             = FakeAI([save, save, ai_response("存好了")]),
+        )
+        runtime = AgentRuntime(tmp_path / broken)
+        task = runtime.start(context, CONFIG, CHAT, request_text="存一下", source="chat")
+        await task.runner
+        await runtime.shutdown()
+        (replies[broken],) = sent_texts(context)
+    assert replies["nothing"] == replies["memory off"] == "存好了"
+    assert all(replies[place].startswith("存好了\n") for place in ("chat", "memory"))
+    assert replies["chat"] != replies["memory"]
+
+
 async def test_a_decision_quoting_words_he_never_said_runs_nothing(tmp_path):
     """读出的决定引用的“原话”不在他这句话里：一条都不算，这一轮照常进行，还在等的那条交给她问清楚。"""
 
@@ -642,10 +848,13 @@ async def test_yes_again_to_an_approved_item_runs_it_only_once(tmp_path):
     assert runner.run.await_count == 1
 
 
-@pytest.mark.parametrize("accepted", [True, False])
+@pytest.mark.parametrize(("accepted", "group_id"), [(True, None), (False, None), (True, GROUP_ID)])
 async def test_scheduled_results_go_through_the_ledger_unless_it_turns_them_down(
-    tmp_path, accepted
+    tmp_path, accepted, group_id
 ):
+    """私聊里排的任务办成了，结果先递进他的账本，账本不收才直接发；群里排的不进账本，到点发回
+    那个群并 @ 他。"""
+
     offers: list[dict] = []
 
     async def offer(payload):
@@ -656,14 +865,15 @@ async def test_scheduled_results_go_through_the_ledger_unless_it_turns_them_down
 
     context = agent_context(
         tmp_path,
-        unattended=True,
+        group_id   = group_id,
+        unattended = True,
         companion=SimpleNamespace(offer=offer),
         ai=FakeAI([ai_response("这周有两篇新文章。")]),
     )
     task = AgentRuntime(tmp_path).start(
         context,
         CONFIG,
-        CHAT,
+        ChatRef(ADMIN_ID, group_id, "qq"),
         request_text = "每周一帮我约组会",
         source       = "schedule",
         unattended   = _scheduled(),
@@ -672,6 +882,12 @@ async def test_scheduled_results_go_through_the_ledger_unless_it_turns_them_down
     await receipts.hold(task.held_receipts, unused.receipt, [tmp_path / "unused.csv"])
     await task.runner
     assert unused.calls == (0, 1, 0)
+    if group_id is not None:
+        (action,) = context.actions
+        mention, *_rest = message_parts(action)
+        assert offers == [] and action.target.target_id == str(GROUP_ID)
+        assert (mention["type"], mention["data"]["user_id"]) == ("mention", str(ADMIN_ID))
+        return
     (offered,) = offers
     assert (offered["scope"], offered["kind"], offered["detail"]) == (
         private_scope(ADMIN_ID),
@@ -835,6 +1051,18 @@ async def test_cancelled_inline_upload_persists_delivery_status(
     assert task.delivery == expected
 
 
+async def test_inline_reply_keeps_words_when_the_chat_finish_would_leave_none(runtime, tmp_path):
+    async def finish_text(payload):
+        return {"text": payload["text"].replace("（一张贴纸）", "").strip()}
+
+    context = agent_context(tmp_path, services={"chat.finish_text": finish_text})
+    message = await runtime.inline_reply(context, _task(), Outcome("（一张贴纸）"))
+    await runtime.shutdown()
+
+    # 聊天侧发出前还会收尾一次：收尾之后这句话仍然有字。
+    assert (await finish_text(message[0]["data"]))["text"]
+
+
 async def test_shutdown_settles_inline_replies_still_waiting_for_a_report(runtime, tmp_path):
     image   = _files(tmp_path, "a.png")[0]
     context = agent_context(tmp_path)
@@ -855,6 +1083,17 @@ async def test_shutdown_settles_inline_replies_still_waiting_for_a_report(runtim
 @pytest.fixture
 def runtime(tmp_path):
     return AgentRuntime(tmp_path)
+
+
+@pytest.fixture
+def chat(tmp_path):
+    """真实的聊天插件在这个私聊里的上下文；它的运行时状态是进程内单例，用前用后清掉。"""
+
+    reset_chat_state()
+    try:
+        yield replace(chat_context(tmp_path / "chat"), principal=principal_in(CHAT.key))
+    finally:
+        reset_chat_state()
 
 
 @pytest.fixture

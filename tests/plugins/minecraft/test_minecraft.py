@@ -202,6 +202,17 @@ class TestMinecraftConfiguration:
         assert "认证失败" in result[0]["data"]["text"]
         assert "未连接" in await _status(PRIVATE_TARGET)
 
+    @pytest.mark.parametrize("args", ["connect", "connect missing"])
+    async def test_connect_without_a_known_profile_lists_names_only(self, tmp_path, args: str):
+        _write_config(tmp_path, _server_config(host=HOST_CANARY), profile="survival")
+
+        result = await _mc(args, PRIVATE_TARGET, _context(tmp_path, profile="survival"))
+
+        text = result[0]["data"]["text"]
+        assert "survival" in text
+        assert HOST_CANARY not in text and "secret-pass" not in text
+        assert _FakeRconClient.instances == []
+
     @pytest.mark.parametrize(
         "server, expected",
         [

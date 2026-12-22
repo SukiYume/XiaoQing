@@ -1131,6 +1131,36 @@ class Database(WebAuthRepositoryMixin, ReminderRepositoryMixin):
             if row["ledger_date"]
         }
 
+    def usual_ledger_category(self, owner_id: str, transaction_type: str, title: str) -> str | None:
+        """所有者同方向、同摘要的账目里用得最多的分类，没有这样的账目时为 ``None``。
+
+        没写分类时记下的默认分类不算数。次数相同时取最近一笔用的分类：先比账目日期，同一天比记录时间。
+        """
+
+        row = (
+            self.get_connection()
+            .execute(
+                """
+            SELECT ledger_category
+            FROM items
+            WHERE owner_id = ? AND type = ? AND deleted = 0 AND transaction_type = ? AND title = ?
+              AND ledger_category != ?
+            GROUP BY ledger_category
+            ORDER BY COUNT(*) DESC, MAX(ledger_date || created_at) DESC
+            LIMIT 1
+            """,
+                (
+                    owner_id,
+                    ItemType.LEDGER.value,
+                    transaction_type,
+                    title,
+                    PendoConfig.DEFAULT_LEDGER_CATEGORY,
+                ),
+            )
+            .fetchone()
+        )
+        return row["ledger_category"] if row else None
+
     def get_active_task_preview(self, owner_id: str) -> list[Item]:
         """按看板业务顺序读取前 8 条未完成待办。"""
 

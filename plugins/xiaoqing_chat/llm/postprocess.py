@@ -7,6 +7,7 @@ import re
 from collections.abc import Sequence
 
 from ..config.config import ResponsePostProcessConfig, ResponseSplitterConfig
+from .decorations import MAX_CASUAL_CHARS
 from .media_evidence import INBOUND_MEDIA_MARKER_RE
 
 _RE_MULTI_SPACE      = re.compile(r"[ \t]{2,}")
@@ -22,8 +23,8 @@ _OPENING_PAIRS          = _QUOTE_PAIRS | _BRACKET_PAIRS
 _CLOSING_MARKS          = frozenset(_OPENING_PAIRS.values())
 _CLAUSE_TRAILING_COMMAS = "，,、"
 _BRACKET_SPAN           = 60
-# 超过这么多字的一条是讲解、文稿这类成品：标点照原样发，不按聊天短句去掉行尾句号。
-LONG_BUBBLE_CHARS = 80
+# 行尾的单个句号；省略号和连用的标点不算。
+_LONE_FULL_STOP_RE = re.compile(r"(?<![。.…])。$", re.MULTILINE)
 
 
 def _pairs_nearby(text: str, index: int, closer: str) -> bool:
@@ -112,7 +113,9 @@ def _drop_unpaired_lenticular(text: str) -> str:
     return "".join(char for index, char in enumerate(text) if index not in dropped)
 
 
-def _normalize(text: str) -> str:
+def tidy_text(text: str) -> str:
+    """统一换行，去掉落单的【】，压掉连续空格和多余空行；代码块里的内容不动。"""
+
     s      = text.replace("\r\n", "\n").replace("\r", "\n")
     chunks = s.split("```")
     for index in range(0, len(chunks), 2):
@@ -296,7 +299,7 @@ def process_llm_response(
             return [structured_text]
     if cfg.enable_response_post_process:
         text = text.strip().strip('"').strip("'").strip()
-        text = _normalize(text)
+        text = tidy_text(text)
 
     if not text:
         return []
@@ -356,6 +359,14 @@ def join_reply(parts: Sequence[str]) -> str:
 
     cleaned = [_without_blank_lines(part) for part in parts]
     return "\n\n".join(part for part in cleaned if part).strip()
+
+
+def drop_lone_full_stops(bubble: str) -> str:
+    """去掉一条消息里行尾的单个句号：聊天短句带着句号像公文。代码块和超过 ``MAX_CASUAL_CHARS`` 的长消息不动。"""
+
+    if bubble.lstrip().startswith("```") or len(bubble) > MAX_CASUAL_CHARS:
+        return bubble
+    return _LONE_FULL_STOP_RE.sub("", bubble)
 
 
 # 模型有时会在句尾补一个训练语料里的网盘网址。邮箱要匹配整个地址，避免同域不同人混淆。

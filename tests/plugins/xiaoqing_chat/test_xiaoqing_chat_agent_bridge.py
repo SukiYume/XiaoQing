@@ -17,17 +17,20 @@ import pytest
 
 from core.sdk.delivery import DeliverySegments
 from core.sdk.message import PluginRequest
+from core.shared.text import REDACTED
 from plugins.xiaoqing_chat import agent_bridge, handlers
 from plugins.xiaoqing_chat.chat_event import event_chat_id
 from plugins.xiaoqing_chat.chat_history import read_history
 from plugins.xiaoqing_chat.chat_runtime import HandlerContext
 from plugins.xiaoqing_chat.media.models import RenderedMedia
 from plugins.xiaoqing_chat.media.sources import figures_inbox_dir
+from plugins.xiaoqing_chat.memory.client import outbox_for, push_pending
 from plugins.xiaoqing_chat.memory.memory import MAX_CACHED_MESSAGES_PER_CHAT
 from plugins.xiaoqing_chat.reply_payload import SmalltalkTurn
 from plugins.xiaoqing_chat.runtime_state import bound_state, get_state
 from plugins.xiaoqing_memory.model import Note
 from tests.helpers import group_scope
+from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.settings_snapshot import principal_in
 from tests.helpers.xiaoqing_chat_test_support import (
@@ -38,6 +41,8 @@ from tests.helpers.xiaoqing_chat_test_support import (
     chat_message_event,
     chat_slot_is_free,
     scripted_chat_context,
+    seed_stickers,
+    settle_chat_background,
 )
 
 CHAT_ID = group_scope(67890)
@@ -193,8 +198,145 @@ async def test_handled_turn_returns_agent_reply_and_records_both_sides(mock_cont
     await result.delivery_receipt.record(True)
     reply = bot_replies(CHAT_ID)[-1]
     assert (reply.source_plugin, reply.content) == ("xiaoqing_agent", "画好了")
-    history, _ = await agent_bridge._recent_history(hctx, _event())
-    assert "画好了" not in [item["text"] for item in history]
+    # 办事回复已经在 agent 自己的会话里：下一轮交给它的聊天记录不再带这句。
+    await _delegate(_turn(hctx, _event()))
+    handed = agent.handle_turn.await_args.args[0]["history"]
+    assert "画好了" not in [item["text"] for item in handed]
+
+
+async def test_errand_words_get_the_chat_finish_and_her_recent_openings_reach_the_agent(
+    mock_context,
+):
+    """办事时说的话走聊天回复的收尾：误带的角色名和引号、落单的括号、短句行尾的句号都去掉；
+    她最近反复用的开头随这一轮交给 agent。"""
+
+    agent = SimpleNamespace(
+        handle_turn=AsyncMock(return_value=_handled('小青："存好了，归到餐饮】【。"'))
+    )
+    hctx  = _hctx(mock_context, agent)
+    store = get_state().memory_store
+    for index, said in enumerate(("存好了，午饭 17 元", "存好了，咖啡 12 元", "存好了，地铁 4 元")):
+        store.append(
+            CHAT_ID,
+            role          = "assistant",
+            name          = "小青",
+            local_id      = f"errand{index}",
+            content       = said,
+            ts            = 2.1 + index / 10,
+            source_plugin = "xiaoqing_agent",
+        )
+
+    result = await _delegate(_turn(hctx, _event()))
+
+    assert result == [{"type": "text", "data": {"text": "存好了，归到餐饮"}}]
+    assert "存好了" in agent.handle_turn.await_args.args[0]["style_note"]
+    # agent 自己主动发出的话（后台结果、定时回报、进度）经这项服务走同一套收尾。这里的通道发不了内置表情，
+    # 句尾当文字打出来的表情名照样去掉。
+    mock_context.principal = principal_in(CHAT_ID)
+    finished               = await agent_bridge.finish_text({"text": "三篇都找到了捂脸 俺也去"}, mock_context)
+    assert finished == {"text": "三篇都找到了"}
+
+
+async def test_light_errand_reply_carries_a_sticker_through_the_chat_marker_path(mock_context):
+    """这一轮该摆可发素材时，候选随口吻提醒交给 agent；轻松短回复里她写的出站标记和聊天回复一样
+    换成真实的表情，连同文字记成她的一条发言。要对方回答的话和 agent 主动发出的话只发文字；
+    整句只有一个发不了的标记时这一轮不发，agent 得知没送达。"""
+
+    agent = SimpleNamespace(
+        handle_turn=AsyncMock(
+            side_effect=[
+                _handled("要记到哪个账本"),
+                _handled("要记到哪个账本 [想发表情:无语猫猫]", status="needs_user"),
+                _handled("存好了"),
+                _handled("存好了 [想发表情:无语猫猫]"),
+                _handled("挪好了"),
+                _handled("[想发表情:无语猫猫]"),
+            ]
+        ),
+        report_delivery=AsyncMock(),
+    )
+    hctx = _hctx(mock_context, agent)
+    (sticker,) = seed_stickers(mock_context, CHAT_ID, {"name": "无语猫猫", "tags": ["无语"]})
+
+    asking = await _delegate(_turn(hctx, _event()))
+    assert asking == [{"type": "text", "data": {"text": "要记到哪个账本"}}]
+    await ack_reply_delivery(asking)
+
+    done = await _delegate(_turn(hctx, _event()))
+    assert "无语猫猫" in agent.handle_turn.await_args.args[0]["style_note"]
+    assert [segment["type"] for segment in done] == ["text", "emoji"]
+    assert done[0]["data"]["text"] == "存好了"
+    await ack_reply_delivery(done)
+    reply = bot_replies(CHAT_ID)[-1]
+    assert reply.source_plugin == "xiaoqing_agent"
+    assert [(part["kind"], part.get("media_hash", "")) for part in reply.parts] == [
+        ("text", ""),
+        ("emoji", sticker),
+    ]
+
+    # 刚配过一张，这一轮不摆素材：她只写了一个标记，去掉以后没有可发的内容。
+    assert await _delegate(_turn(hctx, _event())) == []
+    agent.report_delivery.assert_awaited_with({"task_id": "a1b2c3", "delivered": False})
+
+    mock_context.principal = principal_in(CHAT_ID)
+    finished               = await agent_bridge.finish_text(
+        {"text": "三篇都找到了 [想发表情:无语猫猫]"}, mock_context
+    )
+    assert finished == {"text": "三篇都找到了"}
+
+
+async def test_credentials_the_agent_names_are_hidden_from_this_chat_including_the_request(
+    mock_context,
+):
+    """agent 办完带凭据的事后请聊天隐去这些值（``chat.redact``）：这一轮的原话在它动手前已经记下，和之前
+    说过的、等着推给统一记忆的一起隐去并落盘，之后推给记忆的也是隐去后的；别的会话不动，太短的值不收。"""
+
+    secret  = "tok-9f8e7d6c5b4a"
+    request = f"小青，把签到的令牌换成 {secret}"
+    other   = group_scope(11111)
+
+    async def handle_turn(turn):
+        if turn["phase"] == "decide":
+            return {"handled": True, "decision": {"action": "task"}}
+        await agent_bridge.redact_messages({"values": [secret]}, mock_context)
+        return _handled("换好了")
+
+    hctx = _hctx(mock_context, SimpleNamespace(handle_turn=handle_turn), seed=False)
+    store = get_state().memory_store
+    store.append(
+        CHAT_ID, role="user", name="主人", user_id=12345, content=f"旧令牌是 {secret}", ts=1.0
+    )
+    store.append(other, role="user", name="乙", user_id=2, content=f"别的群也提到 {secret}", ts=1.0)
+    box = outbox_for(mock_context.data_dir)
+    box.queue(CHAT_ID, "", [{"op": "update", "id": "n1", "data": {"note": f"令牌 {secret}"}}])
+    mock_context.principal = principal_in(CHAT_ID)
+
+    # 同时在生成的聊天草稿这一轮没来得及登记原话（这里不生成）。
+    result = await _delegate(_turn(hctx, chat_message_event(_event(), request), text=request))
+    await ack_reply_delivery(result)
+    await settle_chat_background(mock_context)
+
+    assert [message.content for message in store.get(CHAT_ID)] == [
+        f"旧令牌是 {REDACTED}",
+        f"小青，把签到的令牌换成 {REDACTED}",
+        "换好了",
+    ]
+    assert secret not in (mock_context.data_dir / f"{CHAT_ID}.json").read_text(encoding="utf-8")
+    assert secret in store.get(other)[0].content
+    pushed: list[dict] = []
+
+    async def record(payload):
+        pushed.append(payload)
+        return {"ids": [], "seqs": [], "rejected": []}
+
+    mock_context.capabilities = replace(
+        mock_context.capabilities, memory=SimpleNamespace(record=record)
+    )
+    await push_pending(mock_context, get_state(), CHAT_ID, bot_name="小青")
+    assert len(pushed[0]["events"]) == 3 and pushed[0]["ops"]
+    assert secret not in json.dumps(pushed, ensure_ascii=False)
+    with pytest.raises(ValueError):
+        await agent_bridge.redact_messages({"values": ["abc"]}, mock_context)
 
 
 @pytest.mark.parametrize(("delivered", "recorded"), [(True, True), (False, False), (None, True)])
@@ -350,7 +492,30 @@ def _private_event(text: str) -> dict:
     return chat_message_event(_event(), text, message_type="private", group_id=None)
 
 
-async def test_agent_taking_over_cancels_the_chat_reply_generated_alongside(mock_context):
+def _remembered_fact(tmp_path, chat_id: str) -> MemoryHarness:
+    """统一记忆里放一条关于说话人的事：回复时会被取用。"""
+
+    harness = MemoryHarness(tmp_path)
+    now     = time.time()
+    harness.store.put_notes(
+        chat_id,
+        [
+            Note(
+                id          = "fact",
+                kind        = "person.fact",
+                scope       = chat_id,
+                subject     = "person:qq:12345",
+                text        = "平时用数位板画画",
+                data        = {"name": "主人"},
+                created_at  = now,
+                observed_at = now,
+            )
+        ],
+    )
+    return harness
+
+
+async def test_agent_taking_over_cancels_the_chat_reply_generated_alongside(mock_context, tmp_path):
     started   = asyncio.Event()
     cancelled = []
     busy      = []
@@ -378,11 +543,13 @@ async def test_agent_taking_over_cancels_the_chat_reply_generated_alongside(mock
         decisions.append(turn["decision"])
         return _handled("交给 agent 了", "t1")
 
+    memory = _remembered_fact(tmp_path, chat_id)
     _hctx(
         mock_context,
         SimpleNamespace(handle_turn=handle_turn),
         seed=False,
         model=ScriptedChatModel(reply=generate),
+        memory=memory.service(chat_id),
     )
 
     result = await handlers.handle_smalltalk(PluginRequest(text="画图", event=event), mock_context)
@@ -394,9 +561,12 @@ async def test_agent_taking_over_cancels_the_chat_reply_generated_alongside(mock
     assert await chat_slot_is_free(chat_id, 12345)
     await ack_reply_delivery(result)
     assert [m.source_plugin for m in bot_replies(chat_id)] == ["xiaoqing_agent"]
+    # 被放弃的那份聊天草稿取用过的记忆不算用过。
+    await settle_chat_background(mock_context)
+    assert memory.store.note(chat_id, "fact").use_count == 0
 
 
-async def test_failed_agent_handoff_generates_one_chat_reply(mock_context):
+async def test_failed_agent_handoff_generates_one_chat_reply(mock_context, tmp_path):
     phases  = []
     event   = _private_event("画图")
     chat_id = event_chat_id(event)
@@ -407,20 +577,25 @@ async def test_failed_agent_handoff_generates_one_chat_reply(mock_context):
             return {"handled": True, "decision": {"action": "task"}}
         return {"handled": False}
 
+    memory = _remembered_fact(tmp_path, chat_id)
     _hctx(
         mock_context,
         SimpleNamespace(handle_turn=handle_turn),
         seed=False,
         model=ScriptedChatModel(reply="聊天回复"),
+        memory=memory.service(chat_id),
     )
 
     result = await handlers.handle_smalltalk(PluginRequest(text="画图", event=event), mock_context)
 
     assert phases == ["decide", "act"]
     assert [seg["data"]["text"] for seg in result] == ["聊天回复"]
+    assert memory.store.note(chat_id, "fact").use_count == 0
     await ack_reply_delivery(result)
     assert [m.content for m in bot_replies(chat_id)] == ["聊天回复"]
     assert await chat_slot_is_free(chat_id, 12345)
+    # 回复真的发出去之后，这一轮取用的记忆才记一次使用。
+    await wait_until(lambda: memory.store.note(chat_id, "fact").use_count == 1)
 
 
 async def test_quoted_message_and_downloaded_images_reach_the_agent(mock_context, tmp_path):

@@ -14,6 +14,7 @@ from typing import Any
 from core.sdk.address import channel_name, scoped_owner
 from core.sdk.delivery import DeliverySegments
 from core.sdk.message import PluginRequest, extract_text
+from core.sdk.persona import day_key
 from core.sdk.plugin_base import Segments, segments
 from core.sdk.public_errors import log_public_error
 from core.shared.log import LogEvent
@@ -58,20 +59,19 @@ from .follow_ups import (
 from .frequency_control import decide_reply
 from .generation_limiter import CHAT_SUPERSEDED, GenerationLimitExceeded
 from .life.closing_guard import should_stay_silent
-from .life.daily_life import day_key, ensure_today
+from .life.daily_life import current_mood, ensure_today
 from .life.extract import AGENT_SOURCE
 from .life.online import probe_online_life
 from .life.push_log import Push, image_paths
 from .life.schedule import local_datetime, routine_factor
 from .life.schedule import state_text as routine_state_text
 from .media.event_media import build_effective_user_text
-from .memory.memory import idle_gap_before_turn, is_conversation_reply
+from .memory.memory import idle_gap_before_turn, is_own_reply
 from .message_parts import build_text_message_parts
 from .post_reply_tasks import spawn_life_extraction
 from .reply_payload import SmalltalkTurn
 from .runtime_state import (
     ChatRuntime,
-    ChatRuntimeState,
     allocate_local_id,
     bound_state,
 )
@@ -82,60 +82,6 @@ from .turn_generation import ensure_user_message_recorded, generate_smalltalk_tu
 log = logging.getLogger(__name__)
 
 # 会话状态与长空档判定
-
-
-_SLEEPY_MOOD_RE = re.compile(r"困|睡|迷糊")
-_QUIET_MOOD_RE  = re.compile(r"听|话少|轻一点|困")
-# 上一次有任何会话来消息的时间（进程内）：心境全局一份，空档也按全局算。
-_last_mood_check_at = 0.0
-
-
-def _refresh_mood_state(runtime: ChatRuntime, state: ChatRuntimeState, *, availability: str) -> str:
-    """挑选或复用角色此刻的心境。
-
-    规则：
-    - 心境全局一份，不随会话变化；已有未过期的直接沿用，不再随机重摇。
-    - 超过 state_force_refresh_after_idle_seconds 没有任何会话来过消息 → 视作"睡了一觉"，
-      重新挑。
-    - 作息是睡觉时换成犯困的心境（人设卡里有的话）；上课等忙碌时段偏向安静的心境。
-    - 没有可用心境 → 按 state_probability 摇是否进入某个心境；命中后随机一个时长。
-    """
-    cfg    = runtime.cfg.personality
-    states = list(cfg.card.moods)
-    if not states:
-        return ""
-
-    global _last_mood_check_at
-    now                 = time.time()
-    last_check          = _last_mood_check_at
-    idle_threshold      = cfg.state_force_refresh_after_idle_seconds
-    _last_mood_check_at = now
-
-    current = state.mood[0] if now <= state.mood[1] else ""
-    if current and idle_threshold > 0 and last_check and (now - last_check) > idle_threshold:
-        # 静默太久，强制让下面的逻辑走"重新决定"
-        current = ""
-    sleepy = [mood for mood in states if _SLEEPY_MOOD_RE.search(mood)]
-    if availability == "asleep" and sleepy and current not in sleepy:
-        current = ""
-
-    if current:
-        return current
-
-    if availability == "asleep" and sleepy:
-        candidates = sleepy
-    else:
-        if random.random() >= cfg.state_probability:
-            return ""
-        quiet      = [mood for mood in states if _QUIET_MOOD_RE.search(mood)]
-        candidates = quiet if availability == "busy" and quiet and random.random() < 0.5 else states
-
-    new_mood   = random.choice(candidates)
-    min_d      = max(60.0, cfg.state_min_duration_seconds)
-    max_d      = max(min_d, cfg.state_max_duration_seconds)
-    duration   = random.uniform(min_d, max_d)
-    state.mood = (new_mood, time.time() + duration)
-    return new_mood
 
 
 _SENSITIVE_EXTERNAL_TEXT_RE = re.compile(
@@ -193,7 +139,7 @@ def _external_headline(text: str) -> str:
 async def _maybe_reset_idle_conversation(
     event: dict[str, Any], runtime, state, *, chat_id: str
 ) -> None:
-    """本轮之前空了很久时清掉旧话题的临时状态，聊天历史和心境照留。"""
+    """本轮之前空了很久时清掉旧话题的临时状态，聊天历史照留。"""
 
     threshold = runtime.cfg.memory.conversation_idle_gap_seconds
     if threshold <= 0:
@@ -341,12 +287,12 @@ async def observe_outgoing_action(payload: dict[str, Any], context) -> None:
 
         text      = extract_text(action["segments"]).strip()
         full_text = text
+        # 截短之前先看整段里有没有登录凭据这类敏感内容。
+        sensitive = _SENSITIVE_EXTERNAL_TEXT_RE.search(text)
         if source_plugin == AGENT_PLUGIN:
             # 群友常常只引用结果接着说；记不下这条，就认不出那是在跟小青说话。
             text = text[:MAX_AGENT_MEMORY_CHARS]
-        # 截成开头之前先看整段里有没有登录凭据这类敏感内容。
-        sensitive = _SENSITIVE_EXTERNAL_TEXT_RE.search(text)
-        if source_plugin != AGENT_PLUGIN and len(text) > _MAX_EXTERNAL_MEMORY_CHARS:
+        elif len(text) > _MAX_EXTERNAL_MEMORY_CHARS:
             text = _external_headline(text)
         noisy = {item.strip().lower() for item in runtime.cfg.noisy_external_source_plugins}
         if sensitive or source_plugin.lower() in noisy or is_ignored_text(text, runtime):
@@ -485,8 +431,9 @@ async def plan_today(context: Any, runtime: ChatRuntime) -> None:
     card = runtime.cfg.personality.card
     await ensure_today(
         store       = bound_state(context).daily_life,
+        card        = card,
         persona     = card.facts(configured_bot_name(context)),
-        routine     = card.routine,
+        moment      = local_datetime(),
         secrets     = ai_route_context(context),
         llm         = runtime.cfg.llm_config("reasoning"),
         online_life = await probe_online_life(context, runtime),
@@ -521,11 +468,7 @@ async def _group_audience(
         if not (current is not None and msg.role == "user" and msg.message_id == current)
     ]
     said = earlier[-1] if earlier else None
-    if (
-        said is None
-        or not is_conversation_reply(said)
-        or time.time() - said.ts > _FOLLOW_UP_WINDOW_SECONDS
-    ):
+    if said is None or not is_own_reply(said) or time.time() - said.ts > _FOLLOW_UP_WINDOW_SECONDS:
         return False, False
     answered = next((msg for msg in reversed(earlier[:-1]) if msg.role == "user"), None)
     if answered is None or said.ts - answered.ts > _FOLLOW_UP_WINDOW_SECONDS:
@@ -539,9 +482,8 @@ def _apply_routine(event: dict[str, Any], hctx: HandlerContext) -> float:
     life = hctx.runtime.cfg.life
     if not life.enable_schedule_state:
         return 1.0
-    slot                              = hctx.runtime.cfg.personality.card.slot_at(local_datetime())
-    event["_xc_routine_text"]         = routine_state_text(slot)
-    event["_xc_routine_availability"] = slot.availability if slot is not None else "free"
+    slot                      = hctx.runtime.cfg.personality.card.slot_at(local_datetime())
+    event["_xc_routine_text"] = routine_state_text(slot)
     if not life.schedule_affects_pacing:
         return 1.0
     event["_xc_delay_factor"] = routine_factor(
@@ -577,11 +519,10 @@ async def _prepare_smalltalk_turn(
         log.info(LogEvent("smalltalk.closing_silence", chat_id=chat_id, text=text))
         return None
     routine_factor = _apply_routine(event, hctx)
+    moment = local_datetime()
+    today = state.daily_life.get(day_key(moment)) if runtime.cfg.life.enable_daily_life else None
     # 今天的生活小事还没安排时在后台安排一次；早上的定时任务通常已经做过
-    if (
-        runtime.cfg.life.enable_daily_life
-        and state.daily_life.get(day_key(local_datetime())) is None
-    ):
+    if runtime.cfg.life.enable_daily_life and today is None:
         spawn_bg_task(hctx.context, plan_today(hctx.context, runtime), name="daily_life:today")
     elsewhere, followup = (
         (False, False) if attention.forced else await _group_audience(text, event, hctx)
@@ -610,8 +551,8 @@ async def _prepare_smalltalk_turn(
         text         = text,
         forced       = attention.forced,
         force_reason = attention.force_reason,
-        mood_text    = _refresh_mood_state(
-            runtime, state, availability=event.get("_xc_routine_availability", "free")
+        mood_text    = current_mood(
+            today, moment, lasts_seconds=runtime.cfg.personality.state_max_duration_seconds
         ),
         started_at = started_at,
         follows_up = followup,
@@ -646,8 +587,8 @@ async def _maybe_reply_smalltalk(
     """协调闲聊门控、限流、生成和投递确认。
 
     准备阶段先重建有效输入并完成 attention/频率门控；进入生成配额后才确保用户消息
-    已记录，并在锁外生成回复。机器人状态只在外发成功后提交，摘要和表达
-    学习等后台任务也只在投递确认后启动。
+    已记录，并在锁外生成回复。机器人状态只在外发成功后提交，记忆取用的结算和
+    生活记录抽取等后台任务也只在投递确认后启动（表达学习随每条群友新发言触发）。
     """
     hctx    = HandlerContext.from_event(event, context)
     runtime = hctx.runtime

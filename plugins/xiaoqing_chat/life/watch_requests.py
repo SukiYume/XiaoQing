@@ -26,6 +26,7 @@ from typing import Any
 from core.sdk.address import is_private_scope
 from core.sdk.delivery import ScheduledDelivery
 from core.sdk.message import sender_display_name
+from core.sdk.persona import day_key
 from core.sdk.plugin_base import load_json, segments, write_json
 from core.shared.atomic_store import keyed_path_lock
 from core.shared.lifecycle import to_thread_owned
@@ -36,7 +37,6 @@ from ..chat_runtime import ai_route_context, configured_bot_name, load_runtime
 from ..llm.prompt_builder import build_dialogue_prompt
 from ..runtime_state import bound_state
 from ..store_base import get_profile_generation, profile_generation_path, session_is_current
-from .daily_life import day_key
 from .online import fetch_followups, report_told
 from .proactive import (
     DIALOGUE_ITEMS,

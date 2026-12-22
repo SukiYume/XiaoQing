@@ -27,13 +27,9 @@ from .media.marker_resolver import (
     COMMON_BUILTIN_STICKER_LABELS,
     ResolvedMarker,
     marker_media_part,
-    parse_marker,
-    resolve_marker,
-    strip_marker,
-    strip_outbound_marker_residue,
+    resolve_outbound_marker,
 )
-from .media.stickers import supports_builtin
-from .memory.memory import is_conversation_reply
+from .memory.memory import StoredMessage, is_conversation_reply, is_own_reply
 from .message_parts import (
     build_text_message_parts,
     merge_reply_media_parts,
@@ -43,6 +39,7 @@ from .message_parts import (
 from .reply_plan import ReplyGenerationPlan, prepare_reply_generation, with_requested_length_room
 
 if TYPE_CHECKING:
+    from .chat_runtime import HandlerContext
     from .reply_payload import SmalltalkTurn
 
 log = logging.getLogger(__name__)
@@ -140,7 +137,7 @@ async def _turn_images(
 async def _request_reply_candidate(
     plan: ReplyGenerationPlan, messages: list[dict[str, str]], images: ImageEvidence | None
 ) -> tuple[str, str] | None:
-    """请求一次候选并清理模型输出；返回候选文本和模型实际看到图片的方式，请求期间轮次作废时返回 None。"""
+    """请求一次候选；返回去掉了句首称呼的候选文本和模型实际看到图片的方式，请求期间轮次作废时返回 None。"""
 
     turn            = plan.turn
     hctx            = turn.hctx
@@ -186,18 +183,6 @@ async def _request_reply_candidate(
         log.info(LogEvent("reply.stale.abort", chat_id=hctx.chat_id))
         return None
     raw = _strip_sender_vocative(result.content, event_sender_name(turn.event))
-    raw = strip_junk_tail(
-        raw, turn.text + "".join(render_stored_message(message) for message in plan.history)
-    )
-    raw = tame_decorations(
-        raw,
-        [
-            render_stored_message(message)
-            for message in plan.history
-            if is_conversation_reply(message)
-        ],
-        COMMON_BUILTIN_STICKER_LABELS if supports_builtin(hctx.context) else (),
-    )
     log.info(
         LogEvent(
             "reply.llm.ok",
@@ -233,37 +218,70 @@ def _link_sources(plan: ReplyGenerationPlan) -> list[str]:
     ]
 
 
-async def _resolve_candidate_draft(plan: ReplyGenerationPlan, raw: str) -> ReplyDraft | None:
-    turn                                   = plan.turn
-    hctx                                   = turn.hctx
-    parsed                                 = parse_marker(raw)
-    resolved_marker: ResolvedMarker | None = None
-    marker_text                            = strip_outbound_marker_residue(
-        strip_marker(raw, parsed.raw_span) if parsed else raw
+async def finish_reply_text(
+    text: str,
+    hctx: HandlerContext,
+    *,
+    history: Sequence[StoredMessage],
+    current: str,
+    offered: bool,
+    split: bool        = False,
+    clause_split: bool = False,
+) -> tuple[list[str], ResolvedMarker | None]:
+    """她说出口的一段话发出前的收尾，聊天回复和办事时说的话共用。
+
+    - 句尾带出来的垃圾词去掉；对话里（``history`` 和对方这一轮的话 ``current``）本来就在说的词不算。
+    - 装饰按她最近的发言收拾，见 ``llm/decorations.py``。
+    - 出站标记：这一轮把素材摆给了她（``offered``）就对上真实素材，没摆就只去掉。
+    - 开头误带的“你：”或角色名、首尾引号、落单的【】和多余空白去掉；``split`` 打开时再分成气泡，
+      ``clause_split`` 见 ``process_llm_response``。
+
+    返回各个气泡的文字（不分气泡时至多一条）和对上的素材。
+    """
+
+    said = [render_stored_message(message) for message in history]
+    recent = [line for message, line in zip(history, said, strict=True) if is_own_reply(message)]
+    text = strip_junk_tail(text, current + "".join(said))
+    # 表情名在哪个通道都收拾：通道发不了内置表情时，换成的标记由下一步去掉或对上同名的表情包。
+    text = tame_decorations(text, recent, COMMON_BUILTIN_STICKER_LABELS, offered=offered)
+    text, resolved = await resolve_outbound_marker(
+        text,
+        offered     = offered,
+        context     = hctx.context,
+        runtime     = hctx.runtime,
+        chat_id     = hctx.chat_id,
+        history     = history,
+        media_store = hctx.state.media_store,
     )
-    if parsed is not None:
-        try:
-            resolved_marker = await resolve_marker(
-                parsed,
-                context     = hctx.context,
-                runtime     = hctx.runtime,
-                history     = plan.history,
-                chat_id     = hctx.chat_id,
-                media_store = hctx.state.media_store,
-            )
-        except Exception as exc:
-            log.warning(LogEvent("reply.marker.miss", chat_id=hctx.chat_id, error=exc))
     bubbles = process_llm_response(
-        marker_text,
+        text,
         hctx.runtime.cfg.postprocess,
         bot_name        = hctx.bot_name,
-        enable_splitter = not _wants_whole_document(turn.text),
+        enable_splitter = split,
+        clause_split    = clause_split,
+    )
+    return bubbles, resolved
+
+
+async def _resolve_candidate_draft(plan: ReplyGenerationPlan, raw: str) -> ReplyDraft | None:
+    """把候选文本收尾成可发的回复，她写的出站标记对上了真实素材时带上这份素材。"""
+
+    turn = plan.turn
+    hctx = turn.hctx
+    bubbles, resolved_marker = await finish_reply_text(
+        raw,
+        hctx,
+        history = plan.history,
+        current = turn.text,
+        # 发不发表情只有一个开关：这一轮有没有把素材摆给她。
+        offered = bool(plan.media_candidates),
+        split   = not _wants_whole_document(turn.text),
         # 对方提到了几句话或多少字时按原句分段，分句气泡会让句数和篇幅看起来不对。
         clause_split=not mentions_length(turn.text),
     )
     draft      = build_reply_draft(bubbles)
     media_part = marker_media_part(hctx.context, resolved_marker) if resolved_marker else None
-    if resolved_marker is None or media_part is None:
+    if media_part is None:
         return draft
     return ReplyDraft(
         text_parts   = draft.text_parts if draft else (),

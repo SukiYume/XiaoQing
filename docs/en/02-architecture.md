@@ -316,7 +316,7 @@ This section covers their roles, where they keep data, and the services they pro
 
 | Plugin | What it keeps | Services it provides | If it's disabled or missing |
 |---|---|---|---|
-| `xiaoqing_chat` | Chat history, when to reply, personality, and the rhythm of messages she starts herself | `core.observe_outgoing_action`, `chat.history`, `chat.rhythm`, `chat.ledger_switched`, `chat.urgent_offer`; receives messages as the `smalltalk_provider` | XiaoQing doesn't take part in chat |
+| `xiaoqing_chat` | Chat history, when to reply, personality, and the rhythm of messages she starts herself | `core.observe_outgoing_action`, `chat.history`, `chat.finish_text`, `chat.redact`, `chat.rhythm`, `chat.ledger_switched`, `chat.urgent_offer`, `chat.day`; receives messages as the `smalltalk_provider` | XiaoQing doesn't take part in chat |
 | `xiaoqing_agent` | Tasks, working directories, task records, pending approvals, and the list of approval exemptions | `agent.handle_turn`, `agent.report_delivery`, `agent.schedules`; `agent.run_schedule` for Core; `agent.overview`, `agent.decide_approval`, `agent.cancel_schedule` for the person themselves; `agent.summary` for the ledger's current-state snapshot | Chat works as usual but can't do tasks. Scheduled tasks don't run when due |
 | `xiaoqing_life` | Experiences, vocabulary, expressions, small research projects, creative works, records, and memes | `life.turn_context`, `life.export_memes` | Chat uses the same prompt as it would without this plugin |
 | `xiaoqing_memory` | Original records, notes, and pages | `memory.record`, `memory.recall`, `memory.search`, `memory.page` | The other four plugins keep working, but without long-term memory |
@@ -332,6 +332,7 @@ The diagram shows how they call each other. The agent uses tools through Core's 
 flowchart LR
     CHAT["xiaoqing_chat"] -->|"agent.handle_turn\n(decide / act)"| AGENT["xiaoqing_agent"]
     CHAT -->|"agent.report_delivery"| AGENT
+    AGENT -->|"chat.history\nchat.finish_text\nchat.redact"| CHAT
     AGENT --> CR["command_runner\nrun_command_text"]
     AGENT --> LT["local_tools\n(/shell)"]
     AGENT --> SSH["qingssh\nagent_command (/ssh)"]
@@ -339,41 +340,45 @@ flowchart LR
 ```
 
 - The agent can do exactly what the person who called it can do. `command_runner` runs commands as that person, as described in [Command](08-message-flow.md#e-command).
+- What XiaoQing says while doing a task goes through the same finishing function as a chat reply: it removes stray words carried at the end of a sentence, tidies decorations such as emoji and tildes, and clears a leading “你：” or character name added by mistake, surrounding quotes, and an unpaired `【` or `】`. The chat plugin tidies a same-turn reply when it sends it. What the agent sends on its own, meaning background results, scheduled reports, and progress, goes through `chat.finish_text` first and comes back as text only.
+- When the agent takes a turn, the chat plugin records the person's message in chat history before the agent starts working. After the agent runs a command whose arguments carry credentials, it asks chat through `chat.redact` to hide the credentials in that chat's history and in what is waiting to be pushed to unified memory. See [Arguments that carry credentials](03-plugin-development.md#arguments-that-carry-credentials).
 - Long-running Codex and QingSSH work doesn't keep either plugin's execution slot occupied. Even a sequential plugin can handle other calls while a long command runs.
 
 ### Scheduled tasks and approvals
 
-In a private chat, you can ask XiaoQing to do something later, such as “look this up tomorrow morning” or “check every Monday morning.” A task can also wake itself up later and keep working:
+In a private chat or a group, you can ask XiaoQing to do something later, such as “look this up tomorrow morning” or “check every Monday morning.” A task can also wake itself up later and keep working:
 
 ```mermaid
 flowchart LR
-    subgraph Create["Create task in private chat"]
+    subgraph Create["Create task in private chat or group"]
         A1["xiaoqing_agent"] -->|"user_schedules\n.create"| J["data_root/\nuser_schedules.json"]
     end
     subgraph Due["When task is due"]
         S["Core scheduler"] -->|"agent.run_schedule"| A2["xiaoqing_agent"]
-        A2 --> R1["Reply in\nprivate chat"]
-        A2 -->|"companion.offer"| R2["User's ledger"]
+        A2 --> R1["Reply in the chat\nwhere it was created"]
+        A2 -->|"companion.offer"| R2["Created in private chat:\ntheir ledger"]
     end
-    subgraph Query["Before private-chat reply"]
+    subgraph Query["Chat lookup"]
         C["xiaoqing_chat"] -->|"agent.schedules"| A3["xiaoqing_agent"]
     end
 ```
 
-Before replying in a private chat, the chat plugin checks existing tasks through `agent.schedules`. This helps it decide whether it can promise to do something later.
+The chat plugin uses `agent.schedules` to see the tasks the speaker has scheduled in this chat. It checks once before a private-chat reply and puts them in the prompt, which helps her decide whether she can promise to do something later. It checks again after a task reply is sent, in private chats and groups alike, to see whether what she promised to do later is really scheduled. Casual replies in a group don't check.
 
 Core schedules and starts these tasks:
 
-- Core only lets people create them in private chats and links each task to the person who requested it. There are limits on each person's number of tasks, the shortest interval, the total runs across all users each day and the catch-up window. See [User scheduled tasks](06-configuration.md#user-scheduled-tasks).
+- Core links each task to the person who requested it and records the chat where it was created. In a private chat, they can list and cancel all of their tasks. In a group, they can list and cancel only the ones they created in that group. There are limits on each person's number of tasks, the shortest interval, the total runs across all users each day and the catch-up window. See [User scheduled tasks](06-configuration.md#user-scheduled-tasks).
 - After a restart, Core schedules the tasks again. A run missed while XiaoQing was stopped runs about a minute after startup if it is still inside the catch-up window, and older ones are skipped. If the agent isn't loaded when a task is due, that run doesn't happen. The task stays in the schedule book and is handled by the same rules at the next startup.
-- When a task is due, Core creates that person's private-chat user principal with `unattended` set to true, meaning they aren't present. The task can do whatever that person could do **right now** if they sent the message themselves. Whether they were a Bot administrator when they created the task doesn't matter.
+- When a task is due, Core creates that person's user principal for the chat where the task was created, with `unattended` set to true, meaning they aren't present. A task created in a private chat uses the private-chat identity of their primary account. A task created in a group uses their identity in that group, with an unknown group role. The task can do whatever that person could do **right now** if they sent the message themselves. Whether they were a Bot administrator when they created the task doesn't matter.
 
-When nobody is there to approve an action, only read operations can run. The following need the person's approval first:
+The agent works with this principal. For a task created in a group, it sends the result straight back to that group and mentions the person. For a task created in a private chat, it sends the result to their private chat, or first offers it to their ledger so that chat brings it up at a good moment. See [Scheduled tasks in xiaoqing_agent (Chinese)](../../plugins/xiaoqing_agent/README.md#定时任务) for how it chooses. When nobody is present, only read operations can run. The following don't run on the spot:
 
 - Writing, deleting, sending something as XiaoQing outside the current chat, and commands that don't declare their effect.
 - `execute` commands that run code from their arguments, local code or file writes, server commands, and Codex.
 
-For these actions, the agent saves the complete call exactly as it is and adds it to the pending approvals. After sending the task result, it sends the complete call in a separate private message. If the call doesn't fit in one message, the agent neither saves nor runs it. When the person replies while present, the agent runs the exact call it saved earlier.
+When a task created in a private chat reaches one of these actions, the agent saves the complete call exactly as it is and adds it to the pending approvals. After sending the task result, it sends the complete call in a separate private message. If the call doesn't fit in one message, the agent neither saves nor runs it. When the person replies while present, the agent runs the exact call it saved earlier.
+
+When a task created in a group reaches one of these actions, the agent neither runs it nor saves an approval. Its reply asks the person to say it themselves in the group. Only the person, present in a private chat, can decide a pending approval, and the approved call runs with their private-chat identity.
 
 Approvals follow two rules:
 
@@ -393,7 +398,7 @@ The agent stores both pending approvals and the list of approval exemptions.
 
 ### Chat and online life
 
-`xiaoqing_life` browses the web and saves XiaoQing's experiences. `xiaoqing_chat` only reads the results it can use in a conversation:
+`xiaoqing_life` browses the web and saves XiaoQing's experiences, and `xiaoqing_chat` reads the results it can use in a conversation. In the other direction, `xiaoqing_life` asks chat for her offline life:
 
 ```mermaid
 flowchart LR
@@ -402,6 +407,7 @@ flowchart LR
     LIFE -->|"background GET"| HOSTS["Fixed hosts"]
     LIFE -->|"codex.travel_\npostcards"| CDX["codex"]
     CHAT["xiaoqing_chat"] -->|"life.turn_context\nlife.export_memes"| LIFE
+    LIFE -->|"chat.day"| CHAT
     BR["Browser"] -->|"web_port\n(12002 in the example)"| OBS["XiaoQing\nObservatory"]
 ```
 
@@ -409,6 +415,7 @@ Every 15 minutes, Core checks whether XiaoQing should go online. It checks for t
 
 - Before each reply, chat picks one or two related experiences to include in the prompt. If the request times out, fails, or the feature is off, chat continues as if there were no results. The same happens if the plugin isn't available.
 - Requests don't include a user ID or group ID. The data is only about XiaoQing, so access doesn't depend on the user and the system can use it too. Core provides `capabilities.life_context` only when the caller declares this service in `uses_services`.
+- Before each browsing session and before writing the journal, `xiaoqing_life` uses `chat.day` to ask the chat plugin for the small events of one of her days that have already happened, and for where the things she has on hand stand right now. The things on hand follow the persona in the prompts for browsing, research, works, and the journal, and the events are material for the journal entry. If the chat plugin isn't available, times out, or fails, both count as empty.
 - The XiaoQing observatory is a public website that `xiaoqing_life` declares in `plugin.json`, and it needs no login. Core's web host serves it on `plugins.xiaoqing_life.web_port` (12002 in the example config) at the address in `web.host`, starting and stopping with the application. Existing records remain visible even when life simulation is off.
 - A scheduled task asks Codex to draw travel postcards through `codex.travel_postcards`. It only starts a background task, so waiting for Codex doesn't keep either plugin's execution slot occupied.
 
@@ -444,6 +451,7 @@ Core checks memory every 30 minutes and consolidates it at night or when the bac
 
 - There are three scopes: `global` for XiaoQing herself, `g-2-qq-gq2tm` for a group, and `u-2-qq-gezdg` for a person. Things said privately don't appear in a group, and one group's information doesn't appear in another. If someone talks about themselves in a group, XiaoQing can use that in a private chat with the same person. The memory plugin decides what can be seen in every case.
 - A service provider learns the calling plugin from `context.caller` and the calling identity from `context.principal`. Core sets both, so nothing in the request can change them. A call made as a user can only work with memories in that person's own principal scope, and a request naming another scope is rejected. The memory plugin also sets which record types each caller can write.
+- `memory.recall` only reads and changes no record. Its result lists the notes it actually used. Once a message carrying that content is confirmed as sent, the caller marks those notes as used through `memory.record`: chat does it after a reply or a proactive message is delivered, and the agent does it when it starts a new task session. A draft that is never sent marks nothing.
 - If any original source contains text from a webpage, that memory is never given to `xiaoqing_agent`.
 - `life.turn_context` selects the online experiences for each chat turn without reading memory. XiaoQing's own page is organized from memory and may also mention what she saw online. If both mention the same experience, something she learned, or a diary entry, chat matches them by life's item key and keeps only life's details. Memory also saves topic words from what the group has been talking about recently. Chat sends these to life to suggest what XiaoQing might look up next.
 
@@ -494,7 +502,7 @@ If the person is busy, XiaoQing starts a private message only for material due w
 
 **Handling urgent items sooner**
 
-When the ledger receives an item with an importance of at least 0.9, or one due within 30 minutes, it calls `chat.urgent_offer` to wake the related chat. Chat keeps the notice in memory and adds at most one every 5 minutes for the same chat. `xiaoqing_chat.urgent_proactive` runs every minute and checks only chats with notices, using the same process as the regular check. If a notice is missed, the check every 20 minutes still handles the item.
+When the ledger receives an item with an importance of at least 0.9, or one due within 30 minutes, it calls `chat.urgent_offer` to wake the related chat. Chat keeps the notice in memory and adds at most one every 5 minutes for the same chat. `xiaoqing_chat.urgent_proactive` runs every minute and checks only chats with notices, using the same process as the regular check. If a notice is missed, the check every 5 minutes still handles the item.
 
 **Callers of these services**
 
@@ -513,7 +521,7 @@ flowchart LR
     CMD["/xc reset"] --> CHAT["xiaoqing_chat"]
     CHAT -->|"capabilities\n.scope_forget"| CORE["Core cleans up\ncurrent scope"]
     CORE --> ST["Delete this scope's\npending scheduled receipts"]
-    CORE -->|"private chat"| US["Remove user\nschedules"]
+    CORE --> US["Remove this scope's\nuser schedules"]
     CORE -->|"record first,\nclear on success"| PEND["Persisted record\nforget_pending.json"]
     CORE -->|"loaded plugins"| FG["forget(scope)"]
 ```
@@ -540,7 +548,7 @@ These plugins declare `forget`, and a reset removes the following data:
 | `xiaoqing_life` | `/life watch` tasks and progress records started from that chat |
 | `example_source` (not loaded by default) | Messages saved for that person |
 
-If a file holds only one scope, it's deleted. If several scopes share a file, the file is rewritten without that scope's data. Core handles its task list and `forget_pending.json` in the same way. See [`forget()`](03-plugin-development.md#forget) for the rules plugin developers need to follow.
+If a file holds only one scope, it's deleted. If several scopes share a file, the file is rewritten without that scope's data. Core handles its task list and `forget_pending.json` in the same way. See [`forget()`](03-plugin-development.md#forgetscope-context) for the rules plugin developers need to follow.
 
 Core checks plugin directories, loaded manifests and existing data directories. It records pending work before calling `forget` and clears each entry after successful cleanup. For unreadable manifests, Core logs the plugin name and error and tracks unresolved scopes. Pending erasure blocks linking on either account.
 

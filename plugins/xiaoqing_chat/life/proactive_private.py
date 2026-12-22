@@ -1,18 +1,24 @@
-"""私聊主动联系使用本人账本、当前会话的材料、安静窗口和每日配额。"""
+"""私聊主动联系使用本人账本、当前会话的材料、安静窗口和每日配额。
+
+别的插件今天已经发给对方的提醒和通知（比如 Pendo 的日程提醒）列进材料：对方看到过的事不再报一遍。
+"""
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Sequence
+from datetime import datetime, time
 from typing import Any
 
 from core.sdk.address import channel_name, format_scope
 from core.sdk.delivery import ScheduledDelivery
+from core.sdk.persona import DAY_START_HOUR, day_key, life_day
 
 from ..chat_runtime import configured_bot_name
 from ..llm.prompt_builder import build_dialogue_prompt
 from ..memory import client as memory_client
 from ..memory.memory import StoredMessage
 from ..store_base import get_profile_generation
-from .daily_life import day_key
 from .online import fetch_share_candidates
 from .open_loops import OpenLoop, open_loop_block
 from .proactive import (
@@ -25,16 +31,22 @@ from .proactive import (
     log_skip,
     near_due,
     offer_block,
+    own_life_blocks,
     share_block,
     tried_recently,
+    within_active_hours,
 )
+from .push_log import Push
 from .schedule import describe_now, local_datetime
 from .self_timeline import self_timeline_block
 
-_PRIVATE_DRAFT_INSTRUCTION = f"""这是一次主动找朋友说话的机会，不是对方在跟你说话。你们是私聊。
-材料里是你最近真的刷到、也许对方会感兴趣的事，别的插件递来、可以跟对方说的事，你从其他插件了解到的对方此刻状态（比如今天的日程安排与忙碌度、近期互动倾向），对方之前提过或者你答应过对方、时间已经到了的事，或者你们好几天没聊了。像想到对方时随手发的一两句就好，没人回也成立；几件事可以并在一条里说。
-分享刷到的事时说事情本身：是什么、哪一点会让对方想看，记下的原话、数字和细节直接说出来，值得点开的带上链接。
-别的插件递来的事，结合对方的记忆、今日日程负荷与近期偏好，看此刻值不值得打扰、怎么说对他真正有用（例如对方今天很忙或快有重要日程时，语气简短体贴，或者不急的事先不打扰）。
+_PRIVATE_DRAFT_INSTRUCTION = f"""这是你自己想起对方、想给他发条消息，不是对方在跟你说话。你们是私聊。
+下面是你手里现成的东西：这两天上网看到的和查明白的事，别的插件递来、可以跟他说的事，他今天的安排和忙不忙，他之前提过或者你答应过他、时间已经到了的事；也可能只是你们好几天没聊了。
+像朋友想到对方时随手发的一两句，没人回也成立；几件事可以并在一条里说。
+- 刷到的东西直接甩给他：是什么，里面哪个数、哪句话或哪个结果让你停了一下；记下的原话、数字和细节照说，值得点开的带上链接。说完事情本身就停。
+- 别的插件递来的事，对着你记得的他的情况挑着说；他今天排得满或者快有安排时说得短，不急的先放着。
+- 别的插件今天已经发给他的提醒和通知他都看到过了，设了提醒的日程到点也会有通知：这些事的时间不用你再报一遍。想就那件事说句别的（比如结束后问一句怎么样）照常说。
+- 时间到了的事，顺口问一句或提一句。
 事实按材料说；你自己的近况可以是模糊的小事，但要和“你最近说过的关于自己的事”对得上。
 没有自然的由头，或者和最近的聊天重复，就选择 skip；拿不准也 skip。
 {MEME_MOOD_RULE}
@@ -43,6 +55,9 @@ _PRIVATE_DRAFT_INSTRUCTION = f"""这是一次主动找朋友说话的机会，�
 
 _MIN_TOPIC_CHARS   = 2
 _MAX_PRIVATE_SHARE = 3
+# 列进材料的今天已经发给对方的推送：最多几条、每条留多少字
+_MAX_TOLD   = 6
+_TOLD_CHARS = 100
 
 
 def matches_interests(candidate: dict[str, Any], facts: str) -> bool:
@@ -69,6 +84,18 @@ def miss_block(days: float) -> str:
     )
 
 
+def told_block(pushes: Sequence[Push]) -> str:
+    """别的插件今天已经发给对方的提醒和通知：时间、来源和开头的一段。"""
+
+    lines = [
+        f"- {local_datetime(push.ts):%H:%M}（{push.source}）{' '.join(push.text.split())[:_TOLD_CHARS]}"
+        for push in pushes[-_MAX_TOLD:]
+    ]
+    if not lines:
+        return ""
+    return "别的插件今天已经用你的账号发给对方的提醒和通知（对方都看到过了）：\n" + "\n".join(lines)
+
+
 def friend_spoke_recently(history: list[Any], *, now: float, quiet_minutes: float) -> bool:
     return any(m.role == "user" and 0 <= now - m.ts < quiet_minutes * 60.0 for m in history)
 
@@ -84,12 +111,15 @@ async def consider_private(
 ) -> ScheduledDelivery | None:
     """账本开着的一个人这一次能不能主动找他、说什么。"""
 
-    cfg      = runtime.cfg.proactive
-    chat_id  = format_scope(channel_name(), "private", user_id)
+    cfg     = runtime.cfg.proactive
+    chat_id = format_scope(channel_name(), "private", user_id)
+    moment  = local_datetime(now)
+    if not within_active_hours(cfg, chat_id, moment):
+        log_skip(chat_id, "outside_active_hours")
+        return None
     record   = state.proactive_state.get(chat_id)
-    today    = day_key(local_datetime(now))
     interval = cfg.private_min_interval_minutes * 60.0
-    if record.count_on(today) >= cfg.private_daily_budget:
+    if record.count_on(day_key(moment)) >= cfg.private_daily_budget:
         log_skip(chat_id, "private_daily_cap")
         return None
     generation = get_profile_generation(context.data_dir, chat_id)
@@ -155,6 +185,7 @@ async def consider_private(
 
     bot_name = configured_bot_name(context)
     blocks   = [life_text] if life_text else []
+    blocks.extend(own_life_blocks(runtime, state, now))
     if life.enable_self_timeline:
         # 分享候选里已经有这几条经历的细节：自我页里只引用它们的行不再放。
         if page := recalled.self_page(c["episode_id"] for c in candidates):
@@ -165,6 +196,10 @@ async def consider_private(
         blocks.append(facts)
     if snapshot:
         blocks.append(snapshot)
+    # “今天”和每天的次数一样按她的一天算：过了午夜还没睡时，睡前发出去的提醒仍然算今天的
+    woke = datetime.combine(life_day(moment), time(DAY_START_HOUR), moment.tzinfo).timestamp()
+    if told := told_block(await asyncio.to_thread(state.push_log.since, chat_id, woke)):
+        blocks.append(told)
     parts = [f"现在：{describe_now(now)}。", *blocks]
     if candidates:
         parts.append(share_block([c["line"] for c in candidates]))
@@ -190,5 +225,6 @@ async def consider_private(
         chosen,
         _PRIVATE_DRAFT_INSTRUCTION,
         material,
-        due_loop=loop.loop_id if loop else "",
+        recalled_notes = recalled.note_ids,
+        due_loop       = loop.loop_id if loop else "",
     )

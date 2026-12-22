@@ -208,7 +208,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return command_result(HELP)
     if argument and node is not None and node.name in _NO_ARGUMENT_SUBCOMMANDS:
         return command_result(f"用法：/米家 {verb}\n完整帮助：/help 米家 {verb}", "error")
-    if text in {"接口", "调用", "天气城市", "份量"}:
+    if text in {"查询", "接口", "调用", "天气城市", "份量"}:
         return command_result(f"请补全参数，完整用法：/help 米家 {text}", "error")
     if text == "设置":
         summary = home.preference_summary(context)

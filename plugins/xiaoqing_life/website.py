@@ -19,14 +19,13 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Respon
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from core.sdk.persona import PersonaCard
+from core.sdk.persona import PersonaCard, clock_text, day_key, life_day
 from core.sdk.web import public_site
 from core.shared.constants import DEFAULT_CONFIG_TIMEZONE
 
 from . import persona_bridge
 from .config import SESSION_MINUTES, parse_life_config
 from .lifecycle import is_experience
-from .stats import day_key, life_date
 from .stores import life_data_directory, read_collection
 from .travel import travel_entries
 
@@ -92,7 +91,18 @@ def live_status(root: Path, moment: datetime | None = None) -> dict:
         "scene"   : scene,
         "activity": activity,
         "source"  : "生活记录" if recorded else "日常作息",
-        "routine" : card.routine,
+        # 作息卡的各个时段；``drift`` 是起止每天各浮动多少分钟以内
+        "routine": [
+            {
+                "days"        : slot.when,
+                "start"       : clock_text(slot.start),
+                "end"         : clock_text(slot.end),
+                "drift"       : slot.drift,
+                "activity"    : slot.activity,
+                "availability": slot.availability,
+            }
+            for slot in card.slots
+        ],
     }
 
 
@@ -109,8 +119,14 @@ def archive(root: Path, moment: datetime | None = None) -> dict:
             reverse = True,
         )
 
+    # 日记带着它写到的当天的小事（钟点和一句话），周记没有
     journal = [
-        {"date": r.get("day") or r.get("week"), "kind": r["kind"], "text": r["text"]}
+        {
+            "date"  : r.get("day") or r.get("week"),
+            "kind"  : r["kind"],
+            "text"  : r["text"],
+            "events": r["events"] if r["kind"] == "diary" else [],
+        }
         for r in past("journal", "at")
         if r["kind"] in ("diary", "weekly") and r["text"] and (r.get("day") or r.get("week"))
     ]
@@ -137,7 +153,7 @@ def archive(root: Path, moment: datetime | None = None) -> dict:
     stats = read_collection(directory / "state.json", dict).get("stats", {})
     week  = []
     for days_ago in range(6, -1, -1):
-        day = (life_date(now) - timedelta(days=days_ago)).isoformat()
+        day = (life_day(now) - timedelta(days=days_ago)).isoformat()
         row        = stats.get(day, {})
         activities = {choice: row.get(f"session.{choice}", 0) for choice in SESSION_MINUTES}
         studied    = activities["thread_continue"]

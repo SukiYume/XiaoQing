@@ -594,20 +594,31 @@ def _schedules_of(app: XiaoQingApp, user_id: int, group_id: int | None = None):
     ).capabilities.user_schedules
 
 
-async def test_user_schedules_belong_to_their_owner_in_private_chat(start_app):
-    """只在私聊里签发；建、列、删都只针对本人，别人看不到也删不了。"""
+async def test_user_schedules_belong_to_their_owner_and_the_chat_they_were_made_in(start_app):
+    """建、列、删都只针对本人，别人看不到也删不了；群里只有他在这个群里排的，私聊里是他的全部。"""
 
     app = await start_app()
     await _schedule_agent(app)
     mine, others = _schedules_of(app, OWNER), _schedules_of(app, OTHER)
-    assert _schedules_of(app, OWNER, group_id=20002) is None
     entry = await mine.create({"at": time.time() + 3600}, "查一下新文章", {"kind": "task"})
     assert [item["id"] for item in await mine.entries()] == [entry["id"]]
     assert f"user.{entry['id']}" in _scheduled_job_ids(app)
     assert await others.entries() == []
     assert await others.cancel(entry["id"]) is False
+
+    here, elsewhere = (_schedules_of(app, OWNER, group_id=group) for group in (20002, 20003))
+    reminder = await here.create({"at": time.time() + 3600}, "提醒交报告", {"kind": "task"})
+    assert [item["id"] for item in await here.entries()] == [reminder["id"]]
+    assert await elsewhere.entries() == []
+    assert await _schedules_of(app, OTHER, group_id=20002).entries() == []
+    assert {item["id"] for item in await mine.entries()} == {entry["id"], reminder["id"]}
+    # 私聊里排的事在群里既看不到也删不掉；别的群里也删不掉这个群的。
+    assert await here.cancel(entry["id"]) is False
+    assert await elsewhere.cancel(reminder["id"]) is False
+    assert await here.cancel(reminder["id"]) is True
     assert await mine.cancel(entry["id"]) is True
-    assert await mine.entries() == [] and f"user.{entry['id']}" not in _scheduled_job_ids(app)
+    assert await mine.entries() == []
+    assert not {f"user.{entry['id']}", f"user.{reminder['id']}"} & set(_scheduled_job_ids(app))
 
 
 async def test_user_schedule_survives_restart_and_fires_with_the_owners_current_rights(start_app):
@@ -637,6 +648,15 @@ async def test_user_schedule_survives_restart_and_fires_with_the_owners_current_
     assert principal.unattended and principal.is_private and not principal.is_bot_admin
     # 只跑一次的跑过就删。
     assert restarted.user_schedules.entries(f"qq:{OWNER}") == []
+
+    # 群里排的到点回到那个群：签发他在这个群里的无人值守主体。
+    reminder = await _schedules_of(restarted, OWNER, group_id=20002).create(
+        {"at": time.time() + 3600}, "提醒交报告", {"kind": "task"}
+    )
+    await run_user_schedule(restarted, reminder["id"])
+    _payload, in_group = PROBE.log("runs")[-1]
+    assert (in_group.user_id, in_group.group_id) == (str(OWNER), "20002")
+    assert in_group.unattended and not in_group.is_private
 
 
 def test_missed_runs_catch_up_once_within_the_window(tmp_path):

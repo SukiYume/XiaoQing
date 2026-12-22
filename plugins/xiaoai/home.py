@@ -162,6 +162,8 @@ async def handle(context: Any, text: str, message_id: int | str | None) -> Comma
         )
     if text in [d["name"] for d in devices["devices"].values()]:
         return CommandOutcome("completed", result_text=catalog.describe(devices, text))
+    # “查询 <原话>”在 plugin.json 里声明为只读：照常规划，执行器只放行读取。
+    read_only                          = text.startswith("查询 ")
     original_request: list[str] | None = [text]
     if text.startswith("调用 "):
         try:
@@ -173,7 +175,7 @@ async def handle(context: Any, text: str, message_id: int | str | None) -> Comma
         # 出粮数量按 Core 传入的发起人原话核对；直接发送的结构化调用没有可核对的原话。
         original_request = list(context.request_texts) or None
     else:
-        plan = await planner.plan(context, text, devices, settings)
+        plan = await planner.plan(context, text.removeprefix("查询 ").strip(), devices, settings)
     if set(plan) == {"clarify"}:
         question = plan["clarify"]
         if not isinstance(question, str) or not question.strip():
@@ -192,5 +194,12 @@ async def handle(context: Any, text: str, message_id: int | str | None) -> Comma
             ),
         )
     return await execute_plan(
-        context, io, devices, plan, message_id, profile, original_request=original_request
+        context,
+        io,
+        devices,
+        plan,
+        message_id,
+        profile,
+        original_request = original_request,
+        read_only        = read_only,
     )

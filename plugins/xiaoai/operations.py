@@ -221,8 +221,11 @@ def _prepare_plan(
     message_id: int | str | None,
     profile: dict[str, Any],
     original_request: list[str] | None,
+    read_only: bool,
 ) -> list[dict[str, Any]]:
     items = validate_plan(catalog, plan)
+    if read_only and any(item["operation"]["op"] != "read" for item in items):
+        raise BridgeError("查询只读取设备状态，这句话需要改动设备；控制设备用 /米家 <原话>。")
     if original_request is not None:
         check_requested_amount(original_request, items, catalog)
     if any(item["cap"].get("transport") == "speaker_silent" for item in items):
@@ -368,11 +371,13 @@ async def execute_plan(
     profile: dict[str, Any],
     *,
     original_request: list[str] | None = None,
+    read_only: bool                    = False,
 ) -> CommandOutcome:
     """校验并逐项执行设备计划；``profile`` 是绑定音箱的档案（红外扩展经它转发），
-    ``original_request`` 是发起人的原话，用来核对出粮数量。"""
+    ``original_request`` 是发起人的原话，用来核对出粮数量；``read_only`` 为真时计划里有读取以外的
+    操作就整份拒绝。"""
 
-    items = _prepare_plan(context, catalog, plan, message_id, profile, original_request)
+    items = _prepare_plan(context, catalog, plan, message_id, profile, original_request, read_only)
     if not items:
         return CommandOutcome(
             "unknown",

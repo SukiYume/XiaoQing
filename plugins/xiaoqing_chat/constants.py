@@ -8,8 +8,11 @@ UNKNOWN_WORDS_MAX = 6
 # 同一会话两次表达学习之间的最短秒数。
 EXPRESSION_LEARN_MIN_INTERVAL = 90.0
 
-# 触发一次表达学习所需的最少新消息数。
+# 触发一次表达学习所需的群友新发言条数。
 EXPRESSION_LEARN_MIN_MESSAGES = 10
+
+# 通道给的消息时间最多可以比本机时钟快这么多秒，再快就不采用。
+MESSAGE_CLOCK_LEAD_SECONDS = 300.0
 
 
 # “每分钟回复数”统计的滑动窗口：频控门和提示里的频率行都按这一分钟数回复条数。

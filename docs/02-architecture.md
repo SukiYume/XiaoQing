@@ -316,7 +316,7 @@ CHIME 和地震快讯使用 `sdk/delivery.py` 保存各个群的通知进度。�
 
 | 插件 | 拥有 | 提供的服务 | 关闭或不在时 |
 |---|---|---|---|
-| `xiaoqing_chat` | 聊天记录、回复时机、人设和主动开口的节律 | `core.observe_outgoing_action`、`chat.history`、`chat.rhythm`、`chat.ledger_switched`、`chat.urgent_offer`；以 `smalltalk_provider` 的身份接收消息 | 角色不参与聊天 |
+| `xiaoqing_chat` | 聊天记录、回复时机、人设和主动开口的节律 | `core.observe_outgoing_action`、`chat.history`、`chat.finish_text`、`chat.redact`、`chat.rhythm`、`chat.ledger_switched`、`chat.urgent_offer`、`chat.day`；以 `smalltalk_provider` 的身份接收消息 | 角色不参与聊天 |
 | `xiaoqing_agent` | 任务、工作目录、任务记录、待批准项和免问清单 | `agent.handle_turn`、`agent.report_delivery`、`agent.schedules`；给 Core 的 `agent.run_schedule`；给本人的 `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule`；给账本状态快照的 `agent.summary` | 聊天照常，只是不办事；排着的定时任务到点不跑 |
 | `xiaoqing_life` | 经历、词条、表达、小课题、作品、档案和梗图 | `life.turn_context`、`life.export_memes` | 聊天的提示词与没装时一致 |
 | `xiaoqing_memory` | 原始记录、笔记和页面 | `memory.record`、`memory.recall`、`memory.search`、`memory.page` | 其他四个插件照常工作，只是没有长期记忆 |
@@ -332,6 +332,7 @@ CHIME 和地震快讯使用 `sdk/delivery.py` 保存各个群的通知进度。�
 flowchart LR
     CHAT["xiaoqing_chat"] -->|"agent.handle_turn\n(decide / act)"| AGENT["xiaoqing_agent"]
     CHAT -->|"agent.report_delivery"| AGENT
+    AGENT -->|"chat.history\nchat.finish_text\nchat.redact"| CHAT
     AGENT --> CR["command_runner\nrun_command_text"]
     AGENT --> LT["local_tools\n(/shell)"]
     AGENT --> SSH["qingssh\nagent_command (/ssh)"]
@@ -339,41 +340,45 @@ flowchart LR
 ```
 
 - agent 能做的就是发起人自己能做的。`command_runner` 以发起人的身份运行命令，细节见[命令](08-message-flow.md#e-命令)。
+- 办事时说给对方的话和聊天回复走同一个收尾函数：去掉句尾带出来的多余词，收拾 emoji 和波浪号这类装饰，清掉开头误带的“你：”或角色名、首尾引号和落单的【】。当轮回复由聊天插件发送时整理；agent 自己发回会话的话，也就是后台任务的结果、定时任务的回报和进度，发出前经 `chat.finish_text` 整理，只留文字。
+- agent 接手的一轮，聊天插件先把这句话记进聊天记录，再让 agent 动手。agent 执行了参数带凭据的命令后，经 `chat.redact` 请聊天把这个会话聊天记录里的凭据隐去，等着推给统一记忆的内容里的也一并隐去，规则见[带凭据的参数](03-plugin-development.md#带凭据的参数)。
 - Codex 与 QingSSH 的长时间工作不会一直占着插件的执行名额。因此，串行插件执行一条长命令时，仍能处理其他调用。
 
 ### 定时任务与待批准项
 
-你可以在私聊里让小青以后再办事，例如“明天上午帮我查…”或“每周一早上看看…”。任务也可以过一阵自己醒来，再接着做：
+你可以在私聊或群里让小青以后再办事，例如“明天上午帮我查…”或“每周一早上看看…”。任务也可以过一阵自己醒来，再接着做：
 
 ```mermaid
 flowchart LR
-    subgraph Create["私聊创建任务"]
+    subgraph Create["私聊或群里创建任务"]
         A1["xiaoqing_agent"] -->|"user_schedules\n.create"| J["data_root/\nuser_schedules.json"]
     end
     subgraph Due["任务到点"]
         S["Core scheduler"] -->|"agent.run_schedule"| A2["xiaoqing_agent"]
-        A2 --> R1["发回用户私聊"]
-        A2 -->|"companion.offer"| R2["个人账本"]
+        A2 --> R1["发回创建任务的会话"]
+        A2 -->|"companion.offer"| R2["私聊里创建的：\n他的账本"]
     end
-    subgraph Query["私聊回复前查询"]
+    subgraph Query["聊天查询"]
         C["xiaoqing_chat"] -->|"agent.schedules"| A3["xiaoqing_agent"]
     end
 ```
 
-聊天插件在私聊回复前通过 `agent.schedules` 查看已经排好的任务，再决定能不能答应稍后办理。
+聊天插件通过 `agent.schedules` 查看说话人在这个会话里排好的任务。私聊回复前查一次，写进提示词，她据此决定能不能答应稍后办理。办事回复发出后也查一次，私聊和群里都查，核对她答应以后再办的事有没有排上。群里的闲聊回复不查。
 
 任务由 Core 负责排定和执行：
 
-- Core 只在私聊里提供创建任务的能力，并把任务绑定给当前用户。每人的任务数、最短间隔、所有人每天合计的运行次数和补跑时限都有限制，见[用户的定时任务](06-configuration.md#用户的定时任务)。
+- Core 把任务绑定给当前用户，并记下它是在哪个会话里创建的。他在私聊里能查看和取消自己的全部任务，在群里只能查看和取消他在这个群里创建的。每人的任务数、最短间隔、所有人每天合计的运行次数和补跑时限都有限制，见[用户的定时任务](06-configuration.md#用户的定时任务)。
 - Bot 重启后会重新登记任务。停机错过的一次，如果还在补跑时限内，会在恢复约 1 分钟后补跑，更早的不补。到时间时 agent 没有加载，这一次不会运行，任务留在日程表里，下次启动时按同样的规则处理。
-- 到时间后，Core 创建这个人在私聊中的用户主体，并把 `unattended` 设为真，表示他没有亲自在场。能做什么取决于他**此刻**的身份，和他现在亲自发消息时一样。创建任务时是不是 Bot 管理员不算数。
+- 到时间后，Core 创建这个人在创建任务的那个会话里的用户主体，并把 `unattended` 设为真，表示他没有亲自在场。私聊里创建的任务用他主账号的私聊身份，群里创建的任务用他在那个群里的身份，群角色未知。能做什么取决于他**此刻**的身份，和他现在亲自发消息时一样。创建任务时是不是 Bot 管理员不算数。
 
-没人在场时，只有查询可以直接执行。以下操作需要先由本人同意：
+agent 用这个主体办事。群里创建的任务，结果直接发回那个群并 @ 他。私聊里创建的任务，结果发到他的私聊，或者先递进他的账本，由聊天在合适的时候说，怎样选见 [xiaoqing_agent 的定时任务](../plugins/xiaoqing_agent/README.md#定时任务)。没人在场时，只有查询可以直接执行。以下操作不会当场执行：
 
 - 写入、删除、以小青的身份向外发送，以及没有声明性质的命令。
 - 执行参数中代码的 `execute` 命令、本机代码或文件写入、服务器命令和 Codex。
 
-遇到这些操作时，agent 会原样记下完整调用，列为待批准项。任务结果发出后，再把完整的调用单独发给他。一条消息放不下的调用，不会记录，也不会执行。他当面回答后，真正执行的就是之前存下的那一次调用。
+私聊里创建的任务遇到这些操作时，agent 会原样记下完整调用，列为待批准项。任务结果发出后，再把完整的调用单独发给他。一条消息放不下的调用，不会记录，也不会执行。他当面回答后，真正执行的就是之前存下的那一次调用。
+
+群里创建的任务遇到这些操作时，agent 不执行，也不记成待批准项，只在回复里请他本人到群里说。待批准项只能由他在私聊里当面决定，执行时用的也是他私聊的身份。
 
 批准时有两条规则：
 
@@ -393,7 +398,7 @@ flowchart LR
 
 ### 聊天与网上生活
 
-`xiaoqing_life` 负责替小青上网和保存经历，`xiaoqing_chat` 只读取可以用在聊天里的结果：
+`xiaoqing_life` 负责替小青上网和保存经历，`xiaoqing_chat` 读取可以用在聊天里的结果。反过来，`xiaoqing_life` 向聊天取她的线下生活：
 
 ```mermaid
 flowchart LR
@@ -402,6 +407,7 @@ flowchart LR
     LIFE -->|"后台 GET"| HOSTS["固定域名"]
     LIFE -->|"codex.travel_\npostcards"| CDX["codex"]
     CHAT["xiaoqing_chat"] -->|"life.turn_context\nlife.export_memes"| LIFE
+    LIFE -->|"chat.day"| CHAT
     BR["浏览器"] -->|"web_port\n(示例 12002)"| OBS["观测站"]
 ```
 
@@ -409,6 +415,7 @@ Core 每 15 分钟检查一次要不要上网，并按北京时间在每个整�
 
 - 每轮回复前，聊天插件会挑一两点和话题相关的经历，放进给模型的提示词。超时、报错、功能关闭或插件不在时，就当作没有。
 - 请求不含用户 ID 与群号。数据只和小青自己有关，所以不按用户身份限制，系统主体也可以使用。只有调用方在 `uses_services` 中声明需要这项服务，Core 才提供 `capabilities.life_context`。
+- 每次上网和写日记前，`xiaoqing_life` 通过 `chat.day` 向聊天插件取她某一天已经发生的生活小事，和手头的事此刻的进展。手头的事接在上网、研究、作品和日记各处提示词的人设后面，小事是日记的材料。聊天插件不在、超时或出错时，这两样都按没有处理。
 - 小青观测站是 `xiaoqing_life` 在 `plugin.json` 里声明的公开网页，不需要登录。Core 的网页服务在 `plugins.xiaoqing_life.web_port`（示例配置是 12002）端口上提供它，监听地址取 `web.host`，随应用启动和停止。即使关闭生活模拟，网站仍会展示已有记录。
 - 旅行明信片由定时任务通过 `codex.travel_postcards` 交给 Codex 绘制。定时入口只登记后台任务，等待 Codex 时，不会一直占用两个插件的执行名额。
 
@@ -444,6 +451,7 @@ Core 每 30 分钟检查一次，夜间或积压达到阈值时整理记忆。`m
 
 - 记忆有三个范围：`global` 是小青自己的事，`g-2-qq-gq2tm` 是一个群的事，`u-2-qq-gezdg` 是一个人的事。私聊的事不进群，一个群的事不进另一个群。一个人在群里说过的自己的事，可以带进和他本人的私聊。谁能看到什么，统一由记忆插件判断。
 - 服务提供方通过 `context.caller` 得知调用方插件的名字，通过 `context.principal` 得知调用身份，这两项都由 Core 设置，请求内容里写什么都不影响。用户发起的调用只能处理他自己主体范围里的记忆，请求里写别的范围会被拒绝。每个调用方能写哪些类型，由记忆插件规定。
+- `memory.recall` 只读取，不改任何记录，结果里列出实际用到的笔记。带着这些内容的话确认发出后，调用方再经 `memory.record` 给这些笔记记一次使用：聊天在回复或主动消息送达后记，agent 在开始新的办事会话时记。没发出去的草稿不记。
 - 如果一条内容的来源中包含网页文字，就不会交给 `xiaoqing_agent`。
 - 每轮聊天用到的网上经历由 `life.turn_context` 选择，不通过记忆读取。小青自我页由记忆整理，也会写到网上看过的东西。如果两边说到同一条经历、查明白的事或日记，聊天按 life 的条目键核对，只保留 life 提供的细节。记忆整理时还会记录群里最近在聊的话题词，由聊天转交给 life，作为上网查找的方向。
 
@@ -494,7 +502,7 @@ flowchart LR
 
 **提前处理紧急素材**
 
-账本收到重要度至少 0.9，或在 30 分钟之内到期的素材时，通过 `chat.urgent_offer` 唤醒对应会话。聊天会先在内存中记下来，同一会话 5 分钟内只记一次。每分钟运行的 `xiaoqing_chat.urgent_proactive` 只检查被唤醒的会话，处理步骤与普通定时检查相同。万一没有唤醒，20 分钟一次的定时检查仍会处理。
+账本收到重要度至少 0.9，或在 30 分钟之内到期的素材时，通过 `chat.urgent_offer` 唤醒对应会话。聊天会先在内存中记下来，同一会话 5 分钟内只记一次。每分钟运行的 `xiaoqing_chat.urgent_proactive` 只检查被唤醒的会话，处理步骤与普通定时检查相同。万一没有唤醒，5 分钟一次的定时检查仍会处理。
 
 **这些服务的调用方**
 
@@ -513,7 +521,7 @@ flowchart LR
     CMD["/xc reset"] --> CHAT["xiaoqing_chat"]
     CHAT -->|"capabilities\n.scope_forget"| CORE["Core 清理\n当前会话范围"]
     CORE --> ST["删除这个范围\n待结算的定时回执"]
-    CORE -->|"私聊"| US["删除用户定时任务"]
+    CORE --> US["删除这个范围的\n用户定时任务"]
     CORE -->|"先登记，成功后销账"| PEND["持久记录\nforget_pending.json"]
     CORE -->|"已加载插件"| FG["forget(scope)"]
 ```
@@ -540,7 +548,7 @@ Core 会同时调用已加载插件声明的 `forget`，每个调用最多等 10
 | `xiaoqing_life` | 从这个会话发起的 `/life watch` 任务和进度记录 |
 | `example_source`（默认不加载） | 带给这个人的话 |
 
-只存一个范围的文件直接删除；多个范围共用的文件，去掉这个范围的内容后整份重写。Core 自己的任务列表和 `forget_pending.json` 也这样处理。插件开发规则见 [`forget()`](03-plugin-development.md#forget)。
+只存一个范围的文件直接删除；多个范围共用的文件，去掉这个范围的内容后整份重写。Core 自己的任务列表和 `forget_pending.json` 也这样处理。插件开发规则见 [`forget()`](03-plugin-development.md#forgetscope-context)。
 
 Core 核对插件目录、已加载清单和已有数据目录。在调用 `forget` 前写入待清项，每个范围只在清理成功后销账。清单损坏或读取失败时，Core 记录插件名和错误，保留待处理的范围。待清期间，这个账号作为主账号或副账号的认领都会被阻止。
 

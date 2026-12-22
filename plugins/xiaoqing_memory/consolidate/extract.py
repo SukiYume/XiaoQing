@@ -5,6 +5,9 @@
 必须是这个人自己说的话或本人提出的办事要求；类型在白名单里。和已有笔记说的是同一件事时只更新印证
 时间，不新增。
 
+办事记录在这一批里带着办理结果（执行过的命令和结局）给模型看，帮它看懂发起人接着说的纠正和确认；
+办理结果和她自己的回复都不能当出处，写下的笔记来源一律是本人原话（``origin="user"``）。
+
 群聊里顺带给出这段在聊的话题词（``topics``），只核对出处编号在这一批里，见 ``topics.py``。
 """
 
@@ -37,7 +40,7 @@ SYSTEM = """你是{bot}。下面是你最近在{place}里的聊天记录和办�
 
 同一件事又被提到，放进 same。说法变了或他要求以后别再提，放进 changed，写新的说法和 usage。用户明确说已完成或取消的事在 changed 里填 ended=true 和完成依据。只有真正新的事才放进 notes。没什么值得记的就都给空数组。
 
-办事请求里只摘本人说明的个人情况、持续在做的事和明确适用于以后的习惯。单次参数、插件用法和执行结果留在办事记录里。
+办事请求是他让你办的事（这句话在聊天记录里已经有时，只写“原话见”那一条的编号）；括号里的办理结果是你实际执行的命令和这件事的结局，帮你看懂他接着说的话是在纠正什么、确认什么。办理结果和你的回复是你做的和你说的，不是他的话，不能当出处。从办事里记的是本人说明的个人情况、持续在做的事和适用于以后的习惯：他纠正你的做法、确认以后都这么办时，把他要的做法记成 person.pref，出处引他自己那句话。单次的参数和执行结果留在办事记录里。
 每条都要给出处。source 是那条记录的编号，quote 从原文里逐字摘取连续的 10 到 30 字。关于某个人的事只能引用他本人的发言和请求。
 
 只输出一个 JSON 对象：
@@ -98,9 +101,17 @@ def build_messages(
     zone: ZoneInfo,
     today: str,
 ) -> list[dict[str, str]]:
-    group      = is_group_scope(scope)
-    place      = "这个群" if group else "这段私聊"
-    lines      = [event_line(event, zone, bot_name) for event in batch if event.speaker_text]
+    group = is_group_scope(scope)
+    place = "这个群" if group else "这段私聊"
+    # 办事请求在这一批里已经是他的一条消息时，办事记录那一行只写办理结果、指回那条消息。
+    asked = {
+        (event.user_id, squash(event.text)): event.seq for event in batch if event.kind == "message"
+    }
+    lines = [
+        event_line(event, zone, bot_name, asked.get((event.user_id, squash(event.speaker_text)), 0))
+        for event in batch
+        if event.speaker_text
+    ]
     known_rows = [
         {"id": note.id, "about": note.subject, "kind": note.kind, "text": note.text}
         for note in known
@@ -143,32 +154,32 @@ def _source(event: Event) -> dict[str, Any]:
     return {"type": "event", "scope": event.scope, "seq": event.seq, "origin": event.origin}
 
 
-def _usage(item: Mapping[str, Any], event: Event, current: str) -> str:
+def _usage(item: Mapping[str, Any], current: str) -> str:
     """模型给的用法和 ``current`` 里更谨慎的一个：说法改了，他要求过别提的事照样别提。
 
-    模型没给或不合格时沿用 ``current``；avoid 要出自这个人自己说的话。
+    模型没给或不合格时沿用 ``current``。
     """
 
     usage = item.get("usage")
-    if usage not in USAGES or (usage == "avoid" and event.origin != "user"):
+    if usage not in USAGES:
         return current
     return max(current, str(usage), key=USAGES.index)
 
 
 def _resolve_subject(
     item: Mapping[str, Any], kind: str, event: Event, scope: str
-) -> tuple[str, str, str] | str:
-    """（对象，可信度，来源），或者拒绝的原因。"""
+) -> tuple[str, str] | str:
+    """（对象，可信度），或者拒绝的原因。"""
 
     if kind.startswith("group."):
         if not is_group_scope(scope):
             return "group_note_outside_group"
-        return group_subject(scope), "reported", event.origin
+        return group_subject(scope), "reported"
     about = item.get("about")
     # 关于某人的事，出处必须是他本人说的话或提出的请求。
     if not about or about != event.user_id:
         return "not_speaker"
-    return person_subject(about), "stated", "user" if event.kind == "message" else "tool"
+    return person_subject(about), "stated"
 
 
 def parse(
@@ -222,7 +233,7 @@ def parse(
         if isinstance(resolved, str):
             result.reject(resolved)
             continue
-        subject, confidence, origin = resolved
+        subject, confidence = resolved
         same = similar_active(subject, kind, text)
         if same is not None:
             touch(same, event, quote)
@@ -244,9 +255,9 @@ def parse(
             subject     = subject,
             text        = text,
             data        = data,
-            origin      = origin,
+            origin      = "user",
             confidence  = confidence,
-            usage       = _usage(item, event, "normal"),
+            usage       = _usage(item, "normal"),
             sources     = (_source(event),),
             quote       = quote,
             created_at  = now,
@@ -313,7 +324,8 @@ def parse(
             id           = new_note_id(),
             text         = text,
             data         = data,
-            usage        = _usage(item, event, old.usage),
+            origin       = "user",
+            usage        = _usage(item, old.usage),
             expires_at   = ends + ENDED_KEEP_DAYS * DAY if ends else 0.0,
             sources      = (_source(event),),
             quote        = squash(item.get("quote"))[:QUOTE_LIMIT],

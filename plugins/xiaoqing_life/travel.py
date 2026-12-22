@@ -21,7 +21,9 @@ from .stores import life_data_directory
 
 SEED        = Path(__file__).with_name("site") / "assets/travel"
 TRAVEL_ZONE = ZoneInfo("Asia/Shanghai")
-log         = logging.getLogger(__name__)
+# 最近这么多张明信片背面的手记原样交给 Codex：新的一句不和它们同一个开头、同一种句子
+_RECENT_NOTES = 8
+log           = logging.getLogger(__name__)
 
 
 def travel_entries(root: Path) -> list[dict]:
@@ -48,18 +50,24 @@ def _read_entries(directory: Path) -> list[dict]:
     return [entries[day] for day in sorted(entries, reverse=True)]
 
 
-def build_travel_prompt(day: date, recent: list[dict]) -> tuple[str, tuple[str, ...]]:
-    """返回送给 Codex 的完整创作指令，以及按角色、场景、成片顺序附上的三张参考图。"""
+def build_travel_prompt(day: date, recent: list[dict], diary: str) -> tuple[str, tuple[str, ...]]:
+    """返回送给 Codex 的完整创作指令，以及按角色、场景、成片顺序附上的三张参考图。
+
+    ``recent`` 是已经收进手帐的各站（新的在前）：画过的地方全部列出，最近几张背面的手记原样给出；
+    ``diary`` 是她最近的一篇日记，没有时为空。
+    """
     assets     = SEED.parent
     references = (
         assets / "travel-character.webp",
         assets / "library.webp",
         SEED / "2026-11-17/1.webp",
     )
-    places  = "、".join(f"{stop['country']}·{stop['city']}" for stop in recent[:20])
-    history = f"近期画过{places}。" if places else "这是第一站。"
+    places  = "、".join(f"{stop['country']}·{stop['city']}" for stop in recent)
+    history = f"已经画过{places}。" if places else "这是第一站。"
+    notes   = [photo["caption"] for stop in recent for photo in stop["photos"]][:_RECENT_NOTES]
+    written = "".join(f"\n- {note}" for note in notes)
     prompt  = f"""为天文系大二学生小青画 {day.isoformat()} 的世界旅行明信片。她还没去过那里，画的是本子里想象的旅程。
-{history}每天换一个地区，选一个近期没画过的目的地，画当地可辨认的景观和一件具体的小事。
+{history}每天换一个地区，选一个没画过的目的地，画当地可辨认的景观和一件具体的小事。
 用内置 GPT Image 生成一至两张独立的 16:9 横幅插画。以第一张附件为人物原设，沿用脸型、五官比例、
 灰紫短发与侧边小辫、蓝眼睛、金色星星耳环。她随身带深蓝色观测笔记本，封面有金色土星。
 第二张附件给出观测站的游戏插画风格，第三张给出旅行明信片的取景和质感。为新目的地重新构图。
@@ -74,9 +82,11 @@ def build_travel_prompt(day: date, recent: list[dict]) -> tuple[str, tuple[str, 
 画两张时选同一目的地的两个时段，让景别、焦段、人物占比、机位角度、动作和光线都拉开差异。
 例如清晨用广角从高处俯拍她沿岸行走，黄昏用中长焦从侧面平视近拍她低头速写。衣着和器材随活动变化。
 每张插画铺满画面，无字、无边框、无水印。
-逐张查看生成结果，用小青的口吻为每张图写一句具体的中文手记，写在明信片背面，
-只写画这张时想去看什么、到了想做什么，保持想象的口吻。把新图依次复制为
-{day}-1.png 和可选的 {day}-2.png，放进本任务的图片产物目录。参考图仅用作输入。
+逐张查看生成结果，替小青在每张明信片背面写一句中文手记。这本旅行手帐的扉页上写着
+“想去的地方，先画成一张明信片”，翻的人都知道里面是她照着资料想象着画的；背面是她画完随手写给自己看的一句。
+{f"她最近的一篇日记：{diary}" if diary else "她还没写过日记。"}
+{f"前几张背面写的是（每一张的开头和句子都不一样，这一张也换一种）：{written}" if written else "这是手帐里的第一句手记。"}
+把新图依次复制为 {day}-1.png 和可选的 {day}-2.png，放进本任务的图片产物目录。参考图仅用作输入。
 最终回复先给出以下格式的 JSON，再按插件约定列出图片链接。captions 依文件编号排列。
 {{"country":"国家或地区","city":"城市或地点","captions":["第一张图的手记"]}}"""
     return prompt, tuple(str(path.resolve(strict=True)) for path in references)
@@ -86,7 +96,7 @@ def already_published(directory: Path, day: date) -> bool:
     return any((folder / day.isoformat() / "entry.json").is_file() for folder in (SEED, directory))
 
 
-async def generate_travel_day(context: PluginContextProtocol, day: date) -> None:
+async def generate_travel_day(context: PluginContextProtocol, day: date, diary: str) -> None:
     directory = context.data_dir / "travel"
     try:
         if already_published(directory, day):
@@ -95,7 +105,7 @@ async def generate_travel_day(context: PluginContextProtocol, day: date) -> None
         generate = context.capabilities.services.get("codex.travel_postcards")
         if generate is None:
             raise RuntimeError("旅行绘图服务未加载")
-        prompt, references = build_travel_prompt(day, recent)
+        prompt, references = build_travel_prompt(day, recent, diary)
         result = await generate({"prompt": prompt, "references": references})
         if result["status"] != "done":
             raise RuntimeError(f"Codex 任务状态 {result['status']}")

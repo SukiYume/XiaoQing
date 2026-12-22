@@ -16,13 +16,13 @@
         {"name": "agent.cancel_schedule", "callback": "cancel_schedule", "callers": ["xiaoqing_companion"], "subject": "present"}
     ],
     "forget": "forget",
-    "uses_services": ["codex.agent_task", "qingssh.agent_command", "memory.record", "memory.recall", "chat.history", "companion.offer"],
+    "uses_services": ["codex.agent_task", "qingssh.agent_command", "memory.record", "memory.recall", "chat.history", "chat.finish_text", "chat.redact", "companion.offer"],
     "commands": [
         {
             "name": "agent",
             "triggers": ["agent"],
             "list_in_agent": false,
-            "help": "执行任务并交付结果，status 查运行状态，stop 停止任务，history 查记录，result 补发结果，new 开始新的办事会话，schedule 看和取消自己的定时任务，approve、reject 同意或不要一件等你点头的事（后三个只在私聊）。短任务当轮交付，耗时任务后台继续并按实际进展反馈；同一个人接着说会接上前面的事；任务权限跟随发起人。",
+            "help": "执行任务并交付结果，status 查运行状态，stop 停止任务，history 查记录，result 补发结果，new 开始新的办事会话，schedule 看和取消自己的定时任务（群里只列在这个群排的），approve、reject 同意或不要一件等你点头的事（只在私聊）。短任务当轮交付，耗时任务后台继续并按实际进展反馈；同一个人接着说会接上前面的事；任务权限跟随发起人。",
             "usage": "/agent <run|status|stop|history|result|new|schedule|approve|reject|help> [参数]",
             "effect": "read",
             "examples": ["/agent status"],
@@ -84,10 +84,9 @@
                 {
                     "name": "schedule",
                     "aliases": ["定时"],
-                    "help": "看你排着的定时任务和等你点头的事，cancel 取消一条；只在私聊里用。定时任务由你在私聊里让小青以后再办时排上，到点没有人在场，写入、删除、运行代码和对外的动作先发给你点头",
+                    "help": "看你排着的定时任务，cancel 取消一条：私聊里列出你排的全部和等你点头的事，群里只列你在这个群排的。定时任务在你让小青以后再办时排上，到点回到原来的会话，没有人在场：私聊里排的写入、删除、运行代码和对外的动作先发给你点头，群里排的只做查询和提醒",
                     "usage": "/agent schedule [cancel <编号>]",
                     "effect": "read",
-                    "contexts": ["private"],
                     "examples": ["/agent schedule"],
                     "invalid_examples": ["/agent schedule unknown"],
                     "subcommands": [

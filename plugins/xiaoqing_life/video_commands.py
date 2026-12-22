@@ -21,6 +21,7 @@ from typing import Any, Literal
 from core.sdk.address import channel_name, format_scope, owner_scope, scoped_owner
 from core.sdk.ai import route_configured
 from core.sdk.delivery import CommandOutcome, DeliverySegments
+from core.sdk.persona import day_key
 from core.sdk.plugin_base import build_action, segments
 from core.shared.log import LogEvent
 
@@ -33,7 +34,7 @@ from .planner import Decision
 from .sources.base import SourceError, SourceItem
 from .sources.subtitle import format_at
 from .sources.video import MAX_FRAMES, MAX_WINDOW, VideoRequest, parse_request, resolve
-from .stats import DAY, day_key
+from .stats import DAY
 from .stores import FORCED, OWN_CALLS, LifeStore, calls_today, new_id, video_job_scopes
 from .video import (
     WATCH_KEEP,

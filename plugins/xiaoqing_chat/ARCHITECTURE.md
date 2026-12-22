@@ -12,7 +12,7 @@
 
 1. 看消息是不是对她说的，决定要不要参与、什么时候参与。
 2. 整理这段对话、当前图片和人设，再从统一记忆（`xiaoqing_memory`）取本轮要用的内容。
-3. 请 `chat` 起草回复，`reasoning` 处理数值类回复和后台任务，`vision` 提供图像理解。
+3. 请 `chat` 起草回复，`reasoning` 处理数值类回复和后台任务，`vision` 提供图像理解，`embedding` 给群友的说法算语义向量。
 4. 本地核对草稿的依据，必要时带着原因修正一次。
 5. 把回复和图片按顺序变成通道消息，每个气泡单独等待发送结果。
 6. 根据发送结果保存聊天和学习状态，再把消息交给统一记忆。
@@ -67,29 +67,29 @@ flowchart TD
 |---|---|
 | `plugin.json` | 声明 `/xc`、`/channel`、六个定时任务、依赖、capability 和服务，以及 `forget`（`main.forget`）和 `owner_data`（`main.migrate_owner`）两个入口。`message_roles` 是 `ambient_chat`，让没人叫她的群消息也交给她 |
 | `__init__.py` | 包说明，没有逻辑 |
-| `main.py` | 启动和关闭插件，处理 `/xc` 并把 `/channel` 交给 `channel_admin.py`。还提供 Core 需要的观察、定时任务、账本通知（`ledger_switched` / `urgent_offer`）、`rhythm` 服务，以及定时消息发送前确认和结果处理（`confirm_delivery` / `settle_delivery`，由 `life/proactive.py` 导出） |
+| `main.py` | 启动和关闭插件，处理 `/xc` 并把 `/channel` 交给 `channel_admin.py`。还提供 Core 需要的观察、定时任务、账本通知（`ledger_switched` / `urgent_offer`）、`rhythm` 和 `day` 服务，以及定时消息发送前确认和结果处理（`confirm_delivery` / `settle_delivery`，由 `life/proactive.py` 导出） |
 | `handlers.py` | 记录收到的消息、判断要不要聊天、限制同时生成的数量，并处理 `observe_outgoing_action`。`_group_audience` 判断没叫她的群消息是不是在叫别人、是不是在接她的话（规则见 [README 的普通群聊的参与条件](README.md#普通群聊的参与条件)）。没预料到的聊天错误由 `_reply_after_failure` 处理。`call_bot_name_only` 从 `bot_name_only_replies` 挑一句短应答。确认发出或结果未知时写进聊天；同一个人一分钟内的下一句算在叫她，后面已有消息时不单独回复 |
-| `agent_bridge.py` | 把私聊和群里明确叫她的话交给 agent 判断，同时继续生成聊天回复。没人叫她的群消息不会进入 agent。连续几条请求会合在一起；agent 正要问的问题如果下一条已经回答，就不发送这个问题。任务结果和发送回执也写回同一个会话的聊天记录 |
+| `agent_bridge.py` | 把私聊和群里明确叫她的话交给 agent 判断，同时继续生成聊天回复。没人叫她的群消息不会进入 agent。连续几条请求会合在一起；agent 正要问的问题如果下一条已经回答，就不发送这个问题。agent 接手时先把这句话登记进聊天记录，再让它动手；当轮回复经 `finish_agent_text` 收尾，任务结果和发送回执也写回同一个会话的聊天记录。给 agent 的 `chat.finish_text` 和 `chat.redact` 两项服务也在这里 |
 | `commands.py` | `/xc` 的统计、重置、配置、记忆搜索、表达、黑话和模型切换。重置通过 `capabilities.scope_forget` 通知 Core |
 | `channel_admin.py` | `/channel` 的查看和操作。`look` 显示近期记录、消息 ID 和图片描述；`say` 用 `context.send_action` 发送，再通过 `spoken_line_receipt` 记成她的话；`groups`、`members`、`recall`、`call` 使用 `channel_actions` |
 | `chat_history.py` | 给 `/channel look` 和 agent 的 `chat.history` 服务查看聊天记录。`read_history` 按条数、关键词、发言人或是否有图筛选；只读调用方主体所在的会话 |
 | `chat_event.py` | 从标准消息里取会话、发送者，以及是否在叫她。判断 `@`、引用、叫名字，决定直接回复标记（`decide_attention`），并把 `@` 别人的对象换成展示名 |
-| `chat_runtime.py` | 行为配置文件或人设卡的修改时间变了，或者 Core 配置快照换了一代（只在写入密钥时）时重新加载配置，准备 AI route、屏蔽规则和会话锁。`scheduled_lines` 用 `agent.schedules` 取私聊对象的定时任务，同时保存这个会话最近一次结果；私聊回复和办事记录都能使用。`recent_scheduled_lines` 把这份结果留给没有用户身份的 agent 后台回调。`HandlerContext` 保存一轮要用的 runtime、state、chat_id、bot_name 和 AI route 句柄（内部字段名为 `secrets`，不含 API Key） |
+| `chat_runtime.py` | 行为配置文件或人设卡的修改时间变了，或者 Core 配置快照换了一代（只在写入密钥时）时重新加载配置，准备 AI route、屏蔽规则和会话锁。`scheduled_lines` 用 `agent.schedules` 取说话人在这个会话排着的定时任务（私聊里是他的全部，群里是他在这个群排的），同时保存这个会话最近一次结果；私聊的聊天回复把它写进提示词，办事回复（私聊和群里）发出后用它核对她答应以后再办的事，群里的闲聊回复不取。`recent_scheduled_lines` 把这份结果留给没有用户身份的 agent 后台回调。`HandlerContext` 保存一轮要用的 runtime、state、chat_id、bot_name 和 AI route 句柄（内部字段名为 `secrets`，不含 API Key）；有入站事件时用 `from_event`，服务调用用 `for_chat` |
 | `follow_ups.py` | 用 `inbound_backlog` 检查同一个人后面有没有聊天消息。命令、单独的链接、`@` 别人和空消息不算。`yields_to_follow_up` 决定这一轮让不让，`carry_turn` 把没回答的话和“仍在跟她说”的状态交给下一条，45 秒内有效；生成前和投递前都用它们 |
 | `frequency_control.py` | 检查间隔、冷却、每分钟上限和参与概率，返回这一轮的参与决定（`ReplyGateDecision`）。接她话的消息（`follows_own_reply`）用较短的间隔、不算每分钟上限、不抽签。找出只有内置表情、没有内容的图片和标点的群消息，按低信息群消息处理 |
 | `generation_limiter.py` | 限制所有聊天、单个会话和单个用户同时生成多少回复，以及每个用户每天最多生成多少次。同一会话的下一轮会先等上一条回复保存结果 |
 | `persona.py` | 按配置找到人设卡，路径优先级见 [人设卡的写法](README.md#人设卡的写法)。`core/sdk/persona.py` 按标记取出人物事实、聊天方式、闲聊示例、办事口吻、心情和作息 |
 | `turn_generation.py` | 在会话锁内写入用户消息，获准后在锁外请求草稿；没有可发的回复而又是直接回复时，从 `fallback_idle_replies` 挑一句 |
 | `reply_plan.py` | 汇集当轮资料：统一记忆、近期对话、人设、网上生活、反应规则和可发素材，生成 `ReplyGenerationPlan` 供每次尝试复用 |
-| `reply_generator.py` | 请求生成并解析草稿、核对依据，必要时携带具体原因修正一次。既不是 `forced`、也不是接她话（`follows_up`）的一轮，模型输出里有 `SKIP_TURN_RE` 认出的不接标记时记 `reply.skip`，不发也不重新生成。整理分段，并把图片接到回复里；每次模型返回后核对这一轮是否已经作废 |
+| `reply_generator.py` | 请求生成并解析草稿、核对依据，必要时携带具体原因修正一次。既不是 `forced`、也不是接她话（`follows_up`）的一轮，模型输出里有 `SKIP_TURN_RE` 认出的不接标记时记 `reply.skip`，不发也不重新生成。`finish_reply_text` 是她说出口的话发出前的收尾，聊天回复和办事的话共用：去句尾垃圾词、收拾装饰、处理出站标记、清掉误带的前缀和引号，聊天回复再分成气泡。之后把图片接到回复里；每次模型返回后核对这一轮是否已经作废 |
 | `turn_delivery.py` | 控制打字和气泡间隔，检查目标是否过期、是否要引用原话，再按每个气泡的回执保存或撤销状态。`spoken_line_receipt` 给短应答和 `/channel say` 保存发言 |
-| `post_reply_tasks.py` | 回复确认发出或可能已被看到后，学习表达、更新未完话头，并记录她说过的生活内容 |
+| `post_reply_tasks.py` | 回复确认发出或可能已被看到后，结算记忆取用和未完话头，并记录她说过的生活内容 |
 | `reply_media.py` | 连接消息、图片库和发送过程，并在确认后记录用了哪些素材 |
 | `reply_payload.py` | 把文字和图片变成要显示的内容和按顺序发送的消息。保存一轮回复共用的现场（`SmalltalkTurn`）：处理上下文、事件、文字、是否被叫到，以及生成和投递过程中补上的本地 ID、会话代际和耗时 |
 | `message_parts.py` | 在消息片段与 `content` / `media_items` 之间转换，渲染单条消息和学习用的对话 |
 | `media_registry.py` | 给历史图片保留短小、稳定的引用 |
-| `context_builder.py` | 准备表达、黑话和工具状态（时间、场景、回复频率）等补充信息 |
-| `runtime_state.py` | 保存各个 store、会话锁、等防抖的保存任务、后台任务、模型选择、心境和生成数量限制。给会话消息分配 `mN`，并判断要接的那句话离现在多远（最近 5 条直接回复，超过 15 条就丢弃） |
+| `context_builder.py` | 准备群友的说法、黑话和工具状态（时间、场景、回复频率）等补充信息。`expression_context` 挑每轮给她参考的 3 句说法：按和对方这句话的语义相似度排，一处字面重合折算成 0.02 的相似度，只在语义相近的几句之间分先后；这句话的向量最多等 1.5 秒，拿不到时只看字面。`lexical_tokens` / `lexical_overlap` 是给说法、黑话和表情候选排先后共用的字面重合打分 |
+| `runtime_state.py` | 保存各个 store、会话锁、等防抖的保存任务、后台任务、模型选择和生成数量限制。给会话消息分配 `mN`，并判断要接的那句话离现在多远（最近 5 条直接回复，超过 15 条就丢弃） |
 | `task_scheduler.py` | 登记后台任务（最多 64 个，`daily_life`、`expression_learn`、`media_refine` 同名单飞），把短时间内多次保存合成一次；聊天记录保存后，再交给统一记忆 |
 | `store_base.py` | 带数据目录绑定的存储基类、JSON 保存，以及重置代际文件的读写和核对 |
 | `constants.py` | 保存多个模块共用的限制和名称，以及默认的短应答和兜底文案 |
@@ -99,7 +99,7 @@ flowchart TD
 | 模块 | 负责什么 |
 |---|---|
 | `plugins/xiaoqing_chat/config/__init__.py` | 包说明，没有逻辑 |
-| `plugins/xiaoqing_chat/config/config.py` | 行为配置的 Pydantic 模型、字段范围、跨字段限制、三条 route 的默认调用参数，以及行为文件、部署配置和人设卡的加载与合并 |
+| `plugins/xiaoqing_chat/config/config.py` | 行为配置的 Pydantic 模型、字段范围、跨字段限制、四条 route 的默认调用参数，以及行为文件、部署配置和人设卡的加载与合并 |
 | `plugins/xiaoqing_chat/config/xiaoqing_config.json` | 随包的行为配置，只覆盖少数字段，见 [README 的行为配置](README.md#行为配置) |
 
 ### `llm/`：模型调用与回复依据
@@ -108,8 +108,8 @@ flowchart TD
 |---|---|
 | `gateway.py` | 读取并修复模型返回的 JSON。通过 Core 的 AI capability 请求 route。固定了模型时只使用它，并读取返回内容。`LLMCallConfig` 保存采样、长度、超时和重试设置，用 `as_kwargs()` 交给请求；需要长文时增加长度和超时 |
 | `prompt_builder.py` | 把人物资料、对话和图片摘要整理为回复提示词，写进提示词的对话最多取最近 20 条、1400 字。`addressed` 为假（群里没叫她、也不是接她话）时，当前这句写成她在旁边听到的，结尾写明接不接由她、不接只输出 `SKIP_TURN_MARK`（`[不接]`） |
-| `postprocess.py` | 先去掉开头误带的“你：”或角色名前缀，再保留正文，按空行、句子、逗号和字数分成气泡。完整规则见 [README 的投递](README.md#投递)。在本地检查内容、地址、原话和不可读媒体，返回修正原因 |
-| `decorations.py` | 用 `strip_junk_tail` 删除句尾垃圾词，再根据最近 6 条已发聊天回复处理表情和波浪号。还会把句尾的表情名称换成真正的内置表情。agent 当轮回复只处理装饰，不清理垃圾词；因为没有素材，会直接删掉表情名称 |
+| `postprocess.py` | 先去掉开头误带的“你：”或角色名前缀，再保留正文，按空行、句子、逗号和字数分成气泡。完整规则见 [README 的投递](README.md#投递)。`drop_lone_full_stops` 去掉 80 字以内的一条消息行尾的单个句号，聊天的每个气泡和办事的整段话都用它。在本地检查内容、地址、原话和不可读媒体，返回修正原因 |
+| `decorations.py` | 用 `strip_junk_tail` 删除句尾垃圾词，再根据她最近 6 条发言处理 emoji、波浪号和括号动作。句尾当文字打出来的表情名称，在这一轮给了可发素材时换成内置表情的出站标记，没给时删掉；哪个通道都这样处理，通道发不了内置表情时，这个标记由 `resolve_outbound_marker` 对上表情库里同名的一张或去掉。聊天回复和 agent 说给对方的话共用 |
 | `communication_constraints.py` | 从原话里读出句数、字数要求（约、至少、至多）、给几个人各写几条这类受众和条目数量词，以及群里自己定义的词义 |
 | `media_evidence.py` | 标记图片是否已经读取、哪里没有看清。`INBOUND_MEDIA_MARKER_RE` 找出图片标记，`marker_visible_speech` 取出图片里的台词 |
 
@@ -117,21 +117,21 @@ flowchart TD
 
 | 模块 | 负责什么 |
 |---|---|
-| `client.py` | 读写统一记忆（`memory.record`、`recall`、`search`，超时分别是 8、1.5、2 秒）。按会话的重置代际保存待发送的操作，推送失败后留到下一次再推 |
-| `memory.py` | 保存最近的 `StoredMessage`，每个会话一份 `{chat_id}.json`，上限 200 条 |
+| `client.py` | 读写统一记忆（`memory.record`、`recall`、`search`，超时分别是 8、1.5、2 秒）。按会话的重置代际保存待发送的操作，推送失败后留到下一次再推。每个会话推送时持有 `push_lock`；`Outbox.redact` 隐去等着推的事件和笔记操作里的凭据 |
+| `memory.py` | 保存最近的 `StoredMessage`，每个会话一份 `{chat_id}.json`，上限 200 条。`MemoryStore.redact` 隐去已记下的消息里的凭据 |
 | `ownership.py` | 绑定副账号时，在身份迁移事务里转移私聊历史、记忆队列、主动联系记录、表达、黑话和表情来源 |
 
 ### `life/`：生活连续性
 
 | 模块 | 负责什么 |
 |---|---|
-| `daily_life.py` | 生成每天的小事，避免和前四天重复。每件事都有细节，还会在失败后等一会儿再试；只给当天已经到时间的内容，被问到以前时才取前几天的 |
-| `schedule.py` | 按 Core 时区显示时间。读取人设卡〔作息〕，给出当前状态和今天的安排（`routine_day_plan`），计算插话和打字的系数（`routine_factor`） |
+| `daily_life.py` | 生成每天的小事（`ensure_today`）：把当天带浮动的作息切成时间表（`day_segments`），模型选每件事落在哪一段，钟点在段里抽并避开留着的两周用过的；和这两周写重了的几件交回去重写一次（`_echoes`）；失败后等一会儿再试。每件事带细节，可以带一条心境、动到一件手头的事。手头的事存在 `life/pursuits.json`：`due_today` 按日期抽出今天轮到的，`advance` 把一天里到某一刻为止动过的并进清单，`DailyLifeStore.pursuits` 给出此刻的进展，安排新的一天前 `fold_pursuits` 把昨天为止的存下。`today_block` 只给当天已经到时间的内容，`current_mood` 给出最近一件带心境的事留下的心境，被问到以前时才取前几天的 |
+| `schedule.py` | 按 Core 时区显示时间。读取人设卡〔作息〕当天带浮动的安排（`PersonaCard.day_plan`），给出当前状态和今天的安排（`routine_day_plan`），被问到几点起、哪天有课时给整份作息（`routine_block`），计算插话和打字的系数（`routine_factor`） |
 | `closing_guard.py` | 私聊双方都已经道别时，决定是否不再回复。认她那句是不是收尾前，先把对方在聊天记录里两个字以上的名字当称呼去掉 |
 | `self_timeline.py` | 检查她说过的近况、打算、承诺和往事，决定保存多久、谁能看到。群里的近况、打算和往事可以共用；承诺和私聊内容只留在对应的会话。实际记录存在统一记忆，往事 `story` 保留 90 天到一年，单独读取 |
 | `open_loops.py` | 定义群友未完话头和私聊里已经到时间的承诺（`OpenLoop.promise`），检查回复有没有问到，再生成提示。实际记录存在统一记忆，按说话人取出“顺便问”或“对方正在回答”；承诺只用“顺便问” |
-| `extract.py` | 发送后用一次 `reasoning` 找出新的近况和未完话头。用 `memory.search` 读取旧记录（话头按说话人的主账号标识对上，带着各自的时间），检查类别、说话人、ID 和时间，再把新操作和未推送的消息一起交给 `memory.record`。同一件事改了时间时更新原来那条；别的会话记下的话头只给模型对照。承诺有时间时写入 `due_at`。办事回复使用 `source=agent`：不新增话头，只结掉已有记录；私聊里有排着的定时任务时，只有任务支持的承诺才保存。同一会话一次处理一条，提交前再检查重置代际 |
-| `proactive.py` | 处理群聊主动开口；私聊和视频回话也会使用这里的起草、检查、发送前确认和结果处理。分工见下文 |
+| `extract.py` | 发送后用一次 `reasoning` 找出新的近况和未完话头。用 `memory.search` 读取旧记录（话头按说话人的主账号标识对上，带着各自的时间），检查类别、说话人、ID 和时间，再把新操作和未推送的消息一起交给 `memory.record`。同一件事改了时间时更新原来那条；别的会话记下的话头只给模型对照。承诺有时间时写入 `due_at`。办事回复使用 `source=agent`：不新增话头，只结掉已有记录；说话人在这个会话有排着的定时任务时，只有任务支持的承诺才保存。同一会话一次处理一条，提交前再检查重置代际 |
+| `proactive.py` | 处理群聊主动开口；私聊和视频回话也会使用这里的起草、检查、发送前确认和结果处理。`within_active_hours` 判断一个会话此刻在不在当天的活跃时段里，起点由 `start_drift` 按日期和会话定出当天晚几分钟。分工见下文 |
 | `proactive_private.py` | 选择一个有理由联系的私聊对象，并检查次数、安静窗口、冷却、间隔、上一条有没有回和对方是否忙。规则见 [README 的私聊里主动找你](README.md#私聊里主动找你) |
 | `proactive_state.py` | 保存上次主动说了什么、别人怎么回应、节律，以及正在发送的消息占用了多少次数。状态见下文 |
 | `push_log.py` | 把其他插件最近推送的文字和图片路径另存一份，每个会话最多 6 条，保留一天半。文字最多 3000 字；第一次要用配图时，通过 `vision` 写成文字并保存 |
@@ -143,7 +143,7 @@ flowchart TD
 - `proactive.py` 用 `draft_image` 决定附图。草稿说到的素材有可用的 `media.path` 就使用它；否则按 `meme_mood` 调用 `marker_resolver.resolve_marker` 从表情库选图。图片放进 `Outgoing.image_path`，最后排在文字后面。
 - 起草返回的 JSON 里，`offer_refs` 是说到的账本素材编号列表，`life_ref` 是说到的网上经历编号，都从 1 起，只认起草材料里出现过的（`parse_offer_refs`、`parse_life_ref`）。
 - `Outgoing` 保存消息内容和发送前需要检查的条件。Core 经 `ScheduledDelivery.confirm` / `settle` 调用插件当前加载的版本（接口见插件开发指南的[发送前确认，发送后结算](../../docs/03-plugin-development.md#发送前确认发送后结算)）。`confirm_delivery` 查看开关、活跃时段、目标群、路由、会话代际、对方刚才有没有说话、账本素材、视频请求和每天次数（群聊另看两次间隔），再返回 `ticket`。Core 先把发送结果存盘再结算，结算回调暂时不可用时保留待处理记录，之后交给已加载插件的同名回调。`settle_delivery` 使用消息键保存历史和次数，重复处理时不会算两次，并报告账本素材和到期事项。
-- `run_proactive` 可以只检查指定会话，`run_woken` 使用它执行高优检查。`begin_check` / `end_check` 防止两个任务同时处理同一会话。定时检查遇到活跃时段外或她睡着时整轮不开口，她忙时只跳过私聊；高优检查不受她“忙”的限制，但睡觉和活跃时段仍会检查。
+- `run_proactive` 可以只检查指定会话，`run_woken` 使用它执行高优检查。`begin_check` / `end_check` 防止两个任务同时处理同一会话。她睡着时整轮不开口；活跃时段由每个会话各自检查，群的沉寂期限当天放宽和活跃起点浮动同样多的分钟；她忙时只跳过私聊。高优检查不受她“忙”的限制，但睡觉和活跃时段仍会检查。
 - `_run_deadline` 只用 Core 给这次回调剩下时间的 5/6（`_RUN_SHARE`），Core 不限时时用 240 秒。Core 超时会丢掉这次交出的全部消息，剩下的时间留给收集结果。草稿发送并结算之前不写任何记录，整批被丢掉时也不会留下等待时间。
 - `proactive_private.py` 只找账本开着的人。对方忙不忙看 `companion.context` 的 `busy_now`，同一次得到的 `summary` 还会交给起草。
 - 私聊分享的网上经历来自 `fetch_share_candidates`，再按人物页里的兴趣筛选，最多 3 件。草稿的 `due_ref` 表示提到到期的事，送达后才记为已问。交出的 `Outgoing` 必须检查账本、确认起草后对方没说话，并占用私聊次数。
@@ -163,8 +163,8 @@ flowchart TD
 - 请求不包含用户 ID 和群号。没有能力、功能关闭、超时、异常或返回格式错误时，都当作空结果。
 - 群里会附上统一记忆提供的话题词。普通回复只用最近两三天的几项；主动开口取这个群仍记着的内容，最多 20 项。`xiaoqing_life` 用它认出哪些经历是听这个群聊到才去搜的，并在候选那一行里写明。
 - 请求还会附上 `explained_terms`：本群已经确认，并在这一轮解释过的黑话。网上生活不再解释相同的词；还没确认的不算。
-- `reply_plan` 先取网上内容，再把 `life_lines`（与当前话题有关的经历）和 `heart_notes`（每轮都使用的心得）分别加进 `life_block`。`shown_keys` 标出已经有细节的内容，用来去掉自我页里只引用它们的行。`slang_notes` 加到 `jargon_explanation`；没有群内表达时，才使用 `expression_hint`。
-- `sync_life_memes` 按 `life/life_memes_cursor.json` 的位置，分页读取 `life.export_memes`。再用 `emoji_library.import_external_emoji` / `remove_external_emoji` 增加或删除梗图，只修改来源以 `life:` 开头的内容。
+- `reply_plan` 先取网上内容，再把 `life_lines`（与当前话题有关的经历）和 `heart_notes`（每轮都使用的心得）分别加进 `life_block`。`shown_keys` 标出已经有细节的内容，用来去掉自我页里只引用它们的行。`slang_notes` 加到 `jargon_explanation`，`expression_hint` 排在群友的说法后面。
+- `sync_life_memes` 按 `life/life_memes_cursor.json` 的位置，分页读取 `life.export_memes`。再用 `emoji_library.import_external_emoji` / `remove_external_emoji` 增加或删除梗图，只修改来源以 `life:` 开头的内容。梗图的名字和“什么时候发”存进索引的 `label`、`usage`，画面描述和图上的字合成 `description`。
 - 对她说的话里有 B 站视频时，请求增加 `video_links` 和 `followup`。同一会话还在等的视频编号放进 `watch_ids`，每次最多 3 个。返回的 `watch.id` 只保存在聊天的 `watch_requests.json`，`watch_told` 则标记已经当场说过的内容。`agent_bridge` 先用 `mode=probe` 检查网上生活是否可用；可用时，这条消息不交给 agent。
 - `scheduled_life_followups` 在她醒着时用 `mode=followups` 取结果；每个视频每次最多给两个人起草，确认发出后用 `mode=told` 更新。没人等或找不到请求人时，也直接告诉网上生活已经结束。消息用 Core 的 `reply` 方式发回 `watch_requests.json` 里的会话，不受定时任务的目标群限制。
 
@@ -172,12 +172,13 @@ flowchart TD
 
 | 模块 | 负责什么 |
 |---|---|
-| `bw_expression_learner.py` | 从用户消息里找出表达，由模型自动审核，再保存。没通过审核的不会用进回复 |
+| `bw_expression_learner.py` | 让模型从群友的发言里挑可以直接说出口的短说法，只收逐字出自所标那一句、不带名字的片段；按群友说过的条数记数，新学的和没审过的一批交给模型审核，被否决的不再学。审核通过、还没有向量的说法一次请求算完向量（最多 64 句），这一次没拿到的留到下一批 |
+| `bw_expression_vectors.py` | 群友说法的语义向量。`embed_texts` 向 `embedding` 路由要单位向量，没配路由、等不到或请求失败时返回 `None` 并记 `expression.embed.unavailable`。`pack_vector` 把 512 维的向量压成存进说法记录的字符串：每个分量乘 127 取整成一个字节，再转 base64。`similarity` 算对方那句话的向量和一条存下的向量的余弦相似度 |
 | `baseline_store.py` | 表达和黑话一起使用的保存方法。读取时记住已有的内容，写回时只更新这次改过的部分，再与磁盘上的新内容合并。清理会话失败就报错 |
-| `bw_expression_store.py` | 保存表达。几处同时修改一条记录时，按字段合并 |
-| `bw_jargon_miner.py` | 找出黑话和它的前后文。原句解释或更正过，或者至少两段不重叠的用法能互相印证（模型明确说证据充分，引用至少两段，解释也不含糊），才把 `confirmed` 设为真；其他都先当候选 |
+| `bw_expression_store.py` | 保存群友的说法（`phrase`、`situation`、次数、审核状态和语义向量 `vector`）。几处同时修改一条记录时，按字段合并 |
+| `bw_jargon_miner.py` | 模型提出新词条和释义、用法、情绪；每个词被群友说过几次、每次的前后一句由代码在每批发言里数出来。原句解释或更正过，或者说够 3 次、至少两段不重叠的用法能互相印证（模型明确说证据充分，引用至少两段，解释也不含糊），才把 `confirmed` 设为真；其他都先当候选 |
 | `bw_jargon_store.py` | 保存每个会话的黑话。每条词条只在记下它的会话（`scope_chat_id`）里使用，回复、网上生活和 `/xc` 统计页都用这一条规则 |
-| `bw_message_recorder.py` | 记录已经学到哪里（学习水位），避免重复处理消息 |
+| `bw_message_recorder.py` | 记录已经学到哪里（学习水位）。`extract_and_learn` 由 `turn_generation.ensure_user_message_recorded` 在每条群友新发言记下后起一个单飞的后台任务调用：水位之后群友的新发言够一批时，取到这条之前为止的一段交给两个学习器，学完推进水位。水位记的是消息时间，通道给的时间最多可以比本机时钟快 5 分钟（`MESSAGE_CLOCK_LEAD_SECONDS`）；水位比这还靠后时，按系统时钟被回拨过处理，回到零水位重新取一批 |
 
 ### `media/`：媒体
 
@@ -192,7 +193,7 @@ flowchart TD
 | `render_cache.py` | 按图片哈希把摘要存进 `media/render_cache.json`，最多 1000 条，淘汰最久没更新的 |
 | `models.py` | 定义媒体类型、支持范围，以及提示词版本号 `MEDIA_ANALYSIS_PROMPT_VERSION` |
 | `emoji_library.py` | 保存表情并限制谁能使用，同时更新图片的补充信息 |
-| `marker_resolver.py` | 读取想发的图片描述，再找到允许使用的实际素材 |
+| `marker_resolver.py` | 挑出每轮摆给她的表情包候选（`build_media_candidates_block`），读取想发的图片描述，再找到允许使用的实际素材。标记里连候选的括号说明一起抄来时，按括号前的名字对；“想发”后面多打的一个“表”字照样认。`resolve_outbound_marker` 是聊天回复和办事回复共用的入口，并记 `reply.media` |
 | `stickers.py` / `sticker_catalog.py` | 把内置表情变成名称，并合并内置目录和运行时看到的新表情 |
 
 ---
@@ -220,9 +221,12 @@ flowchart TD
 | `forget(scope, context)` | Core（`plugin.json` 的 `forget`） | 重置一个会话。先取消还没保存的任务，再使用会话锁调用 `commands.reset_chat_session` |
 | `migrate_owner(migration, *, context)` | Core（`plugin.json` 的 `owner_data`） | 绑定副账号时把副账号的数据并入主账号，实现在 `memory/ownership.py` |
 | `read_history(payload, context)` | Core service `chat.history`（`xiaoqing_agent`） | 给 agent 的 `chat_history` 查看调用者所在的会话（由 `chat_history.py` 提供） |
+| `finish_text(payload, context)` | Core service `chat.finish_text`（`xiaoqing_agent`） | agent 主动发出的话走聊天回复的收尾：`{"text"}` → `{"text"}`（由 `agent_bridge.py` 提供） |
+| `redact_messages(payload, context)` | Core service `chat.redact`（`xiaoqing_agent`） | 把调用者所在会话聊天记录里出现的 `payload["values"]` 隐去并落盘，没有返回值；每个值至少 `MIN_REDACT_CHARS` 个字符，否则抛出 `ValueError`。隐去时持有这个会话的推送锁，等着推给统一记忆的事件和笔记操作里的同样的值一并隐去，之后推出去的都是隐去后的内容（由 `agent_bridge.py` 提供） |
 | `rhythm(payload, context)` | Core service `chat.rhythm`（`xiaoqing_companion`） | 返回调用者所在会话的消息数和常在时间：`{"messages", "hours"}` |
 | `ledger_switched(payload, context)` | Core service `chat.ledger_switched`（`xiaoqing_companion`） | 根据 `payload["scope"]` 和 `payload["on"]` 马上开始或停止记录节律，保留已有的数据 |
 | `urgent_offer(payload, context)` | Core service `chat.urgent_offer`（`xiaoqing_companion`） | 把 `payload["scope"]` 加入高优名单并马上返回；`payload["offer_id"]` 用于日志，同一会话 5 分钟内只加入一次 |
+| `day(payload, context)` | Core service `chat.day`（`xiaoqing_life`，每次上网和写日记前） | 返回她 `payload["day"]` 这一天到此刻为止已经发生的小事和手头的事此刻的进展：`{"events": [{"at", "text", "detail"}], "pursuits": [{"name", "progress"}]}` |
 | `shutdown(context)` | PluginManager | 停止新任务，保存数据，取消后台工作并等待它们结束 |
 
 ---
@@ -234,13 +238,13 @@ flowchart TD
 1. `observe_message` 把这句话写进聊天记录（`ensure_user_message_recorded`），期间图片经 `build_effective_user_text` 变成 `[图片：…]` 摘要。屏蔽词、`/xc` 命令和关闭聊天时不记。
 2. `handle_smalltalk` 进入 `_maybe_reply_smalltalk`。`HandlerContext.from_event` 取配置快照、状态和 AI route 句柄；`_prepare_smalltalk_turn` 依次做屏蔽词检查、长空档清理、`_resolve_attention`（`decide_attention`，还有上一条让出来的 `continued`）、私聊收尾沉默、作息系数、今天的小事还没安排时在后台 `plan_today`、`_group_audience` 和 `decide_reply`。没有叫她、概率没抽中时在这里返回，日志是 `smalltalk.no_reply`。
 3. 通过后得到 `SmalltalkTurn`。`_yields_to_follow_up` 发现同一个人后面还有排着的聊天消息，就记下这一条、把话和“在跟她说”的状态留给下一轮，这一轮不回。
-4. `answer_with_agent_or_chat` 在装了 agent 且 `forced` 时，同时启动 agent 的判断（`_decide`）和聊天生成（`_reply_with_chat`）。agent 要办事就丢弃聊天生成，由 `_act` 接手；失败时回到聊天。
+4. `answer_with_agent_or_chat` 在装了 agent 且 `forced` 时，同时启动 agent 的判断（`_decide`）和聊天生成（`_reply_with_chat`）。agent 要办事就丢弃聊天生成，由 `_act` 接手：先把这句话登记进聊天记录，再让 agent 动手，回复经 `finish_agent_text` 收尾后发出；失败时回到聊天。
 5. `_reply_with_chat` 先经 `GenerationLimiter.admit` 排进生成名额，再进 `generate_smalltalk_turn`：在会话锁内登记用户消息、记下会话代际，锁外调用 `generate_reply_draft`。
-6. `generate_reply_draft` 用 `prepare_reply_generation` 汇集本轮材料（统一记忆的 `recall`、近期对话、人设、网上生活、表达和黑话、反应规则、可发素材），然后最多两次：构造提示词，请求 `chat`（数值题且没固定模型时请求 `reasoning`），清理句尾垃圾词和装饰，解析 `[想发…]` 标记，`process_llm_response` 分成气泡，`check_reply` 核对依据。第一次没通过就把原因加进提示词再生成一次；第二次仍没通过，被叫到时返回 `MISSING_EVIDENCE_REPLY`。抽签放行的群消息走到这里时，模型可以只回 `SKIP_TURN_MARK`，这一轮就此结束。每次模型返回后都核对本轮有没有作废。
+6. `generate_reply_draft` 用 `prepare_reply_generation` 汇集本轮材料（统一记忆的 `recall`、近期对话、人设、网上生活、表达和黑话、反应规则、可发素材），然后最多两次：构造提示词，请求 `chat`（数值题且没固定模型时请求 `reasoning`），`finish_reply_text` 收尾（清理句尾垃圾词和装饰，这一轮给了可发素材、也就是 `reply_plan.offered_media` 不为空时解析 `[想发…]` 标记、没给时只去掉，`process_llm_response` 分成气泡），`check_reply` 核对依据。第一次没通过就把原因加进提示词再生成一次；第二次仍没通过，被叫到时返回 `MISSING_EVIDENCE_REPLY`。抽签放行的群消息走到这里时，模型可以只回 `SKIP_TURN_MARK`，这一轮就此结束。每次模型返回后都核对本轮有没有作废。
 7. 生成比 agent 的判断先完成时，要等判断出来：agent 要接手就不发聊天回复。
 8. `finalize_smalltalk_turn` 再检查一次是否作废，把媒体部件登记进注册表，`build_reply_payload_from_parts` 排出各个气泡，按作息和 `humanize` 等发送前的延迟，`_confirm_delivery_context` 再核对连续来信、会话代际和目标消息窗口，必要时让第一个气泡引用原话。
 9. 中间的气泡由 `_send_smalltalk_intermediate_batches` 逐个发送，各自领 `_ReplyBubbles` 的一张回执，气泡之间按 `humanize` 停顿。最后一个气泡包成 `DeliverySegments` 返回给 Core。
-10. 回执回调汇总到 `_ReplyBubbles._settle`：确认发出或结果未知的气泡进入 `record_bot_reply`（写聊天记录、`schedule_memory_persist` 防抖落盘并推给统一记忆、更新回复频率），再启动后台的 `spawn_post_reply_tasks`（表达学习、未完话头结算、生活记录抽取）和素材使用记录，最后记 `smalltalk.done`。一个都没发出时回滚，不写记录。
+10. 回执回调汇总到 `_ReplyBubbles._settle`：确认发出或结果未知的气泡进入 `record_bot_reply`（写聊天记录、`schedule_memory_persist` 防抖落盘并推给统一记忆、更新回复频率），再启动后台的 `spawn_post_reply_tasks`（记忆取用和未完话头结算、生活记录抽取）和素材使用记录，最后记 `smalltalk.done`。一个都没发出时回滚，不写记录。
 
 私聊和 `/xc` 走同样的流程，区别只在第 2 步直接 `forced`，不看概率和频率。定时的主动开口、视频回话没有第 1 到 7 步，由 `life/proactive.py` 起草，经 `ScheduledDelivery` 交给 Core，发送前后分别走 `confirm_delivery` 和 `settle_delivery`。
 
@@ -261,7 +265,9 @@ flowchart TD
 
 ### 出站
 
-`media/marker_resolver.py` 处理 `[想发表情:…]`、`[想发内置表情:…]` 和 `[想发图片:…]`，从允许使用的表情库、图片库、她自己发过的图和内置表情中选择。找不到就删掉标记。`reply_payload.py` 再按顺序准备消息，最后由 `reply_media.py` 记录实际使用的素材。
+`reply_plan.offered_media` 决定这一轮摆不摆素材：对方要表情或要图时摆，否则她最近 6 条发言里没有装饰才摆。摆的时候 `media/marker_resolver.py` 的 `build_media_candidates_block` 列出候选，`prompt_builder.outbound_media_prompt` 把配图的说明和候选写进聊天的系统提示；agent 接手的一轮由 `agent_bridge` 把同一段附在 `style_note` 后面。
+
+`marker_resolver.resolve_outbound_marker` 处理 `[想发表情:…]`、`[想发内置表情:…]` 和 `[想发图片:…]`：这一轮摆了素材才从允许使用的表情库、图片库、她自己发过的图和内置表情中选择，没摆或找不到就只删掉标记。`reply_payload.py` 再按顺序准备消息，最后由 `reply_media.py` 记录实际使用的素材。聊天回复和办事的当轮回复都经 `reply_generator.finish_reply_text` 走到这个入口，后台结果和定时回报经 `chat.finish_text` 只留文字。办事的当轮回复收尾后没有任何可发的内容时，这一轮不发，并经 `agent.report_delivery` 告诉 agent 没送达；agent 那边会先给只有表情标记的回复补一句话，所以平时走不到这里。
 
 ---
 
@@ -272,7 +278,7 @@ flowchart TD
 下面这些状态只在内存里。Bot 重启后，都会重新开始：
 
 - 每个会话的统计、锁、最近回复时间、连续次数和暂停时间。
-- 当前会话和全局使用的模型选择，以及全局共用的心境。
+- 当前会话和全局使用的模型选择。
 - 正在补充图片信息、学习聊天或等待保存的后台任务。
 - `GenerationLimiter`，负责限制同时生成的数量。
 

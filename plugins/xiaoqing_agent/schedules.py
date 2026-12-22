@@ -1,8 +1,10 @@
 """发起人自己的定时任务：排一件以后去办的事、让任务过一阵自己醒来接着做、列出和取消。
 
-定时任务存在 Core 的用户日程表里（``context.capabilities.user_schedules``，只在私聊里签发），到点时
-Core 以发起人此刻的身份调用 ``agent.run_schedule``，变成一次无人值守的任务（见 ``main.run_schedule``）。
-每条的 ``data`` 是 agent 自己的字段：
+定时任务存在 Core 的用户日程表里（``context.capabilities.user_schedules``）。私聊和群里都能排：
+私聊里看得到、取消得了他排的全部，群里只有他在这个群里排的。到点时 Core 以发起人此刻在原来那个会话里的
+身份调用 ``agent.run_schedule``，变成一次无人值守的任务（见 ``main.run_schedule``），结果发回原来的会话。
+没人在场时查询照常做；写入、删除、运行代码和对外的动作，私聊里排的记成待批准项等他点头，群里排的不执行，
+回复里请他本人在群里说（见 ``tools.hold_for_approval``）。每条的 ``data`` 是 agent 自己的字段：
 
 - ``kind``：``task``（``schedule_task`` 排的）或 ``wake``（``wake_me``，接着同一个办事会话做）；
 - ``request_texts``：发起人排这件事的那一轮说的原话和补充（旧→新），到点时照样交给插件核对；
@@ -21,6 +23,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .approvals import ApprovalStore
+from .tasks import ChatRef
 from .tools import Tool, ToolEnv, ToolError, ToolResult, object_schema, string_arg
 
 REPEATS = ("once", "daily", "weekdays", "weekly", "monthly")
@@ -76,14 +79,23 @@ def repeat_words(entry: dict[str, Any], zone: ZoneInfo) -> str:
     }.get(repeat, "")
 
 
-def describe(entry: dict[str, Any], zone: ZoneInfo) -> str:
-    """一条定时任务的一行：编号、怎么重复、下一次什么时候、要做的事。"""
+def where_words(entry: dict[str, Any]) -> str:
+    """群里排的任务到点在哪个群办；私聊里排的是空串。"""
 
-    nxt  = datetime.fromtimestamp(entry["next_run_at"], zone)
-    when = f"{nxt:%Y-%m-%d %H:%M}（周{_WEEKDAY_WORDS[nxt.weekday()]}）"
-    kind = "叫醒自己接着做" if entry["data"]["kind"] == "wake" else "要做"
-    rule = repeat_words(entry, zone)
-    return f"[{entry['id']}] {rule + '，' if rule else ''}下次 {when}，{kind}：{entry['task']}"
+    return f"在群 {entry['group']['group_id']} 里办" if entry["group"] else ""
+
+
+def describe(entry: dict[str, Any], zone: ZoneInfo) -> str:
+    """一条定时任务的一行：编号、怎么重复、下一次什么时候、要做的事；群里排的标出是哪个群。"""
+
+    nxt   = datetime.fromtimestamp(entry["next_run_at"], zone)
+    when  = f"{nxt:%Y-%m-%d %H:%M}（周{_WEEKDAY_WORDS[nxt.weekday()]}）"
+    kind  = "叫醒自己接着做" if entry["data"]["kind"] == "wake" else "要做"
+    rule  = repeat_words(entry, zone)
+    where = where_words(entry)
+    return f"[{entry['id']}] {rule + '，' if rule else ''}下次 {when}，{kind}：{entry['task']}" + (
+        f"（{where}）" if where else ""
+    )
 
 
 def _person_words(env: ToolEnv) -> list[str]:
@@ -98,16 +110,19 @@ def _person_words(env: ToolEnv) -> list[str]:
     ]
 
 
-def _service(env: ToolEnv) -> Any:
-    service = env.context.capabilities.user_schedules
-    if service is None:
-        raise ToolError("定时任务只能在和发起人的私聊里排。")
-    return service
+def user_schedules(context: Any) -> Any:
+    """Core 为这次请求的主体签发的定时任务能力。
+
+    agent 的每个入口都以用户主体运行（当面的消息和命令、到点的无人值守运行、本人在“小青”页上的操作），
+    清单声明了 ``user_schedules``，这些主体 Core 都签发，所以用它的地方不判空。
+    """
+
+    return context.capabilities.user_schedules
 
 
 async def _create(env: ToolEnv, trigger: dict[str, Any], task: str, data: dict[str, Any]) -> Any:
     try:
-        return await _service(env).create(trigger, task, data)
+        return await user_schedules(env.context).create(trigger, task, data)
     except ValueError as exc:
         raise ToolError(f"没排上：{exc}") from exc
 
@@ -127,10 +142,13 @@ async def _schedule_task(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
         "repeat"       : repeat,
         "created_by"   : env.task.task_id,
     }
-    entry = await _create(env, trigger_for(at, repeat), string_arg(args, "task").strip(), data)
-    return ToolResult(
-        f"排好了：{describe(entry, zone)}。到时候没有人在场：查询照常做，写入和对外的动作会先问他。"
+    entry  = await _create(env, trigger_for(at, repeat), string_arg(args, "task").strip(), data)
+    absent = (
+        "写入和对外的动作会先问他"
+        if env.task.chat.is_private
+        else "写入和对外的动作不做，回复里请他本人在群里说；结果发回这个群并 @ 他"
     )
+    return ToolResult(f"排好了：{describe(entry, zone)}。到时候没有人在场：查询照常做，{absent}。")
 
 
 async def _wake_me(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
@@ -164,7 +182,7 @@ async def _wake_me(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
 
 
 async def _list_schedules(env: ToolEnv, _args: dict[str, Any]) -> ToolResult:
-    entries = await _service(env).entries()
+    entries = await user_schedules(env.context).entries()
     if not entries:
         return ToolResult("他现在没有排着的定时任务。")
     zone = env.context.timezone()
@@ -173,7 +191,8 @@ async def _list_schedules(env: ToolEnv, _args: dict[str, Any]) -> ToolResult:
 
 async def _cancel_schedule(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     schedule_id = string_arg(args, "id").strip().strip("[]")
-    if not await cancel_own(_service(env), env.approvals, env.task.chat.owner, schedule_id):
+    service     = user_schedules(env.context)
+    if not await cancel_own(service, env.approvals, env.task.chat, schedule_id):
         raise ToolError(f"他没有编号为 {schedule_id} 的定时任务；用 list_schedules 看看现有的。")
     return ToolResult(f"取消了定时任务 [{schedule_id}]。")
 
@@ -185,31 +204,31 @@ def live_chains(entries: list[dict[str, Any]]) -> set[str]:
 
 
 async def cancel_own(
-    service: Any, approvals: ApprovalStore, owner: int | str, schedule_id: str
+    service: Any, approvals: ApprovalStore, chat: ChatRef, schedule_id: str
 ) -> bool:
-    """删掉 ``owner`` 自己的一条定时任务，再去掉已经没有任务的那几串的免问清单；没有这一条时返回假。
+    """删掉发起人在 ``chat`` 这个会话里看得到的一条定时任务；没有这一条时返回假。
 
-    ``service`` 是 Core 为他签发的定时任务能力，``cancel_schedule`` 工具、``/agent schedule cancel``
-    和“小青”页上的删除都走这里。
+    ``service`` 是 Core 为他在这个会话签发的定时任务能力，``cancel_schedule`` 工具、``/agent schedule
+    cancel`` 和“小青”页上的删除都走这里。免问清单只属于私聊里排的任务：在私聊里删完，再去掉已经没有
+    任务的那几串的免问清单（私聊里 ``service.entries()`` 是他的全部任务）。
     """
 
     if not await service.cancel(schedule_id):
         return False
-    await approvals.keep_chains(owner, live_chains(await service.entries()))
+    if chat.is_private:
+        await approvals.keep_chains(chat.owner, live_chains(await service.entries()))
     return True
 
 
 def schedule_tools(env: ToolEnv) -> dict[str, Tool]:
-    """私聊里才有（Core 只在私聊里签发日程表）；没人在场的运行里不能排新事、不能取消，只能叫醒自己。"""
+    """没人在场的运行里不能排新事、不能取消，只能叫醒自己和列出。"""
 
-    if env.context.capabilities.user_schedules is None:
-        return {}
     attended = env.task.unattended is None
     tools    = [
         Tool(
             "schedule_task",
-            "安排你自己在指定时间执行一项任务，办完告诉发起人。"
-            "现有命令能直接满足请求时按该命令的说明办理。"
+            "安排你自己在指定时间回到当前会话执行一项任务（包括到点提醒他），办完告诉发起人。"
+            "当前会话里可用的命令能直接满足请求时按该命令的说明办理，其余情况用它排上。"
             "at 写第一次去办的时刻，格式 YYYY-MM-DD HH:MM，按“当前时间”里的时区。"
             "repeat 不填就是只办一次；要重复写 daily、weekdays、weekly（按 at 那天是周几）或 monthly（按 at 那天是几号）。"
             "task 用一句话写清到时候要做什么、怎么交代给他。on_time 为 true 时结果一出来就发给他"
@@ -236,7 +255,8 @@ def schedule_tools(env: ToolEnv) -> dict[str, Tool]:
         ),
         Tool(
             "list_schedules",
-            "列出发起人排着的定时任务：编号、怎么重复、下一次时间和要做的事。",
+            "列出发起人在这个会话里看得到的定时任务（私聊里是他的全部，群里是他在这个群里排的）："
+            "编号、怎么重复、下一次时间和要做的事。",
             object_schema({}),
             _list_schedules,
         ),

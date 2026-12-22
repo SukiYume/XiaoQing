@@ -51,6 +51,7 @@
                 {
                     "name": "event",
                     "aliases": ["e", "calendar", "日程", "事件"],
+                    "shortcuts": ["日程"],
                     "help": "日历事件与预约，event 管理单次、重复和多节点日程，支持开始时间、地点和多次提醒。代办后按结果说明事项和实际安排的时间。",
                     "usage": "/pendo event <add|record|list|view|edit|delete|reminders> [args...]",
                     "effect": "read",
@@ -166,6 +167,7 @@
                 {
                     "name": "todo",
                     "aliases": ["task", "t", "待办", "任务"],
+                    "shortcuts": ["待办"],
                     "help": "待办清单与完成状态，todo 管理任务、计划日期和截止时间；日历预约使用 event",
                     "usage": "/pendo todo <add|list|view|done|cancel|undone|edit|delete> [args...]",
                     "effect": "read",
@@ -198,7 +200,7 @@
                         },
                         {
                             "name": "done",
-                            "help": "把待办标为完成",
+                            "help": "把一条待办标为已完成，记录保留，undone 可恢复。id 是 todo add、todo list 或 search 回报里这条待办的 8 位 ID，一次一条。已完成的待办再执行一次保持原样。",
                             "usage": "/pendo todo done <id>",
                             "effect": "write",
                             "examples": ["/pendo todo done todo_123"],
@@ -244,6 +246,7 @@
                 {
                     "name": "diary",
                     "aliases": ["d", "journal", "日记"],
+                    "shortcuts": ["日记"],
                     "help": "写日记、查看日记并使用引导模板",
                     "usage": "/pendo diary <add|list|view|template|delete> [args...]",
                     "effect": "write",
@@ -278,6 +281,7 @@
                             "name": "template",
                             "help": "无参数列模板；编号/名称/ID启动真人多轮填写。Agent 一次保存日记使用 diary add。",
                             "usage": "/pendo diary template [编号|名称|id]",
+                            "effect": "write",
                             "examples": ["/pendo diary template 1"],
                             "invalid_examples": ["/pendo diary template 999"]
                         },
@@ -386,7 +390,7 @@
                 {
                     "name": "ledger",
                     "aliases": ["bill", "finance", "记账", "账单"],
-                    "help": "管理个人账目。用 add、quick 或 record 代记时，分类优先用本次指定的，其次用本人明确说过的分类偏好。两者都没有时，保存前先用 /pendo search <摘要> type:ledger transaction_type:<expense|income> 查本人历史。只看摘要完全相同、收支方向一致的账目，分类一致就沿用。没有稳定匹配时按摘要选明显的常用分类（午饭→餐饮、打车→交通），拿不准用其他。记账成功后按回报简述交易摘要和金额，分类、编号等明细在用户询问或需要核对时再说。用 list 或 /pendo search 找记录，凭返回的 ID 用 view 查看、edit 原地修改。",
+                    "help": "管理个人账目。add、quick 或 record 一条命令记一笔，用户没指定的分类由 Pendo 按本人的历史账目补上，取法见 add。记账成功后按回报简述交易摘要和金额，分类、编号等明细在用户询问或需要核对时再说。用 list 或 /pendo search 找记录，凭返回的 ID 用 view 查看、edit 原地修改。",
                     "usage": "/pendo ledger <add|quick|record|list|view|edit|delete|summary> [参数]",
                     "effect": "read",
                     "examples": ["/pendo ledger"],
@@ -394,26 +398,26 @@
                     "subcommands": [
                         {
                             "name": "add",
-                            "help": "带金额和描述一次保存。空参数进入真人交互，Agent 使用带参数形式。金额为正数，以元填写。type:expense 表示支出（默认），type:income 表示收入，也可用 out 或 in。保留完整的交易摘要，含空格的字段值用双引号。cat 或 category 填选定的分类，支持自定义，省略时存为其他。date 填 YYYY-MM-DD，默认用户当地今天，摘要中的时间词原样保留。",
-                            "usage": "/pendo ledger add <金额> <描述> [type:expense|income] [cat:分类] [date:YYYY-MM-DD]",
+                            "help": "带金额和描述一次保存。空参数进入真人交互，Agent 使用带参数形式。金额为正数，以元填写。type:expense 表示支出（默认），type:income 表示收入，也可用 out 或 in。保留完整的交易摘要，含空格的字段值用双引号。cat 或 category 是用户指定的分类（这次说的，或以前明确说过的偏好），支持自定义。guess 是按摘要推测的分类（午饭→餐饮、打车→交通）。没写 cat 时沿用本人同方向、摘要完全相同的账目里用得最多的分类（其他不算），次数相同取最近一笔的；没有这样的账目时用 guess，也没写 guess 就存为其他。date 填 YYYY-MM-DD，默认用户当地今天，摘要中的时间词原样保留。",
+                            "usage": "/pendo ledger add <金额> <描述> [type:expense|income] [cat:分类] [guess:推测分类] [date:YYYY-MM-DD]",
                             "effect": "write",
-                            "examples": ["/pendo ledger add 32 打车 cat:交通", "/pendo ledger add 68 订阅费 cat:服务 date:2026-10-27", "/pendo ledger add 1000 奖金 type:income cat:奖金"],
+                            "examples": ["/pendo ledger add 32 打车 guess:交通", "/pendo ledger add 68 订阅费 cat:服务 date:2026-10-27", "/pendo ledger add 1000 奖金 type:income guess:奖金"],
                             "invalid_examples": ["/pendo ledger add unexpected"]
                         },
                         {
                             "name": "record",
-                            "help": "一次用 JSON 保存一笔。amount_cents 填正整数分，title 填摘要。transaction_type 取 expense（默认）或 income。date 填 YYYY-MM-DD，默认用户当地今天。category 填分类，默认其他。也可单独用 category_from 填本人已有账目的 ID，沿用其分类。",
+                            "help": "一次用 JSON 保存一笔。amount_cents 填正整数分，title 填摘要。transaction_type 取 expense（默认）或 income。date 填 YYYY-MM-DD，默认用户当地今天。category 是用户指定的分类，也可改用 category_from 填本人已有账目的 ID 沿用其分类。category_guess 是按摘要推测的分类。两个指定字段都没写时，分类的取法与 add 相同。",
                             "usage": "/pendo ledger record <JSON>",
                             "effect": "write",
-                            "examples": ["/pendo ledger record {\"amount_cents\":1250,\"title\":\"早餐\",\"category\":\"餐饮\"}"],
+                            "examples": ["/pendo ledger record {\"amount_cents\":1250,\"title\":\"早餐\",\"category_guess\":\"餐饮\"}"],
                             "invalid_examples": ["/pendo ledger record {}"]
                         },
                         {
                             "name": "quick",
-                            "help": "单条命令保存账目，参数与 add 相同。金额为正数，以元填写。type:expense 表示支出（默认），type:income 表示收入，也可用 out 或 in。保留完整的交易摘要，含空格的字段值用双引号。cat 或 category 填选定的分类，支持自定义，省略时存为其他。date 填 YYYY-MM-DD，默认用户当地今天，摘要中的时间词原样保留。",
-                            "usage": "/pendo ledger quick <金额> <描述> [type:expense|income] [cat:分类] [date:YYYY-MM-DD]",
+                            "help": "单条命令保存账目，参数、默认值和分类的取法与带参数的 add 相同。",
+                            "usage": "/pendo ledger quick <金额> <描述> [type:expense|income] [cat:分类] [guess:推测分类] [date:YYYY-MM-DD]",
                             "effect": "write",
-                            "examples": ["/pendo ledger quick 32 打车 cat:交通", "/pendo ledger quick 68 订阅费 cat:服务 date:2026-10-27", "/pendo ledger quick 1000 奖金 type:income cat:奖金"],
+                            "examples": ["/pendo ledger quick 32 打车 guess:交通"],
                             "invalid_examples": ["/pendo ledger quick -10 午饭"]
                         },
                         {
@@ -484,7 +488,7 @@
                     "aliases": ["setting", "config", "设置"],
                     "help": "查看和修改用户设置",
                     "usage": "/pendo settings [view|reminder|timezone|quiet_hours|daily_report|daily_briefing|diary_remind|ai_consent] [value]",
-                    "effect": "write",
+                    "effect": "read",
                     "examples": ["/pendo settings"],
                     "invalid_examples": ["/pendo settings unknown-key value"],
                     "subcommands": [
@@ -570,7 +574,7 @@
                     "aliases": ["webui", "网页"],
                     "help": "Pendo Web UI 的登录码、组件令牌和地址",
                     "usage": "/pendo web <token|widget-token|widget-revoke|status>",
-                    "effect": "write",
+                    "effect": "read",
                     "examples": ["/pendo web"],
                     "invalid_examples": ["/pendo web unknown-command"],
                     "subcommands": [
@@ -611,36 +615,6 @@
                     ]
                 }
             ]
-        },
-        {
-            "name": "日程",
-            "triggers": ["日程"],
-            "help": "日程快捷入口，规范命令目录见 /pendo event",
-            "contexts": ["private"],
-            "usage": "/日程 <subcommand> [args...]",
-            "effect": "delete",
-            "examples": ["/日程 list today"],
-            "invalid_examples": ["/日程 unknown-command"]
-        },
-        {
-            "name": "待办",
-            "triggers": ["待办"],
-            "help": "待办快捷入口，规范命令目录见 /pendo todo",
-            "contexts": ["private"],
-            "usage": "/待办 <subcommand> [args...]",
-            "effect": "delete",
-            "examples": ["/待办 list open"],
-            "invalid_examples": ["/待办 unknown-command two-words"]
-        },
-        {
-            "name": "日记",
-            "triggers": ["日记"],
-            "help": "日记快捷入口，规范命令目录见 /pendo diary",
-            "contexts": ["private"],
-            "usage": "/日记 <subcommand> [args...]",
-            "effect": "delete",
-            "examples": ["/日记 list month"],
-            "invalid_examples": ["/日记 unknown-command"]
         }
     ],
     "dependencies": [

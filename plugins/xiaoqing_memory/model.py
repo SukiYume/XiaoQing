@@ -30,8 +30,16 @@ PERSON_SECTIONS = ("stable", "work", "recent", "between_us", "errands", "avoid")
 GROUP_SECTIONS  = ("about", "work", "topics", "jokes", "recent")
 SELF_SECTIONS   = ("doing", "interests", "stories")
 PAGE_LIMITS     = {"person": 900, "group": 1100, "self": 800}
+# 各种页面的小节按重要程度排：取用时排在前面的先占预算，页面超出字数上限时从排在后面的删起。
+PRIORITY = {
+    "person": ("avoid", "errands", "stable", "work", "between_us", "recent"),
+    "group" : ("about", "work", "jokes", "topics", "recent"),
+    "self"  : SELF_SECTIONS,
+}
 # 自我页“最近在做的”只放这么多天以内说的事。
-DOING_DAYS     = 3
+DOING_DAYS = 3
+# 没办完的办事任务只在提出后的这么多天里写在页面上；过后只留办事记录。
+OPEN_TASK_DAYS = 7
 SECTION_TITLES = {
     "stable"    : "稳定的事",
     "work"      : "在做的事",
@@ -75,6 +83,7 @@ def supported(
         if note.kind == "work.task" and (
             note.data["status"] not in ("unfinished", "blocked", "needs_user")
             or section not in ("", "between_us")
+            or now - note.said_at() > OPEN_TASK_DAYS * DAY
         ):
             return False
         if 0 < note.ends_at() <= now:

@@ -396,14 +396,14 @@ def test_optional_tools_follow_core_capabilities(tmp_path):
         "send_message",
         "wait",
         "final_answer",
+        "xiaoqing_commands",
+        "xiaoqing_command",
     }
     context = agent_context(
         tmp_path / "data",
-        command_runner = AsyncMock(),
-        services       = {"codex.agent_task": AsyncMock(), "qingssh.agent_command": AsyncMock()},
+        services={"codex.agent_task": AsyncMock(), "qingssh.agent_command": AsyncMock()},
     )
     full = _env(tmp_path / "full", context)
-    assert {"xiaoqing_commands", "xiaoqing_command"} <= set(build_tools(full))
     # agent 不按插件名开放：Core 只在发起人能用 /ssh、/codex 时发出对应能力。
     loaded = build_tools(full)
     assert {"codex_run", "ssh_servers", "ssh_run"} <= set(loaded)
@@ -735,6 +735,7 @@ async def test_a_schedule_carries_only_the_words_said_for_it(tmp_path):
             "next_run_at": time.time() + 3600,
             "task"       : task,
             "data"       : data,
+            "group"      : None,
         }
 
     book = SimpleNamespace(create=create)

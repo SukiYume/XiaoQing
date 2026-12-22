@@ -100,6 +100,15 @@ def _fill_defaults(
             fields["title"] = derive_title(str(fields.get("content") or ""))
     elif kind == "ledger":
         fields["ledger_date"] = fields.get("ledger_date") or f"{now:%Y-%m-%d}"
+        guess                 = fields.pop("category_guess", None)
+        if not str(fields.get("ledger_category") or "").strip():
+            # 没写分类时沿用本人同方向、同摘要账目里用得最多的，没有这样的账目用推测的，再没有由规范化记为默认分类。
+            usual = db.usual_ledger_category(
+                owner_id,
+                fields.get("transaction_type", "expense"),
+                str(fields.get("title") or "").strip(),
+            )
+            fields["ledger_category"] = usual or guess
     elif kind == "diary":
         fields["category"]   = _DIARY_CATEGORY
         fields["diary_date"] = fields.get("diary_date") or f"{now:%Y-%m-%d}"
@@ -112,19 +121,22 @@ def _fill_defaults(
 # ──────────────────── 条目 ────────────────────
 
 
-def _validate_ledger_input(fields: dict[str, Any]) -> None:
-    """账目只接受账本字段，通用存储元数据由服务层补齐。"""
-    invalid = fields.keys() - LEDGER_FIELDS
+def _validate_ledger_input(fields: dict[str, Any], *extra: str) -> None:
+    """账目只接受账本字段和 ``extra`` 列出的字段，通用存储元数据由服务层补齐。"""
+    invalid = fields.keys() - LEDGER_FIELDS - set(extra)
     if invalid:
         raise ValueError(f"Unsupported ledger fields: {', '.join(sorted(invalid))}")
 
 
 def create_item(db: Database, owner_id: str, item_type: ItemType, fields: dict[str, Any]) -> Item:
-    """新建一个条目，没写的字段取默认值。返回写入的内容。"""
+    """新建一个条目，没写的字段取默认值。返回写入的内容。
+
+    账目可以另带 ``category_guess``：调用方按摘要推测的分类，只在没写分类时参与取默认值，不入库。
+    """
 
     kind = item_type.value
     if kind == "ledger":
-        _validate_ledger_input(fields)
+        _validate_ledger_input(fields, "category_guess")
     zone = TimezoneHelper.get_user_timezone(owner_id, db)
     now  = TimezoneHelper.now(zone)
     data = {

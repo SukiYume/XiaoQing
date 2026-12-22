@@ -1,6 +1,6 @@
-"""控制字符检查和外部文本的清洗、限长。"""
+"""控制字符检查、外部文本的清洗和限长、隐去记录里的凭据。"""
 
-from core.shared.text import bounded_external_text, has_control_characters
+from core.shared.text import REDACTED, bounded_external_text, has_control_characters, redact
 
 
 class TestControlCharacters:
@@ -51,3 +51,13 @@ class TestBoundedExternalText:
             bounded_external_text("x" * 20, max_chars=5, max_bytes=5, default="N/A", truncate=False)
             == "N/A"
         )
+
+
+def test_redact_hides_values_throughout_a_nested_record_longest_first():
+    """列表、元组、字典里的字符串都换，键和别的类型不动；一个值包含另一个时整段换掉，不留下外面那一圈。"""
+
+    record = {"said": ['口令是 "amber kettle 42"', ("amber kettle 42",)], "amber kettle 42": 7}
+    assert redact(record, ["amber kettle 42", '"amber kettle 42"']) == {
+        "said"           : [f"口令是 {REDACTED}", (REDACTED,)],
+        "amber kettle 42": 7,
+    }

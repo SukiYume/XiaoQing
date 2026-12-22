@@ -8,7 +8,8 @@
   "forget": "forget",
   "uses_services": [
     "memory.record",
-    "codex.travel_postcards"
+    "codex.travel_postcards",
+    "chat.day"
   ],
   "services": [
     {"name": "life.turn_context", "callback": "turn_context", "callers": ["xiaoqing_chat"]},

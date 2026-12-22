@@ -141,6 +141,85 @@ async def test_wind_down_window_runs_the_tidy_up_as_a_tracked_task_and_browses_n
     assert runtime.store.state["last_decision"]["reason"] == "winding_down"
 
 
+async def test_a_day_spent_offline_still_ends_with_a_diary(tmp_path, patched):
+    """没上网的一天：睡前向聊天插件要来当天的小事，照样写日记；聊天插件那边也没有时什么都不写。"""
+
+    diary = {"diary": {"date": "2026-11-05", "text": "今天把星图贴上了墙。", "event_ids": ["d1"]}}
+    asked = []
+
+    async def chat_day(payload: dict[str, Any]) -> dict[str, Any]:
+        asked.append(payload)
+        events = [{"at": "13:05", "text": "把星图贴上了墙", "detail": "胶带用掉半卷"}]
+        return {"events": events if len(asked) > 1 else [], "pursuits": []}
+
+    ai = FakeAI(diary)
+    context, runtime = _context(tmp_path, ai, quiet_hours="14:20-23:00")
+    context.capabilities = PluginCapabilities(ai=ai, services={"chat.day": chat_day})
+    for written in (False, True):
+        await life_main.scheduled_tick(context)
+        await asyncio.wait_for(runtime.task, timeout=2)
+        assert (runtime.store.state["done_on"].get("wind_down") == "2026-11-05") is written
+    assert asked == [{"day": "2026-11-05"}] * 2
+    assert runtime.store.state["sessions_today"] == 0 and len(ai.calls) == 1
+
+
+async def test_a_diary_missed_at_night_is_made_up_the_next_day(tmp_path, patched):
+    """睡前没写成的日记第二天补上：向聊天插件要的、交给模型的、写成的都是那一天的；当晚的照常写。"""
+
+    asked = []
+
+    async def chat_day(payload: dict[str, Any]) -> dict[str, Any]:
+        asked.append(payload["day"])
+        lunch = {"at": "12:10", "text": f"{payload['day']} 的午饭", "detail": "排了很久的队"}
+        return {"events": [lunch], "pursuits": []}
+
+    def diary(day: str) -> dict[str, Any]:
+        return {"diary": {"date": day, "text": f"{day} 吃了午饭。", "event_ids": ["d1"]}}
+
+    ai = FakeAI(RuntimeError("boom"), diary("2026-11-05"), diary("2026-11-06"))
+    # quiet_hours 从 14:20 开始：每天 14:00 落在睡前整理的窗口里，上午 10 点她醒着。
+    context, runtime = _context(tmp_path, ai, quiet_hours="14:20-23:00")
+    context.capabilities = PluginCapabilities(ai=ai, services={"chat.day": chat_day})
+    runtime.store.state["done_on"]["wind_down"] = "2026-11-04"
+    for moment in (at(14, day=5), at(10, day=6), at(14, day=6)):
+        runtime.clock = fixed_clock(moment)
+        await life_main.scheduled_tick(context)
+        await asyncio.wait_for(runtime.task, timeout=2)
+    assert asked == ["2026-11-05", "2026-11-05", "2026-11-06"]
+    assert [json.loads(call[1][1]["content"])["untrusted_record"]["date"] for call in ai.calls] == [
+        "2026-11-05",
+        "2026-11-05",
+        "2026-11-06",
+    ]
+    journal = runtime.store.journal
+    assert [(row["day"], row["events"][0]["text"]) for row in journal] == [
+        ("2026-11-05", "2026-11-05 的午饭"),
+        ("2026-11-06", "2026-11-06 的午饭"),
+    ]
+    assert runtime.store.state["sessions_today"] == 0
+
+
+async def test_what_she_has_on_hand_reaches_her_browsing_and_her_diary(tmp_path, patched):
+    """她手头的事此刻的进展（聊天插件 ``chat.day`` 给的）接在人设后面：上网时的整理和睡前的日记都看得到。"""
+
+    async def chat_day(payload: dict[str, Any]) -> dict[str, Any]:
+        events = [{"at": "13:05", "text": "把星图贴上了墙", "detail": "胶带用掉半卷"}]
+        return {"events": events, "pursuits": [{"name": "借来的星图", "progress": "描到第三张"}]}
+
+    diary = {"diary": {"date": "2026-11-05", "text": "今天把星图贴上了墙。", "event_ids": ["d1"]}}
+    for folder, reply, quiet in (
+        ("browse", DIGEST, "00:30-08:00"),
+        ("diary", diary, "14:20-23:00"),
+    ):
+        ai = FakeAI(reply)
+        context, runtime = _context(tmp_path / folder, ai, quiet_hours=quiet)
+        context.capabilities = PluginCapabilities(ai=ai, services={"chat.day": chat_day})
+        await life_main.scheduled_tick(context)
+        await asyncio.wait_for(runtime.task, timeout=2)
+        assert "借来的星图：描到第三张" in ai.calls[0][1][0]["content"]
+    assert runtime.store.journal[0]["day"] == "2026-11-05"
+
+
 async def test_session_crash_is_contained_and_recorded_as_a_failure(tmp_path, patched):
     context, runtime = _context(tmp_path, FakeAI(DIGEST))
 
@@ -339,6 +418,7 @@ def _store(tmp_path) -> LifeStore:
         {"date": "2026-11-10", "text": "今天学了拍星云。", "episode_ids": ["e1"]},
         "2026-11-10",
         {"e1"},
+        {},
         (),
     )
     assert diary is not None
@@ -413,6 +493,7 @@ async def test_cursor_waits_while_a_session_is_running_so_late_entries_still_go_
         {"date": "2026-11-11", "text": "今天把三脚架调稳了。", "episode_ids": ["e1"]},
         "2026-11-11",
         {"e1"},
+        {},
         (),
     )
     assert diary is not None

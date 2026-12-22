@@ -16,6 +16,7 @@ import pytest
 
 from core.sdk.interfaces import PluginCapabilities
 from core.sdk.message import PluginRequest
+from core.sdk.router import resolve_catalog_invocation
 from plugins.xiaoai import auth, catalog, client, home, login, main, operations, planner, weather
 from tests.helpers.assertions import logged_events, message_parts
 from tests.helpers.http import callback_result, mocked_aiohttp
@@ -434,6 +435,28 @@ async def test_natural_language_rejects_invalid_later_step_before_any_device_wri
     ]
     with pytest.raises(client.BridgeError, match="未在该设备规格中定义"):
         await home.handle(ctx, "台灯亮度调最高", {})
+    assert cloud.writes == []
+
+
+async def test_query_entry_is_declared_read_and_never_changes_devices(structured):
+    """``查询 <原话>`` 声明为只读：读取计划回报数值，带设置的计划整份拒绝，设备一次也不写。"""
+
+    ctx, cloud, ai = structured
+    root = shipped_commands("xiaoai", main.handle)[0].catalog
+    assert resolve_catalog_invocation(root, "查询 台灯现在多亮").node.effect == "read"
+    ai.complete.side_effect = [
+        SimpleNamespace(content=json.dumps({"devices": [LAMP]})),
+        SimpleNamespace(content=json.dumps(plan("read", device=LAMP))),
+        SimpleNamespace(content=json.dumps({"devices": [LAMP]})),
+        SimpleNamespace(content=json.dumps(plan(value=100, device=LAMP))),
+    ]
+    answer = await home.handle(ctx, "查询 台灯现在多亮", {})
+    assert answer.state == "completed" and "100" in answer.result_text
+    assert json.loads(ai.complete.await_args_list[0].args[1][1]["content"])["request"] == (
+        "台灯现在多亮"
+    )
+    with pytest.raises(client.BridgeError):
+        await home.handle(ctx, "查询 台灯调到最亮", {})
     assert cloud.writes == []
 
 

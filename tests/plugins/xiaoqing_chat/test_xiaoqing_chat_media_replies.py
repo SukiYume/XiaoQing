@@ -1,9 +1,8 @@
-"""带媒体的回复和持久化，表达与黑话的选取、抽取、推断和会话重置。"""
+"""带媒体的回复和持久化，可发素材的挑选，群友说法与黑话的选取、学习、推断和会话重置。"""
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import time
@@ -12,17 +11,27 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.sdk.ai import AICompletionResult, AIModelInfo
+from core.sdk.ai import AICompletionResult, AIConfigError, AIModelInfo, AIRequestError
 from core.sdk.message import PluginRequest
 from plugins.xiaoqing_chat.commands import reset_chat_session as _reset_chat_session
 from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig
 from plugins.xiaoqing_chat.context_builder import expression_context, jargon_block, recent_bot_text
-from plugins.xiaoqing_chat.expression.bw_expression_learner import LearnedExpression, upsert_learned
+from plugins.xiaoqing_chat.expression.bw_expression_learner import (
+    LearnedExpression,
+    learn_from_messages,
+    upsert_learned,
+)
 from plugins.xiaoqing_chat.expression.bw_expression_store import ExpressionRecord
 from plugins.xiaoqing_chat.expression.bw_jargon_miner import mine_jargon
 from plugins.xiaoqing_chat.expression.bw_jargon_store import JargonRecord
 from plugins.xiaoqing_chat.handlers import handle_smalltalk
 from plugins.xiaoqing_chat.llm.gateway import LLMCallConfig
+from plugins.xiaoqing_chat.media.emoji_library import mark_emoji_used_by_hash
+from plugins.xiaoqing_chat.media.marker_resolver import (
+    build_media_candidates_block,
+    parse_marker,
+    resolve_marker,
+)
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
 from plugins.xiaoqing_chat.message_parts import message_parts_to_content
 from plugins.xiaoqing_chat.runtime_state import (
@@ -38,10 +47,14 @@ from tests.helpers.xiaoqing_chat_test_support import (
     ScriptedChatModel,
     ack_reply_delivery,
     animated_gif_bytes,
+    bot_message,
     chat_message_event,
+    make_media_runtime,
+    put_history,
     scripted_chat_context,
+    seed_stickers,
     serve_media,
-    write_png,
+    user_message,
 )
 
 _GROUP_CHAT   = group_scope(67890)
@@ -52,29 +65,7 @@ _QUIET_MEDIA = {
 }
 
 
-def _seed_emoji_library(context, chat_id: str, *, name: str, marker: str, tags: list[str]) -> str:
-    """在表情库里放一张本会话可用的表情，返回它的哈希。"""
-
-    library_dir = context.data_dir / "media" / "library"
-    image_path  = write_png(library_dir / f"{name}.png")
-    media_hash  = hashlib.sha256(image_path.read_bytes()).hexdigest()
-    record      = {
-        "media_hash"     : media_hash,
-        "file_path"      : f"media/library/{image_path.name}",
-        "description"    : name,
-        "emotion_tags"   : tags,
-        "usage_count"    : 0,
-        "last_used_ts"   : 0.0,
-        "marker"         : marker,
-        "source"         : "manual",
-        "source_chat_ids": [chat_id],
-        "visibility"     : "chat",
-        "global_approved": False,
-    }
-    (library_dir / "index.json").write_text(
-        json.dumps({"entries": {media_hash: record}}, ensure_ascii=False), encoding="utf-8"
-    )
-    return media_hash
+_SPEECHLESS_CAT = {"name": "无语猫猫", "tags": ["无语"]}
 
 
 async def _take_turn(
@@ -140,9 +131,7 @@ async def _last_reply_parts(context, chat_id: str) -> tuple[dict, ...]:
 async def test_smalltalk_emoji_reply_returns_mixed_text_and_image_and_persists_marker(
     mock_context, sample_group_event
 ):
-    media_hash = _seed_emoji_library(
-        mock_context, _GROUP_CHAT, name="无语猫猫", marker="[表情包：无语]", tags=["无语"]
-    )
+    (media_hash,) = seed_stickers(mock_context, _GROUP_CHAT, _SPEECHLESS_CAT)
     event = chat_message_event(sample_group_event, "你好", _xc_command_forced=True)
 
     result, _ = await _take_turn(mock_context, event, reply="懂了[想发表情：无语]")
@@ -162,9 +151,7 @@ async def test_smalltalk_emoji_reply_returns_mixed_text_and_image_and_persists_m
 async def test_smalltalk_emoji_only_reply_returns_single_image_and_marker_memory(
     mock_context, sample_group_event
 ):
-    media_hash = _seed_emoji_library(
-        mock_context, _GROUP_CHAT, name="无语猫猫", marker="[表情包：无语]", tags=["无语"]
-    )
+    (media_hash,) = seed_stickers(mock_context, _GROUP_CHAT, _SPEECHLESS_CAT)
     event = chat_message_event(
         sample_group_event,
         "",
@@ -193,9 +180,7 @@ async def test_smalltalk_emoji_only_reply_returns_single_image_and_marker_memory
 async def test_smalltalk_reply_applies_only_one_outbound_media_plan(
     mock_context, sample_group_event
 ):
-    media_hash = _seed_emoji_library(
-        mock_context, _GROUP_CHAT, name="无语猫猫", marker="[表情包：无语]", tags=["无语"]
-    )
+    (media_hash,) = seed_stickers(mock_context, _GROUP_CHAT, _SPEECHLESS_CAT)
     event = chat_message_event(sample_group_event, "你好", _xc_command_forced=True)
 
     result, _ = await _take_turn(mock_context, event, reply="懂了\n你看这个\n再说[想发表情：无语]")
@@ -241,6 +226,133 @@ async def test_smalltalk_does_not_force_reply_when_new_emoji_collected(
     assert model.calls_of("reply") == []
 
 
+def _media_funnel(caplog) -> dict:
+    """最近一条回复记下的出站素材去向：这一轮给没给素材、她写了哪类标记、对上真实素材没有。"""
+
+    fields = logged_events(caplog, "reply.media")[-1].fields
+    return {key: fields[key] for key in ("offered", "kind", "resolved")}
+
+
+async def test_sticker_goes_out_only_on_a_turn_that_offered_material(
+    mock_context, sample_group_event, caplog
+):
+    """她刚带过装饰的那几条之内不摆素材，写了出站标记也只发文字；对方开口要表情时照样发。"""
+
+    caplog.set_level(logging.INFO, logger="plugins.xiaoqing_chat")
+    seed_stickers(mock_context, _GROUP_CHAT, _SPEECHLESS_CAT)
+    recent = time.time() - 60
+    put_history(
+        bound_state(mock_context),
+        _GROUP_CHAT,
+        [user_message("在吗", recent), bot_message("在的～", recent + 1)],
+    )
+
+    event = chat_message_event(sample_group_event, "你好", _xc_command_forced=True)
+    result = (await _take_turn(mock_context, event, reply="懂了[想发表情：无语]"))[0]
+    assert [segment["type"] for segment in result] == ["text"]
+    assert result[0]["data"]["text"] == "懂了"
+    assert _media_funnel(caplog) == {"offered": False, "kind": "none", "resolved": False}
+
+    asked = chat_message_event(sample_group_event, "发个表情看看", _xc_command_forced=True)
+    result = (
+        await _take_turn(mock_context, asked, text="发个表情看看", reply="给[想发表情：无语]")
+    )[0]
+    assert [segment["type"] for segment in result] == ["text", "emoji"]
+    assert _media_funnel(caplog) == {"offered": True, "kind": "emoji", "resolved": True}
+
+
+def _library_context(tmp_path, *, builtin_faces: dict[str, str] | None = None) -> SimpleNamespace:
+    """只带数据目录的上下文；给了 ``builtin_faces``（编号 → 名字）时通道支持这些内置表情。"""
+
+    channel_media = SimpleNamespace(
+        builtin_stickers=builtin_faces is not None, sticker_catalog=None
+    )
+    if builtin_faces:
+        catalog = tmp_path / "media" / "stickers.qq.json"
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        entries = {
+            face_id: {"labels": [label], "usage_count": 0, "last_used_ts": 0.0}
+            for face_id, label in builtin_faces.items()
+        }
+        catalog.write_text(json.dumps({"entries": entries}, ensure_ascii=False), encoding="utf-8")
+    return SimpleNamespace(
+        data_dir=tmp_path, capabilities=SimpleNamespace(channel_media=channel_media)
+    )
+
+
+async def test_candidates_follow_the_conversation_and_take_turns(tmp_path):
+    """摆给她的表情包：和眼前的话贴近的排最前，带着名字和什么时候发；每种情绪一张，发过的让位给没发过的。"""
+
+    context = _library_context(tmp_path)
+    runtime = make_media_runtime()
+    chat_id = group_scope(1)
+    _, _, first_dog, second_dog = seed_stickers(
+        context,
+        chat_id,
+        {"name": "一只猫瘫在键盘上", "tags": ["摆烂"]},
+        {
+            "name" : "熊猫头戴着小丑帽",
+            "tags" : ["尴尬"],
+            "label": "小丑竟是我",
+            "usage": "发现自己被耍了的时候",
+        },
+        {"name": "小狗原地转圈", "tags": ["开心"]},
+        {"name": "小狗叼着飞盘", "tags": ["开心"]},
+    )
+
+    block = await build_media_candidates_block(
+        context, runtime, chat_id=chat_id, nearby="我又被耍了\n好尴尬"
+    )
+    assert block.index("小丑竟是我") < block.index("一只猫瘫在键盘上")
+    assert "发现自己被耍了的时候" in block and "熊猫头戴着小丑帽" not in block
+    assert ("小狗原地转圈" in block) != ("小狗叼着飞盘" in block)
+
+    # 同一种情绪的两张：发过的那张让位给没发过的。
+    mark_emoji_used_by_hash(context, first_dog)
+    block = await build_media_candidates_block(context, runtime, chat_id=chat_id, nearby="哈哈")
+    assert "小狗叼着飞盘" in block and "小狗原地转圈" not in block
+    mark_emoji_used_by_hash(context, second_dog)
+    block = await build_media_candidates_block(context, runtime, chat_id=chat_id, nearby="哈哈")
+    assert "小狗原地转圈" in block and "小狗叼着飞盘" not in block
+    assert (
+        await build_media_candidates_block(context, runtime, chat_id=group_scope(2), nearby="")
+        == ""
+    )
+
+
+async def test_marker_resolves_by_name_before_loose_match_and_equals_take_turns(tmp_path):
+    """出站标记先按名字对：写成表情包的内置表情名对上内置表情，不被只沾一个字的表情包顶替；
+    同样对得上的几张轮着发。"""
+
+    context = _library_context(tmp_path, builtin_faces={"277": "摸鱼"})
+    runtime = make_media_runtime()
+    chat_id = group_scope(1)
+    petted, tired, sleepy, named, _ = seed_stickers(
+        context,
+        chat_id,
+        {"name": "一只被抚摸的小狗", "tags": ["放松"]},
+        {"name": "趴在桌上的猫", "tags": ["困"]},
+        {"name": "打哈欠的仓鼠", "tags": ["困"]},
+        {"name": "阿福", "tags": ["惊讶"]},
+        {"name": "张着嘴的海鸥", "tags": ["惊讶"]},
+    )
+
+    async def resolved(marker: str):
+        found = await resolve_marker(
+            parse_marker(marker), context=context, runtime=runtime, chat_id=chat_id
+        )
+        return found.kind, getattr(found.entry, "media_hash", "")
+
+    assert (await resolved("[想发表情:摸鱼]"))[0] == "builtin_sticker"
+    assert await resolved("[想发表情:抚摸小狗]") == ("emoji", petted)
+    assert await resolved("[想发表情:困]") == ("emoji", tired)
+    mark_emoji_used_by_hash(context, tired)
+    assert await resolved("[想发表情:困]") == ("emoji", sleepy)
+    # 连候选的括号说明一起抄进来、“想发”后面多打一个字，对上的仍是写了名字的那一张。
+    assert await resolved("[想发表情:阿福（惊讶）]") == ("emoji", named)
+    assert await resolved("[想发表表情:阿福]") == ("emoji", named)
+
+
 LLM = LLMCallConfig(
     temperature            = 0,
     top_p                  = 1,
@@ -271,37 +383,38 @@ def _seed_jargon(state, records: list[JargonRecord]) -> None:
     store.save(snapshot)
 
 
-def test_expression_selection_uses_current_context_and_approval(state):
+async def test_group_sayings_are_offered_by_closeness_once_approved_and_not_just_said(state):
+    """给她参考的群友说法：只给本群审核通过、她最近没说过的；和对方这句话贴近的排最前，其余轮换着补。"""
+
+    approved = ("作业最终章", "这波不亏", "主打一个陪伴", "稳了稳了")
     _seed_expressions(
         state,
         [
-            ExpressionRecord(
-                "popular", group_scope(1), "饭菜难吃", "食堂又刷出隐藏副本", count=99, checked=True
-            ),
-            ExpressionRecord(
-                "relevant", group_scope(1), "赶作业熬夜", "作业最终章", count=1, checked=True
-            ),
-            ExpressionRecord("unchecked", group_scope(1), "赶作业熬夜", "未审核风格", count=999),
-            ExpressionRecord("other", group_scope(2), "赶作业熬夜", "另一个群的表达", checked=True),
+            ExpressionRecord("a", group_scope(1), approved[0], "赶作业熬到很晚时", checked=True),
+            ExpressionRecord("b", group_scope(1), approved[1], "占到小便宜时", checked=True),
+            ExpressionRecord("c", group_scope(1), approved[2], "帮不上忙只能陪着时", checked=True),
+            ExpressionRecord("d", group_scope(1), approved[3], "事情有把握时", checked=True),
+            ExpressionRecord("pending", group_scope(1), "还没审的说法", "赶作业熬夜时"),
+            ExpressionRecord("no", group_scope(1), "被否决的说法", "赶作业熬夜时", rejected=True),
+            ExpressionRecord("other", group_scope(2), "别的群的说法", "赶作业熬夜时", checked=True),
         ],
     )
-    runtime = ChatRuntime(XiaoQingChatConfig(), [])
-    block   = expression_context(
-        runtime, state, group_scope(1), "又要熬夜赶作业了", recent_bot_text(state, group_scope(1))
+    embed = AsyncMock()
+
+    block  = await _offered(state, "又要熬夜赶作业了", embed)
+    picked = [phrase for phrase in approved if phrase in block]
+    assert len(picked) == 3
+    assert min(picked, key=block.index) == "作业最终章"
+    assert "还没审" not in block and "被否决" not in block and "别的群" not in block
+    # 对方这句话和哪句都不沾边时照样给几句，贴不贴合由她判断。
+    unrelated = await _offered(state, "周末去爬山", embed)
+    assert sum(phrase in unrelated for phrase in approved) == 3
+    state.memory_store.append(
+        group_scope(1), role="assistant", name="小青", content="作业最终章 今晚通宵"
     )
-    assert "作业最终章" in block
-    assert "隐藏副本" not in block and "未审核" not in block and "另一个群" not in block
-    state.memory_store.append(group_scope(1), role="assistant", name="小青", content="作业最终章")
-    assert (
-        expression_context(
-            runtime,
-            state,
-            group_scope(1),
-            "又要熬夜赶作业了",
-            recent_bot_text(state, group_scope(1)),
-        )
-        == ""
-    )
+    assert "作业最终章" not in await _offered(state, "又要熬夜赶作业了", embed)
+    # 没有一句说法带着向量时，不为对方这句话去要向量。
+    assert embed.await_count == 0
 
 
 def test_local_meme_definition_and_transfer_candidates_are_scoped(state):
@@ -328,6 +441,17 @@ def test_local_meme_definition_and_transfer_candidates_are_scoped(state):
         state, group_scope(1), "会议开了三小时还没决定", recent_bot_text(state, group_scope(1))
     )[0]
     assert "无效会议" in transfer
+    # 释义确认了、却没记下用在什么场合的词条：提到了才解释，不拿来主动活用。
+    _seed_jargon(
+        state,
+        [
+            JargonRecord(
+                "连续谱", scope_chat_id=group_scope(1), meaning="没有明显特征的光谱", confirmed=True
+            )
+        ],
+    )
+    assert "连续谱" not in jargon_block(state, group_scope(1), "会议开了三小时还没决定", "")[0]
+    assert "没有明显特征的光谱" in jargon_block(state, group_scope(1), "连续谱是啥", "")[0]
     state.memory_store.append(
         group_scope(1), role="assistant", name="小青", content="又在电子烧水了"
     )
@@ -342,22 +466,44 @@ def _ai_result(payload) -> AICompletionResult:
     return AICompletionResult({"choices": [{"message": {"content": content}}]}, "test", "stop")
 
 
-def _ai_service(complete) -> SimpleNamespace:
-    """替掉 AI 服务这个外部边界：``complete`` 是每次调用的结果或处理函数。"""
+def _ai_service(complete, embed=None) -> SimpleNamespace:
+    """替掉 AI 服务这个外部边界：``complete`` 是每次调用的结果或处理函数。
 
-    return SimpleNamespace(complete=complete)
+    ``embed`` 是向量接口；不给时按没配向量路由处理。
+    """
+
+    unconfigured = AsyncMock(side_effect=AIConfigError("AI route is not configured"))
+    return SimpleNamespace(complete=complete, embed=embed or unconfigured)
 
 
-async def _mine(state, text: str, items: list[dict], *verdicts: dict) -> AsyncMock:
-    """对一段发言做一次黑话挖掘：模型先回抽取的 ``items``，库里有够用法的未确认词条时再依次回 ``verdicts``。"""
+async def _offered(state, said: str, embed) -> str:
+    """对方说了 ``said`` 的这一轮，从本群说法库里挑给她参考的几句。"""
+
+    return await expression_context(
+        ChatRuntime(XiaoQingChatConfig(), []),
+        state,
+        {"_ai": _ai_service(AsyncMock(), embed)},
+        group_scope(1),
+        said,
+        recent_bot_text(state, group_scope(1)),
+    )
+
+
+async def _mine(state, said: str | list[str], items: list[dict], *verdicts: dict) -> AsyncMock:
+    """对群友的一批发言（``said``，一条或几条）做一次黑话挖掘：模型先回抽取的 ``items``，库里有够
+    用法的未确认词条时再依次回 ``verdicts``。"""
 
     call = AsyncMock(side_effect=[_ai_result(items), *map(_ai_result, verdicts)])
+    now = time.time()
     await mine_jargon(
         store               = state.bw_jargon_store,
         chat_id             = group_scope(1),
         bot_name            = "小青",
         expected_generation = "",
-        messages=[StoredMessage(role="user", name="用户", content=text, ts=time.time())],
+        messages            = [
+            StoredMessage(role="user", name="用户", content=line, ts=now + index)
+            for index, line in enumerate([said] if isinstance(said, str) else said)
+        ],
         secrets = {"_ai": _ai_service(call)},
         llm     = LLM,
     )
@@ -441,6 +587,25 @@ async def test_inference_confirms_only_with_stated_and_cited_evidence(state):
     assert "[1]\n对方(甲)：来杯快乐水" in prompt and "[2]\n对方(乙)" in prompt
 
 
+async def test_term_the_group_keeps_saying_is_counted_and_inferred_without_renomination(state):
+    """词条被群友说过几次由代码数：模型这一批没再提它，说够了次数、有了几段用法照样去推断。"""
+
+    _seed_jargon(
+        state,
+        [
+            JargonRecord("快乐水", scope_chat_id=group_scope(1), meaning="某种饮料的叫法"),
+            JargonRecord("水", scope_chat_id=group_scope(1), meaning="单个字数不出次数"),
+        ],
+    )
+    said    = ["来杯快乐水", "今天天气不错", "又喝了两瓶快乐水", "明天要开会", "快乐水才是本体"]
+    verdict = {"meaning": "碳酸饮料", "sufficient": True, "support": [1, 3]}
+    assert (await _mine(state, said, [], verdict)).await_count == 2
+    record = _record(state, "快乐水")
+    assert (record.count, record.meaning, record.confirmed) == (3, "碳酸饮料", True)
+    assert len(record.raw_content) == 3 and all("快乐水" in use for use in record.raw_content)
+    assert _record(state, "水").count == 0
+
+
 @pytest.mark.parametrize(
     "verdict",
     [
@@ -488,28 +653,132 @@ def test_unconfirmed_meaning_is_a_marked_guess_and_never_a_transfer_candidate(st
     )
 
 
+async def _learn(
+    state, learned: list[LearnedExpression], said: list[str], complete, embed=None
+) -> int:
+    """把一批发言（``said``）和这一批学到的说法并进本群的说法库；``complete`` 替掉模型调用，
+    ``embed`` 替掉向量接口。"""
+
+    return await upsert_learned(
+        store               = state.bw_expr_store,
+        chat_id             = group_scope(1),
+        learned             = learned,
+        said                = said,
+        max_store           = 2000,
+        expected_generation = "",
+        bot_name            = "小青",
+        personality         = XiaoQingChatConfig().personality,
+        secrets             = {"_ai": _ai_service(complete, embed)},
+        llm                 = LLM,
+    )
+
+
+async def test_learned_sayings_are_verbatim_counted_by_use_and_reviewed(state):
+    """学到的说法只收逐字出自所标那一行、不带群友名字的片段；按群友说到的条数记数；审核定去留，
+    被否决的不再学。"""
+
+    messages = [
+        StoredMessage(role="user", name="阿梨", content="这也能迟到 真有你的", ts=1, local_id="m1"),
+        StoredMessage(
+            role="user", name="阿树", content="真有你的 我直接笑出声", ts=2, local_id="m2"
+        ),
+        StoredMessage(role="user", name="阿梨", content="阿树今天属于是白给", ts=3, local_id="m3"),
+        StoredMessage(role="assistant", name="小青", content="她自己的话不学", ts=4, local_id="m4"),
+    ]
+    proposals = [
+        {"phrase": "真有你的", "situation": "对方干了离谱的事时", "source_id": "m1"},
+        {"phrase": "属于是白给", "situation": "有人白白送分时", "source_id": "m3"},
+        {"phrase": "凭空编出来的话", "situation": "任何时候", "source_id": "m1"},
+        {"phrase": "阿树今天", "situation": "提到某人时", "source_id": "m3"},
+        {"phrase": "自己的话", "situation": "任何时候", "source_id": "m4"},
+    ]
+    verdicts = [
+        {"id": "1", "rejected": False, "situation": "别人干了离谱事时"},
+        {"id": "2", "rejected": True, "situation": ""},
+    ]
+    learned = await learn_from_messages(
+        secrets={"_ai": _ai_service(AsyncMock(return_value=_ai_result(proposals)))},
+        messages = messages,
+        llm      = LLM,
+        bot_name = "小青",
+    )
+    assert [item.phrase for item in learned] == ["真有你的", "属于是白给"]
+
+    said = [message.content for message in messages if message.role == "user"]
+    assert await _learn(state, learned, said, AsyncMock(return_value=_ai_result(verdicts))) == 2
+    records = {record.phrase: record for record in state.bw_expr_store.load()}
+    kept, refused = records["真有你的"], records["属于是白给"]
+    assert (kept.checked, kept.count, kept.situation) == (True, 2, "别人干了离谱事时")
+    assert (refused.checked, refused.rejected) == (False, True)
+
+    # 下一批又有人说：说过的条数接着记；被否决的那句不重新学，也没有要再送审的。
+    review = AsyncMock()
+    again  = [LearnedExpression("属于是白给", "有人白白送分时")]
+    assert await _learn(state, again, ["真有你的", "属于是白给 属于是白给"], review) == 1
+    assert review.await_count == 0
+    records = {record.phrase: record for record in state.bw_expr_store.load()}
+    assert records["真有你的"].count == 3 and records["属于是白给"].rejected is True
+
+
+async def test_sayings_are_ranked_by_meaning_once_they_have_vectors(state, caplog):
+    """审核通过的说法各算一次语义向量存下来：之后和对方这句话意思相近的排最前；向量拿不到时
+    说法照样给，退回按字面排。"""
+
+    caplog.set_level(logging.INFO, logger="plugins.xiaoqing_chat")
+    sayings = [
+        LearnedExpression("寄了", "事情彻底没希望时"),
+        LearnedExpression("考试周见", "约人考完再聚时"),
+        LearnedExpression("这波不亏", "占到小便宜时"),
+        LearnedExpression("稳了稳了", "事情有把握时"),
+    ]
+    said = [saying.phrase for saying in sayings]
+    approved = _ai_result([{"id": str(n), "rejected": False, "situation": ""} for n in range(1, 5)])
+    requests: list[list[str]] = []
+    available = False
+
+    async def embed(route, texts, *, dimensions):
+        """说“没希望”和“挂科”的是一个意思，其余是另一个意思。"""
+
+        requests.append(list(texts))
+        if not available:
+            raise AIRequestError("timeout")
+        return [[1.0, 0.0] if "没希望" in text or "挂科" in text else [0.0, 1.0] for text in texts]
+
+    def first(block: str) -> str:
+        return min((phrase for phrase in said if phrase in block), key=block.index)
+
+    # 入库时向量接口不通：说法照样审核入库，取用时按字面排，也不为对方这句话去要向量。
+    assert await _learn(state, sayings, said, AsyncMock(return_value=approved), embed) == 4
+    assert first(await _offered(state, "这次考试估计要挂科", embed)) == "考试周见"
+    assert len(requests) == 1
+
+    # 接口通了：下一批把还没有向量的一次补齐，之后不再重算。
+    available = True
+    await _learn(state, [], ["寄了 寄了"], AsyncMock(), embed)
+    await _learn(state, [], ["稳了稳了"], AsyncMock(), embed)
+    assert [len(texts) for texts in requests] == [4, 4]
+
+    assert first(await _offered(state, "这次考试估计要挂科", embed)) == "寄了"
+    assert requests[-1] == ["这次考试估计要挂科"]
+
+    available = False
+    block     = await _offered(state, "这次考试估计要挂科", embed)
+    assert first(block) == "考试周见" and sum(phrase in block for phrase in said) == 3
+    assert logged_events(caplog, "expression.embed.unavailable")
+
+
 async def test_reset_during_expression_review_drops_new_learned_record(state, tmp_path):
     started, release = asyncio.Event(), asyncio.Event()
-    approved = _ai_result({"checked": True, "rejected": False, "reason": "approved"})
+    approved = _ai_result([{"id": "1", "rejected": False, "situation": ""}])
 
     async def review(route, messages, **kwargs):
         started.set()
         await release.wait()
         return approved
 
-    # 屏障放在审核表达的那次模型调用上：重置发生在审核进行当中。
+    # 屏障放在审核说法的那次模型调用上：重置发生在审核进行当中。
     task = asyncio.create_task(
-        upsert_learned(
-            store               = state.bw_expr_store,
-            chat_id             = group_scope(1),
-            learned             = [LearnedExpression("作业太多", "用副本比喻作业")],
-            max_store           = 2000,
-            expected_generation = "",
-            bot_name            = "小青",
-            personality         = XiaoQingChatConfig().personality,
-            secrets             = {"_ai": _ai_service(review)},
-            llm                 = LLM,
-        )
+        _learn(state, [LearnedExpression("这波不亏", "占到小便宜时")], ["这波不亏"], review)
     )
     try:
         await asyncio.wait_for(started.wait(), 1)

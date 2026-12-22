@@ -16,6 +16,7 @@ class PendoConfig:
     DEFAULT_DAILY_REPORT_TIME = "08:00"
     DEFAULT_DIARY_REMIND_TIME = "21:30"
     DEFAULT_CATEGORY          = "未分类"
+    DEFAULT_LEDGER_CATEGORY   = "其他"
 
     # 提醒配置
     REMINDER_CHECK_WINDOW_SECONDS                  = 120  # 提醒和定时投递的检查时间窗口（秒）

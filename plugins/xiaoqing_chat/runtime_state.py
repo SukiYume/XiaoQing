@@ -41,7 +41,7 @@ class _PerChatState:
     continuous_cooldown_until: dict[str, float] = field(default_factory=dict)
     stats                    : dict[str, dict[str, int]] = field(default_factory=dict)
     next_local_id            : dict[str, int] = field(default_factory=dict)
-    # chat_id -> 最近一次取到的私聊对象排着的定时任务（``chat_runtime.scheduled_lines`` 的行）
+    # chat_id -> 最近一次取到的、说话人在这个会话排着的定时任务（``chat_runtime.scheduled_lines`` 的行）
     scheduled_lines: dict[str, list[str]] = field(default_factory=dict)
 
 
@@ -64,7 +64,6 @@ class ChatRuntimeState:
         "global_active_provider",
         "generation_limiter",
         "accepting_background_tasks",
-        "mood",
         "_per_chat",
         "_bg_tasks",
         "_active_provider_by_chat",
@@ -93,9 +92,6 @@ class ChatRuntimeState:
         self._active_provider_by_chat: dict[str, str]       = {}
         self.generation_limiter                             = GenerationLimiter()
         self.accepting_background_tasks                     = True
-        # 心境属于角色本人，不属于某个会话：同一时刻她在各个群和私聊里是同一种心情。
-        # 保存（心境文本，过期时间戳）。
-        self.mood: tuple[str, float] = ("", 0.0)
 
     def get_reply_timestamps(self, chat_id: str) -> list[float]:
         return self._per_chat.reply_timestamps.get(chat_id, [])
@@ -135,7 +131,7 @@ class ChatRuntimeState:
         stats[key] = stats.get(key, 0) + 1
 
     def clear_transient_chat_state(self, chat_id: str) -> None:
-        """移除一次会话重置后不应继续生效的纯内存状态；心境属于角色本人，照留。"""
+        """移除一次会话重置后不应继续生效的纯内存状态。"""
         pc = self._per_chat
         for values in (
             pc.reply_timestamps,

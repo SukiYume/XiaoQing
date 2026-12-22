@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from core.sdk.persona import day_key
 from core.shared.log import LogEvent
 
 from . import activity, fetching, research, resonance, stats, watching, work_on
@@ -33,7 +34,6 @@ from .planner import (
 from .safety import normalize_for_match
 from .sources import baike
 from .sources.base import SourceError, SourceItem
-from .stats import day_key
 from .stores import LifeStore, record_lookup_misses, roll_day
 from .works import liked_episode
 

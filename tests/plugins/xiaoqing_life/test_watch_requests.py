@@ -305,7 +305,15 @@ async def _keep_at_bedtime(
         return reply
 
     return await run_wind_down(
-        store, make_cfg(), at(23, day=day), complete, persona="", moment_line="", reasoning_ok=True
+        store,
+        make_cfg(),
+        at(23, day=day),
+        complete,
+        day          = diary["date"],
+        persona      = "",
+        moment_line  = "",
+        reasoning_ok = True,
+        happened     = (),
     )
 
 

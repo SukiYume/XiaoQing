@@ -23,7 +23,7 @@ Pendo 在私聊里帮你记录日程、待办、笔记、日记和账目，也�
 /pendo search 组会 type=event range=last30d
 ```
 
-`/日程`、`/待办` 和 `/日记` 是三个快捷命令，分别使用 `event`、`todo` 和 `diary` 模块。例如，`/待办 list today` 等于 `/pendo todo list today`。
+`/日程`、`/待办` 和 `/日记` 是三个快捷入口，分别等同 `/pendo event`、`/pendo todo` 和 `/pendo diary`，后面的操作和参数照写。例如，`/待办 list today` 等于 `/pendo todo list today`。它们在命令目录里记在这三个模块上，`/help 待办` 打开的就是 `/pendo todo` 的说明，命令码也是 `pendo.pendo.todo.list` 这一类。
 
 待办、账本、日记模板和日程的补充信息会分几步问你。5 分钟没有回复，这次对话会超时。发送 `退出`、`exit`、`quit`、`cancel` 或 `取消` 可以随时结束。
 
@@ -218,13 +218,11 @@ Pendo 在私聊里帮你记录日程、待办、笔记、日记和账目，也�
 
 ## 账本
 
-让小青代记时，她会先看你这次指定的分类，再看你明确说过的分类偏好。两者都没有时，她会先查你同一收支方向、摘要完全相同的账目，沿用一致的分类。找不到稳定的历史分类时，她会按摘要选明显的常用分类，拿不准就用“其他”。直接发送快捷命令时，省略分类会存为“其他”。
-
 平时记账可以用 `ledger quick`。例如，`/pendo ledger quick 35.5 午饭 cat:餐饮` 会记录一笔支出：
 
 ```text
 /pendo ledger add
-/pendo ledger add <金额> <描述> [cat:分类] [in|out|type:expense/income] [date:日期]
+/pendo ledger add <金额> <描述> [cat:分类] [guess:推测分类] [in|out|type:expense/income] [date:日期]
 /pendo ledger quick <金额> <描述> [字段...]
 /pendo ledger record <JSON>
 /pendo ledger list [范围] [type:] [cat:] [amount:min..max] [all|page:n] [ex]
@@ -236,15 +234,20 @@ Pendo 在私聊里帮你记录日程、待办、笔记、日记和账目，也�
 
 `ledger` 也可以写成 `bill`、`finance`、`记账` 或 `账单`。`ledger list` 和 `ledger summary` 不写范围时使用本月。`ledger list` 里的 `ex` 会额外显示各分类的最大单笔，`amount:20..100` 表示金额在 20 到 100 元之间。
 
-只发送 `ledger add` 时，依次输入金额、摘要、方向和分类。方向选 `1` 支出或 `2` 收入，分类可选编号或分类名，`0` 表示其他。选定分类后立即保存。快捷命令用 `in` 标记收入、`out` 标记支出，默认支出。金额以元输入，按整数分保存和统计，页面以 ¥ 显示。
+快捷命令用 `in` 标记收入、`out` 标记支出，默认支出。金额以元输入，按整数分保存和统计，页面以 ¥ 显示。
+
+写了 `cat:` 就按它分类。没写时，Pendo 沿用你同一收支方向、摘要完全相同的账目里用得最多的分类，记成“其他”的不算，次数相同取账目日期最近的一笔用的。没有这样的账目时，用 `guess:` 给的分类，也没写 `guess:` 就记为“其他”。`guess:` 留给代你记账的一方（例如小青）填写它按摘要推测的分类：你记过的摘要按你的习惯分类，第一次出现的摘要才用推测。在网页上新建账目时把分类留空，也按你的历史账目补上。
+
+只发送 `ledger add` 时，依次输入金额、摘要、方向和分类。方向选 `1` 支出或 `2` 收入，分类可选编号或分类名，`0` 表示不指定，按上面的规则取。选定分类后立即保存。
 
 `ledger record <JSON>` 用来一次保存一笔结构化账目，例如由 Agent 调用。必须填写 `amount_cents` 和 `title`，其中 `amount_cents` 是以分为单位的正整数。其他字段按下面的规则处理：
 
 | 字段 | 规则 |
 | --- | --- |
 | `transaction_type` | `expense` 表示支出（默认），`income` 表示收入 |
-| `category` | 分类名，默认“其他” |
+| `category` | 指定的分类名，作用同 `cat:` |
 | `category_from` | 填写本人已有账目的 ID 沿用其分类，与 `category` 二选一 |
+| `category_guess` | 按摘要推测的分类，作用同 `guess:` |
 | `date` | `YYYY-MM-DD`，默认用户当地今天 |
 
 ---

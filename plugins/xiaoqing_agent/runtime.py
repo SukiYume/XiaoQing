@@ -1,4 +1,8 @@
-"""运行中任务的登记、接着办事会话后台执行、当轮交付或主动发送、停止与关闭收尾。"""
+"""运行中任务的登记、接着办事会话后台执行、当轮交付或主动发送、停止与关闭收尾。
+
+她主动发回会话的话（后台任务的结果、定时任务的回报、进度）发出前交给聊天侧收尾（``_finished``），
+和当轮回复、聊天回复是同一套清理；待批准项的原文不经过收尾，一个字不改。
+"""
 
 from __future__ import annotations
 
@@ -27,13 +31,20 @@ from core.sdk.plugin_base import offer_material
 from core.sdk.public_errors import public_error_message
 from core.shared.atomic_store import keyed_path_lock
 from core.shared.log import LogEvent
+from core.shared.text import redact
 
 from . import receipts
 from .approvals import ApprovalStore, approval_requests, call_key, pending_block
 from .config import AgentConfig
-from .delivery import PartReport, deliver_outcome, outcome_message, upload_each
+from .delivery import (
+    NOTHING_TO_ADD,
+    PartReport,
+    deliver_outcome,
+    outcome_message,
+    upload_each,
+)
 from .loop import run_agent_loop
-from .memory import recall_for_session, record_task
+from .memory import mark_used, recall_for_session, record_task, redact_scope
 from .prompts import (
     MEDIA_HISTORY_CHARS,
     build_system_message,
@@ -43,7 +54,7 @@ from .prompts import (
     current_time,
     self_description,
 )
-from .schedules import live_chains, schedule_tools
+from .schedules import live_chains, schedule_tools, user_schedules
 from .sessions import Session, SessionStore, settle_turn
 from .shells import resolve_shell
 from .tasks import (
@@ -65,9 +76,9 @@ from .tools import (
     ToolError,
     ToolResult,
     build_tools,
-    catalog_lines,
     decide_approval,
     image_ref,
+    service_contract,
 )
 from .triage import read_answers
 
@@ -85,6 +96,8 @@ _MAX_PENDING_NOTES          = 10
 _RESULT_KIND         = "schedule_result"
 _RESULT_EXPIRY_HOURS = 48
 _MAX_OFFER_CHARS     = 2000
+# 聊天里要她停下、补充或问进度，而这个会话里没有在办的事时她说的话
+NOTHING_RUNNING = "现在手上没有在办的事"
 
 
 def _receipt(report: Callable[[bool | None], Awaitable[None]]) -> DeliveryReceipt:
@@ -112,6 +125,25 @@ async def _upload_after_reply(
     finally:
         if remaining:
             await report(sorted(remaining), False)
+
+
+async def _finished(context: Any, text: str) -> str:
+    """交给聊天侧的 ``chat.finish_text`` 收尾后的文字；没有这项服务或它这次不可用时原样返回。"""
+
+    service = context.capabilities.services.get("chat.finish_text")
+    if service is None or not text.strip():
+        return text
+    try:
+        return str((await service({"text": text}))["text"])
+    except (RuntimeError, PermissionError, TimeoutError) as exc:
+        log.warning(LogEvent("finish_text.skipped", error=exc))
+        return text
+
+
+async def tell(context: Any, chat: ChatRef, text: str) -> None:
+    """她主动发回会话的一句不属于任何任务的话：和任务结果一样先交给聊天侧收尾，群里 @ 发起人。"""
+
+    await deliver_outcome(context, chat, Outcome(await _finished(context, text)), mention=True)
 
 
 def _scene(chat: ChatRef) -> str:
@@ -258,17 +290,16 @@ class AgentRuntime:
         if admin:
             if len(pool) >= config.max_admin_tasks:
                 return (
-                    f"已经有 {len(pool)} 个任务在跑了，等它们做完，"
-                    "或者用 /agent stop 停掉一个再来。"
+                    f"已经有 {len(pool)} 个任务在跑了，等它们做完，或者用 /agent stop 停掉一个再来"
                 )
             return ""
         if config.max_member_tasks <= 0:
-            return "这类事我现在帮不了你。"
+            return "这类事我现在帮不了你"
         mine = sum(1 for task in pool if task.chat.owner == chat.owner)
         if mine >= config.max_tasks_per_member:
-            return "我手上还在帮你办上一件，等它好了再找我这个吧；不想等了就跟我说一声停下。"
+            return "我手上还在帮你办上一件，等它好了再找我这个吧；不想等了就跟我说一声停下"
         if len(pool) >= config.max_member_tasks:
-            return "这会儿手上帮大家办的事太多了，过一会儿再找我吧。"
+            return "这会儿手上帮大家办的事太多了，过一会儿再找我吧"
         return ""
 
     def start(
@@ -289,6 +320,7 @@ class AgentRuntime:
         quoted_text: str                  = "",
         persona: str                      = "",
         recent_self: str                  = "",
+        style_note: str                   = "",
         unattended: Unattended | None     = None,
     ) -> AgentTask | str:
         """登记并在后台启动任务；不能启动时返回给发起人看的原因。
@@ -297,7 +329,7 @@ class AgentRuntime:
         """
 
         if not self.accepting:
-            return "agent 正在关闭，暂时不能接新任务。"
+            return "我这边正要重启，等会儿再找我"
         refused = self._admission(config, chat, admin=admin)
         if refused:
             return refused
@@ -317,6 +349,7 @@ class AgentRuntime:
             admin                       = admin,
             persona                     = persona,
             recent_self                 = recent_self.strip(),
+            style_note                  = style_note.strip(),
             unattended                  = unattended,
         )
         self.running[task_id] = task
@@ -419,19 +452,20 @@ class AgentRuntime:
         recent: list[dict[str, Any]] = []
         memory                       = session.memory if session is not None else ""
         if session is None and config.use_memory:
-            memory = await recall_for_session(context, task)
+            memory, used = await recall_for_session(context, task)
+            if used:
+                self._track(mark_used(context, task.chat.key, used))
         # 续聊沿用服务选择，说明按当前目录和权限重新生成，随系统提示一起替换。
         catalog  = context.get_command_catalog()
         selected = set(task.plugins)
         if session is not None:
             selected.update(session.plugins)
         contracts: list[str] = []
-        for root in catalog:
-            if root.list_in_agent and root.plugin in selected:
-                lines = catalog_lines(context, root.name)
-                if lines:
-                    env.selected_plugins.add(root.plugin)
-                    contracts.extend(lines)
+        for plugin in dict.fromkeys(root.plugin for root in catalog if root.plugin in selected):
+            lines = service_contract(context, plugin)
+            if lines:
+                env.selected_plugins.add(plugin)
+                contracts.extend(lines)
         env.catalog_plugins.update(env.selected_plugins.intersection(task.plugins))
         system = build_system_message(
             bot_name     = configured_bot_name(context),
@@ -442,7 +476,6 @@ class AgentRuntime:
             python       = env.python,
             shell        = env.shell.label,
             workspace    = str(env.workspace),
-            tool_names   = tuple(tools),
             capabilities = capability_summary(catalog, context.principal),
             contracts    = contracts,
             memory       = memory,
@@ -529,12 +562,15 @@ class AgentRuntime:
     async def _with_exemptions(
         self, context: Any, owner: int | str, unattended: Unattended
     ) -> Unattended:
-        """无人值守的运行开始前：去掉已经没有任务的那几串的免问清单，取这一串的免问项。"""
+        """无人值守的运行开始前：去掉已经没有任务的那几串的免问清单，取这一串的免问项。
 
-        service = context.capabilities.user_schedules
-        if service is not None:
-            chains = live_chains(await service.entries()) | {unattended.chain}
-            await self.approvals.keep_chains(owner, chains)
+        免问清单只属于私聊里排的任务，群里排的这一步什么都不做。
+        """
+
+        if context.principal.group_id is not None:
+            return unattended
+        chains = live_chains(await user_schedules(context).entries()) | {unattended.chain}
+        await self.approvals.keep_chains(owner, chains)
         return replace(unattended, exempt=await self.approvals.exemptions(owner, unattended.chain))
 
     async def _run(
@@ -568,11 +604,11 @@ class AgentRuntime:
         except TimeoutError:
             task.status = "failed"
             task.error  = "任务超时"
-            outcome = Outcome("这件事超时了，没能做完。", status="failed")
+            outcome = Outcome("这件拖得太久被我停了，没办完", status="failed")
         except Exception as exc:
             task.status = "failed"
             task.error = public_error_message(context, exc, component="xiaoqing_agent.task")
-            outcome = Outcome("执行时出了点问题，任务没能做完。", status="failed")
+            outcome = Outcome("中途出了岔子，这件没办成", status="failed")
         finally:
             task.finished_at = time.time()
             task.outcome     = outcome
@@ -580,6 +616,8 @@ class AgentRuntime:
             self.running.pop(task.task_id, None)
             self._remove_empty_output(task)
             task.note_blocker = None
+            if env is not None and env.secrets:
+                await asyncio.shield(self._redact_turn(context, task, env, transcript, outcome))
             # 执行记录只存系统提示和这一轮：前面的轮次在各自任务的执行记录里。
             start = len(session.messages()) if session is not None else 0
             await asyncio.shield(self._persist(task, transcript[:1] + transcript[start:]))
@@ -608,7 +646,9 @@ class AgentRuntime:
             if task.notes:
                 # 已接收的补充可能在轮到处理前耗尽预算。
                 missed       = "；".join(task.notes)[:200]
-                outcome.text = f"{outcome.text}\n（本轮没来得及处理补充的要求“{missed}”。需要的话请在下一轮提交。）"
+                outcome.text = (
+                    f"{outcome.text}\n（你后来补的“{missed}”这次没来得及弄，还要的话再跟我说一声）"
+                )
                 task.notes.clear()
                 task.note_images.clear()
             # 当轮还有人在等就交给它作为回复，否则主动发回原会话。
@@ -619,6 +659,44 @@ class AgentRuntime:
                     await receipts.release(task.held_receipts)
             elif not self._resolve_waiter(task, outcome):
                 await self._deliver(context, task, outcome)
+
+    async def _redact_turn(
+        self,
+        context: Any,
+        task: AgentTask,
+        env: ToolEnv,
+        transcript: list[dict[str, Any]],
+        outcome: Outcome | None,
+    ) -> None:
+        """这一轮执行过带凭据的命令：写记录之前把凭据从这一轮的原话、补充、往返消息和回复里隐去，
+        这个会话已经存下的同样的值也隐去：更早的任务记录和执行记录在这里，办事会话在追加这一轮时
+        （见 ``_remember_turn``），聊天记录和统一记忆交给它们各自的插件。哪一处没隐掉，在回复里告诉他。"""
+
+        secrets             = sorted(env.secrets)
+        missed: list[str]   = []
+        task.request_text   = redact(task.request_text, secrets)
+        task.updates[:]     = redact(task.updates, secrets)
+        env.user_updates[:] = redact(env.user_updates, secrets)
+        transcript[:]       = redact(transcript, secrets)
+        if outcome is not None:
+            outcome.text = redact(outcome.text, secrets)
+        try:
+            await self.store.redact(task.chat.key, secrets)
+        except Exception as exc:
+            log.warning(LogEvent("task.redact.failed", task=task.task_id, error=exc))
+            missed.append("以前的办事记录")
+        chat = context.capabilities.services.get("chat.redact")
+        if chat is not None:
+            # 聊天那边不管出什么错，这一轮都照常收尾，只是告诉他聊天记录里的没隐掉。
+            try:
+                await chat({"values": secrets})
+            except Exception as exc:
+                log.warning(LogEvent("chat.redact.failed", error=exc))
+                missed.append("聊天记录")
+        if not await redact_scope(context, task.chat.key, secrets):
+            missed.append("记忆")
+        if missed and outcome is not None:
+            outcome.text += f"\n（刚才那个值在{'、'.join(missed)}里没能隐掉，得你去删一下）"
 
     async def _remember_turn(
         self,
@@ -643,7 +721,13 @@ class AgentRuntime:
             "messages": settle_turn(messages, reply),
         }
         try:
-            await self.sessions.append(task.chat, session, turn, max_turns=config.session_max_turns)
+            await self.sessions.append(
+                task.chat,
+                session,
+                turn,
+                max_turns = config.session_max_turns,
+                redact    = sorted(env.secrets),
+            )
         except Exception as exc:
             log.warning(LogEvent("session.save.failed", task=task.task_id, error=exc))
 
@@ -674,7 +758,7 @@ class AgentRuntime:
         """任务被取消：关闭中记为 interrupted，否则 cancelled；当轮还在等的人拿到“已经停下”。"""
 
         task.status = "cancelled" if self.accepting else "interrupted"
-        self._resolve_waiter(task, Outcome("这个任务已经停下了。", status=task.status))
+        self._resolve_waiter(task, Outcome("停下了", status=task.status))
 
     @staticmethod
     def _resolve_waiter(task: AgentTask, outcome: Outcome) -> bool:
@@ -686,6 +770,7 @@ class AgentRuntime:
 
     async def _deliver(self, context: Any, task: AgentTask, outcome: Outcome) -> None:
         try:
+            outcome.text = await _finished(context, outcome.text)
             # 群里结果可能隔很久才到、中间还有别人的任务：@ 发起人，说清是给谁的。
             result = await deliver_outcome(
                 context,
@@ -719,8 +804,10 @@ class AgentRuntime:
             task.delivery = "held"
             await self._persist(task, [])
             return
+        # 递进账本的只有私聊里排的：群里排的说好了到点发回群并 @ 他，群账本不认发起人，也不 @。
         if (
-            task.status == "done"
+            task.chat.is_private
+            and task.status == "done"
             and not unattended.on_time
             and not outcome.files
             and len(outcome.text) <= _MAX_OFFER_CHARS
@@ -791,6 +878,10 @@ class AgentRuntime:
     ) -> list[dict[str, Any]]:
         """当轮回复：文字和图片作为返回段，其他文件随后另外上传。"""
 
+        if outcome.text.strip() and not (await _finished(context, outcome.text)).strip():
+            # 整句都是聊天侧收尾时会去掉的东西（比如只写了一个发不了的表情标记）：前面补上没有话要交代时的
+            # 那一句，这一轮不会没有回复。
+            outcome = replace(outcome, text=f"{NOTHING_TO_ADD} {outcome.text}")
         message, images, uploads = outcome_message(outcome)
         task.delivery     = "inline"
         task.inline_files = [str(path) for path in images]
@@ -840,7 +931,7 @@ class AgentRuntime:
         return await deliver_outcome(
             context,
             task.chat,
-            Outcome(text, files),
+            Outcome(await _finished(context, text), files),
             on_result=partial(receipts.settle, task.held_receipts),
         )
 
@@ -936,17 +1027,17 @@ class AgentRuntime:
         if isinstance(targets, str):
             return targets
         if not targets:
-            return "现在没有在跑的任务。"
+            return NOTHING_RUNNING
         if len(targets) != 1:
-            return "追加要求只能交给一个任务，请指明任务ID。"
+            return "补充的要求只能给一件事，说一下是哪一件（任务ID）"
         task = targets[0]
         if task.note_blocker is not None and task.note_blocker():
-            return f"任务 {task.task_id} 正在收尾。请在下一轮提交补充内容。"
+            return "那件已经在收尾了，这条等它完了再跟我说"
         text = note.strip()[:_MAX_NOTE_CHARS]
         if not text and not image_files:
             return "要补充什么？"
         if len(task.notes) >= _MAX_PENDING_NOTES:
-            return f"任务 {task.task_id} 还有好几条补充没处理，等它跟上再说。"
+            return "前面补的几条还没轮到，等它跟上再说"
         if image_files:
             task.note_images.extend(image_files)
             refs = "、".join(image_ref(Path(file)) for file in image_files)
@@ -954,10 +1045,35 @@ class AgentRuntime:
         task.notes.append(f"{sender}：{text}" if sender and not chat.is_private else text)
         if actor.user_id == task.chat.owner:
             task.updates.append(text)
-        return f"好，已经告诉任务 {task.task_id} 了，它下一步就会按这个调整。"
+        return "好，加上了，下一步就按这个来"
+
+    def spoken_status(self, chat: ChatRef, task_id: str, actor: Actor) -> str:
+        """聊天里被问到进度时她说的话：每件在办的事一句，是哪件、做到哪儿、已经多久。
+
+        ``task_id`` 找不到对应的任务时说本会话全部在办的事。
+        """
+
+        wanted = task_id.strip()
+        found  = self._find(chat, wanted, actor) if wanted and wanted.casefold() != "all" else None
+        tasks  = [found] if found is not None else self.running_in(chat)
+        if not tasks:
+            return NOTHING_RUNNING
+        lines: list[str] = []
+        for task in tasks:
+            others = not chat.is_private and task.chat.owner != actor.user_id and task.sender
+            whose  = f"{task.sender}的" if others else ""
+            step   = task.activity
+            if task.plan:
+                done = sum(item["status"] == "done" for item in task.plan)
+                step += f"，{len(task.plan)} 步做完了 {done} 步"
+            spent = (
+                f"{task.elapsed:.0f} 秒" if task.elapsed < 90 else f"{task.elapsed / 60:.0f} 分钟"
+            )
+            lines.append(f"{whose}“{task.request_text[:40]}”还在弄（{step}），已经 {spent}了")
+        return "\n".join(lines)
 
     def status_text(self, chat: ChatRef, task_id: str, actor: Actor) -> str:
-        """本会话运行中的任务谁都能看；指定 ID 查其他会话的任务只给 Bot 管理员。"""
+        """``/agent status`` 的任务清单：本会话运行中的任务谁都能看；指定 ID 查其他会话的任务只给 Bot 管理员。"""
 
         wanted = task_id.strip()
         if wanted and wanted.casefold() != "all":

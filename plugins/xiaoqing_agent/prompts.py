@@ -257,7 +257,6 @@ def build_system_message(
     python: str,
     shell: str,
     workspace: str,
-    tool_names: Sequence[str],
     capabilities: str        = "",
     contracts: Sequence[str] = (),
     memory: str              = "",
@@ -270,13 +269,9 @@ def build_system_message(
     Bot 管理员办事时给的自述（``self_description``），接在运行环境后面。
     """
 
-    extra: list[str] = []
-    if "xiaoqing_command" in tool_names:
-        extra.append(
-            _COMMAND_HINT.format(capabilities=capabilities or "（用 xiaoqing_commands 查看）")
-        )
-        if contracts:
-            extra.append("当前服务的命令说明（可直接执行）：\n" + "\n\n".join(contracts))
+    extra = [_COMMAND_HINT.format(capabilities=capabilities or "（用 xiaoqing_commands 查看）")]
+    if contracts:
+        extra.append("当前服务的命令说明（可直接执行）：\n" + "\n\n".join(contracts))
     if task.admin:
         requester   = f"Bot 管理员{sender}"
         environment = _LOCAL_ENVIRONMENT.format(
@@ -311,20 +306,26 @@ def build_system_message(
 _LATE_NOTICE_SECONDS = 300
 
 
-def _unattended_section(unattended: Unattended, timezone: str) -> str:
-    """定时任务到点的这一轮：要做什么、原话是哪来的、没人在场时哪些动作要等他点头。"""
+def _unattended_section(unattended: Unattended, timezone: str, private: bool) -> str:
+    """定时任务到点的这一轮：要做什么、原话是哪来的、没人在场时哪些动作不会当场执行。"""
 
     if unattended.kind == "wake":
         what = f"你在前面办这件事时让自己这时候醒来接着做：{unattended.task}"
     else:
         what = f"定时任务 [{unattended.schedule_id}] 到点了，要做的事：{unattended.task}"
-    lines = [
-        what,
-        "现在没有人在场。“本轮原话”是他排这件事时说的话。",
-        "查询照常执行。要写入、删除、对外发送、跑本机代码或服务器命令时照常调用：他没说过不用问的"
-        "不会当场执行，会原样记成待批准项，连同你的回复一起发给他，等他点头。",
-        "你的回复会在这时发给他，像回头找他说一声：直接说结果。",
-    ]
+    lines = [what, "现在没有人在场。“本轮原话”是他排这件事时说的话。"]
+    if private:
+        lines.append(
+            "查询照常执行。要写入、删除、对外发送、跑本机代码或服务器命令时照常调用：他没说过不用问的"
+            "不会当场执行，会原样记成待批准项，连同你的回复一起发给他，等他点头。"
+        )
+        lines.append("你的回复会在这时发给他，像回头找他说一声：直接说结果。")
+    else:
+        lines.append(
+            "这件事是在群里排的：查询照常执行；写入、删除、对外发送、跑本机代码或服务器命令现在不会执行，"
+            "回复里说清哪一步要他本人在群里说一声。"
+        )
+        lines.append("你的回复会在这时发到这个群并 @ 他，像回头找他说一声：直接说结果。")
     if time.time() - unattended.scheduled_at > _LATE_NOTICE_SECONDS:
         missed = datetime.fromtimestamp(unattended.scheduled_at, ZoneInfo(timezone))
         lines.append(f"这一次本该 {missed:%m-%d %H:%M} 办，当时程序没在运行，现在补上。")
@@ -344,7 +345,7 @@ def build_turn_message(
     image_refs: Sequence[str] = (),
     pending: str              = "",
 ) -> dict[str, Any]:
-    """会话里的一轮请求：近况和近期聊天，末尾放当前时间与发起人的原话。
+    """会话里的一轮请求：近况和近期聊天，末尾放聊天侧给这一轮回复的提醒、当前时间与发起人的原话。
 
     ``since`` 是上一轮结束的时刻。聊天包含这之后的消息和发起人引用的那条。
     ``recent`` 在新会话里提供近期任务。``image_refs`` 是本轮附图在 read_image 里的编号。
@@ -354,7 +355,7 @@ def build_turn_message(
 
     sections: list[str] = []
     if task.unattended is not None:
-        sections.append(_unattended_section(task.unattended, timezone))
+        sections.append(_unattended_section(task.unattended, timezone, task.chat.is_private))
     if pending:
         sections.append(pending)
     if task.recent_self:
@@ -386,6 +387,8 @@ def build_turn_message(
         sections.append(f"本轮附图编号：{'、'.join(image_refs)}（要细看某处时用 read_image）")
     if task.quoted_text:
         sections.append(f"发起人引用的消息（上下文材料）：{task.quoted_text}")
+    if task.style_note:
+        sections.append(task.style_note)
     sections.append(f"当前时间：{now}（{timezone}）")
     sections.append(f"本轮原话：{task.request_text}")
     return {"role": "user", "content": "\n\n".join(sections)}

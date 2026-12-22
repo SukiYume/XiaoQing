@@ -180,16 +180,15 @@ async def handle_expression(_args: str, event: dict[str, Any], context) -> list[
 
     if not expressions:
         return segments(
-            f"💬 表达学习\n\n还没有学到任何表达方式\n\n继续聊天，{hctx.bot_name}会从对话中学习表达风格"
+            f"💬 表达学习\n\n还没有学到任何说法\n\n继续聊天，{hctx.bot_name}会从群友的话里学平时的说法"
         )
 
     expressions.sort(key=lambda x: (x.count, x.last_active_time), reverse=True)
-    lines = ["💬 学到的表达方式\n", f"共 {len(expressions)} 条记录\n"]
+    lines = ["💬 学到的说法\n", f"共 {len(expressions)} 条记录\n"]
     for i, expr in enumerate(expressions[:10], 1):
-        lines.append(f"{i}. [{expr.style}] {expr.situation}")
-        if expr.content_list:
-            lines.append(f"   示例: {', '.join(expr.content_list[:3])}")
-        lines.append(f"   使用次数: {expr.count}\n")
+        status = "" if expr.checked else "（未采用）" if expr.rejected else "（待审核）"
+        lines.append(f"{i}. 「{expr.phrase}」{status}：{expr.situation}")
+        lines.append(f"   群友说过: {expr.count} 次\n")
     if len(expressions) > 10:
         lines.append(f"\n... 还有 {len(expressions) - 10} 条记录")
     return segments("\n".join(lines))

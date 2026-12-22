@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import date, datetime, timedelta, tzinfo
+from datetime import datetime, tzinfo
 from typing import Any
+
+from core.sdk.persona import day_key
 
 KEEP_DAYS = 14
 
@@ -66,16 +68,7 @@ def stats_text(state: dict[str, Any]) -> str:
     return "\n".join(f"{day}：{summary(state, day)}" for day in sorted(days, reverse=True))
 
 
-DAY               = 86400.0
-DAY_ROLLOVER_HOUR = 5
-
-
-def life_date(moment: datetime) -> date:
-    return (moment - timedelta(hours=DAY_ROLLOVER_HOUR)).date()
-
-
-def day_key(moment: datetime) -> str:
-    return life_date(moment).strftime("%Y-%m-%d")
+DAY = 86400.0
 
 
 def episode_day(episode: dict[str, Any], tz: tzinfo | None) -> str:
@@ -84,10 +77,12 @@ def episode_day(episode: dict[str, Any], tz: tzinfo | None) -> str:
     return day_key(datetime.fromtimestamp(episode["at"], tz))
 
 
-def today_episodes(episodes: list[dict[str, Any]], moment: datetime) -> list[dict[str, Any]]:
-    """她这一天（起床到现在，凌晨 5 点前算前一天）刷过的经历。"""
+def day_episodes(
+    episodes: list[dict[str, Any]], day: str, moment: datetime
+) -> list[dict[str, Any]]:
+    """她 ``day`` 这一天（凌晨 5 点前算前一天）到 ``moment`` 为止刷过的经历。"""
 
-    day, now = day_key(moment), moment.timestamp()
+    now = moment.timestamp()
     return [e for e in episodes if episode_day(e, moment.tzinfo) == day and e["at"] <= now]
 
 

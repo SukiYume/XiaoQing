@@ -8,9 +8,12 @@
   "services": [
     {"name": "core.observe_outgoing_action", "callback": "observe_outgoing_action", "callers": ["core"]},
     {"name": "chat.history", "callback": "read_history", "callers": ["xiaoqing_agent"], "subject": "user"},
+    {"name": "chat.finish_text", "callback": "finish_text", "callers": ["xiaoqing_agent"], "subject": "user"},
+    {"name": "chat.redact", "callback": "redact_messages", "callers": ["xiaoqing_agent"], "subject": "user"},
     {"name": "chat.rhythm", "callback": "rhythm", "callers": ["xiaoqing_companion"], "subject": "user"},
     {"name": "chat.ledger_switched", "callback": "ledger_switched", "callers": ["xiaoqing_companion"]},
-    {"name": "chat.urgent_offer", "callback": "urgent_offer", "callers": ["xiaoqing_companion"]}
+    {"name": "chat.urgent_offer", "callback": "urgent_offer", "callers": ["xiaoqing_companion"]},
+    {"name": "chat.day", "callback": "day", "callers": ["xiaoqing_life"]}
   ],
   "forget": "forget",
   "owner_data": "migrate_owner",
@@ -90,7 +93,7 @@
         {
           "name": "expression",
           "aliases": ["表达"],
-          "help": "查看当前会话学到的表达方式",
+          "help": "查看当前会话学到的群友说法",
           "usage": "/xc expression",
           "effect": "read",
           "match": "exact",
@@ -243,7 +246,7 @@
       "id": "xiaoqing_chat.proactive",
       "handler": "scheduled_proactive",
       "delivery": "targeted",
-      "cron": {"minute": "*/20"},
+      "cron": {"minute": "*/5"},
       "description": "冷群时以群友身份主动开口；plugins.xiaoqing_chat.proactive.enabled 打开后生效"
     },
     {

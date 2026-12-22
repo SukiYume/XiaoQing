@@ -248,7 +248,7 @@ async def _wrap_up(
     except (AIError, RuntimeError):
         text = ""
     env.task.error = reason
-    return Outcome(text or "这件事没能在预算内做完，最后的结果还没整理出来。", status="failed")
+    return Outcome(text or "这件没能在限定的步数里弄完，结果也还没理出来", status="failed")
 
 
 async def run_agent_loop(
@@ -285,7 +285,7 @@ async def run_agent_loop(
         except (AIError, RuntimeError) as exc:
             log.warning(LogEvent("model.call.failed", task=task.task_id, error=exc))
             task.error = f"模型调用失败: {type(exc).__name__}"
-            return Outcome("模型这会儿调不通，任务没能做完，稍后再试试吧。", status="failed")
+            return Outcome("我这边刚卡住了，这件没办成，过会儿再叫我试试", status="failed")
 
         calls = parse_tool_calls(message)
         _append(messages, transcript, _assistant_message(message, calls))

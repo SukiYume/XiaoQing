@@ -15,9 +15,11 @@ from __future__ import annotations
 from datetime import datetime, tzinfo
 from typing import Any
 
+from core.sdk.persona import day_key
+
 from .digest import Resonance
 from .safety import clean_text, is_blocked, is_profane, similar
-from .stats import DAY, day_key, episode_day
+from .stats import DAY, episode_day
 from .stores import new_id
 
 MAX_RESONANCES      = 60

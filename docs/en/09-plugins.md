@@ -72,12 +72,11 @@ There are three permission levels. Each level can also use commands from the lev
 Ask about or control your Xiaomi Home devices with a message in private chat. Only Bot administrators can use this plugin:
 
 ```text
-/米家 家里温湿度多少
+/米家 查询 家里温湿度多少
 /米家 关灯泡，开台灯
-/米家 北京未来三天天气
 ```
 
-These examples check the home temperature and humidity, turn off a bulb and turn on a desk lamp, and ask for Beijing's three-day forecast.
+The first example checks the home temperature and humidity, and the second turns off a bulb and turns on a desk lamp. `查询` (query) marks a request that only reads.
 
 Before first use, install the `xiaoai` extra, log in by scanning a QR code in private chat, and choose a speaker. The steps are in the Xiaomi Home [requirements (Chinese)](../../plugins/xiaoai/README.md#使用条件) and [QR login (Chinese)](../../plugins/xiaoai/README.md#扫码登录). Natural-language control also needs a model in `plugins.xiaoai.ai.routes.plan`. The `设备` (devices) and `能力` (capabilities) commands and structured calls don't need a model.
 
@@ -85,13 +84,14 @@ Before first use, install the `xiaoai` extra, log in by scanning a QR code in pr
 
 | Command | Result |
 |---|---|
-| `/米家 <natural language>` | Looks up or controls devices as you ask |
+| `/米家 <your words>` | Looks up or controls devices as you ask |
+| `/米家 查询 <your words>` | Only reads device status or the weather, with a forecast of 1 to 7 days. If the request would change a device, none of it runs |
 | `/米家 设备` | Lists device names and online status. Devices with the same name also show an ID. |
 | `/米家 能力 <ID>` | Lists what you can check, change, and run on a device. You can also use the device name. |
 | `/米家 天气城市 北京` | Saves Beijing as your default city, so you don't need to name a city when you ask about the weather |
 | `/米家 份量 <ID> 10` | Saves an estimated portion size of 10 grams for a feeder |
 
-The plugin finds the properties, actions, and events each device exposes through MIoT, Xiaomi's device specification. Structured calls give you exact control. The XiaoQing agent also uses these commands to check and control devices for you.
+The plugin finds the properties, actions, and events each device exposes through MIoT, Xiaomi's device specification. Structured calls give you exact control. The XiaoQing agent also uses these commands to check and control devices for you. For a lookup she uses `/米家 查询`, which also runs directly when one of her scheduled tasks is due and nobody is present. To change a device she uses `/米家 <your words>`, which waits for your approval when nobody is present.
 
 **Supported devices and limits**
 
@@ -124,6 +124,7 @@ Bot administrators also have commands for runtime metrics and the restart remind
 - If any linked account is listed in `admin_user_ids`, the person is a Bot administrator on every linked account. `/link` and `/unlink` must be sent by the person themselves; an agent cannot run them for you.
 - `/闭嘴` lasts 10 minutes when you give no duration. You can also write `30` (minutes), `1.5h`, `2小时`, or `30分钟`, up to 24 hours. While muted, ordinary chat and link previews stop in that group, while commands, active sessions, and the short reply to XiaoQing's bare name keep working. The mute is kept only in memory and ends on restart.
 - `/set_secret` can change only a path that already exists, then publishes a new version of the settings. `/get_secret` never shows the full value.
+- With `xiaoqing_agent` enabled, a Bot administrator can also just tell XiaoQing in a private chat “把签到的 token 改成……”, and she runs `/set_secret` for you. Afterwards she replaces the value with `〔已隐去〕` in her own task records, the chat history, and memory, while the config path stays as it is. If any of these could not be hidden, her reply tells you which one. When a scheduled task is due and nobody is present, she does not run this command.
 
 > [!WARNING]
 > Values you send with `/set_secret` stay in your chat history with XiaoQing. Replace the credential if that history might have been exposed. Linked accounts share all permissions of the primary account, including administrator commands, so if an account is lost, run `/unlink <account>` on the primary account immediately.
@@ -134,7 +135,7 @@ Aliases, the replies to each command, and the accepted secret paths and values a
 
 Keep track of events, tasks, notes, journals, income, and expenses in chat. Pendo reminds you when something is due, and you can search, import, and export your data. Use the web console when you want to organize everything, a Scriptable widget for a quick look on your iPhone, or subscribe to your events in the system calendar. Everyone can use Pendo, but its commands work only in private chat. Each user's data is kept separate.
 
-Send `/pendo` to see the modules, and `/pendo help event` to see the commands of the event module. Other modules work the same way. `/日程`, `/待办`, and `/日记` are shortcuts for `/pendo event`, `/pendo todo`, and `/pendo diary`. Try these:
+Send `/pendo` to see the modules, and `/pendo help event` to see the commands of the event module. Other modules work the same way. `/日程`, `/待办`, and `/日记` are shortcuts for `/pendo event`, `/pendo todo`, and `/pendo diary`, with the same subcommands and arguments. For example, `/待办 list today` is the same as `/pendo todo list today`. Try these:
 
 ```text
 /pendo event add 明天9点组会，提前30分钟提醒
@@ -153,7 +154,7 @@ When a command succeeds, XiaoQing shows what she saved and its 8-character ID. U
 - Reminders go to the private chat of your primary account. If you don't confirm one, Pendo sends it again every 5 minutes, up to 3 more times. Quiet hours are 23:00 to 07:00 by default. Ordinary reminders wait until they end, and reminders for important items still arrive. Use `/pendo confirm <id>` to confirm a reminder.
 - You can undo a deletion or edit with `/pendo undo` for 5 minutes. Deleting an event collection, or all tasks or notes in a category, has no confirmation step, so check what you are deleting first.
 - Journal text is not sent to external AI by default. Send `/pendo settings ai_consent on` to allow it. This setting covers only journals. Natural-language parsing of events and similar text may use the external AI you have configured.
-- The ledger stores amounts in integer cents and displays totals in yuan (¥).
+- The ledger stores amounts in integer cents and displays totals in yuan (¥). When you leave out `cat:`, Pendo reuses the category you used most in entries with the same direction, income or expense, and exactly the same summary. If there is no such entry, it uses the suggested category in `guess:`, and without `guess:` it files the entry under “其他” (other).
 - When several accounts are linked, they share one set of data, which belongs to the primary account.
 - Due events, tasks, and the daily briefing are also offered to XiaoQing, who may bring them up in private chat. Without `xiaoqing_companion`, reminders and briefings are still sent directly.
 - In the web console, a one-time login code is valid for 7 days and works once, and the browser session lasts 7 days after login. Don't share your login code, Widget Token, or calendar subscription link. Anyone who has one can read your events. If a token leaks, send `/pendo web widget-revoke` to revoke it.
@@ -229,7 +230,7 @@ The default persona card is `core/persona.md`. The top-level `persona_file` sett
 
 **Good to know**
 
-- Every reply calls the `chat` model at least once. Numeric questions, background learning, and image understanding add `reasoning` and `vision` calls, so the cost depends on the routes you configure.
+- Every reply calls the `chat` model at least once. Numeric questions, background learning, and image understanding add `reasoning` and `vision` calls, so the cost depends on the routes you configure. With an `embedding` route, she picks the few expressions learned in this group that best fit the message by meaning: each expression gets one embedding when it passes review, and each turn adds one for the message she is answering.
 - The plugin tracks delivery for every message bubble. Once the channel confirms delivery, or accepts the message but doesn't report its result, the plugin saves what she said in the chat history, then starts background learning. It doesn't save messages that definitely failed to send.
 - If a draft lacks evidence, the model gets one correction with the specific reason. If the corrected draft still lacks evidence, XiaoQing can tell someone who addressed her that she cannot confirm the information. In an unaddressed group conversation she stays silent.
 - `say` and `call` in `/channel` really send messages and run actions on the channel, so only Bot administrators can use them.
@@ -257,12 +258,12 @@ The `reasoning` route is required. Without it she doesn't browse and only record
 
 **Her activities**
 
-- **Browse**: She looks at popular videos, search results, top comments, and danmaku (time-synced comments) on Bilibili. She also uses Zhihu and Weibo trending lists, Baidu Baike, and Chinese Wikipedia. She follows the `〔作息〕` (routine) section of her persona card. She doesn't browse while asleep. By default, she also doesn't browse during busy times such as class, so she may browse only when she's free.
+- **Browse**: She looks at popular videos, search results, top comments, and danmaku (time-synced comments) on Bilibili. She also uses Zhihu and Weibo trending lists, Baidu Baike, and Chinese Wikipedia. She follows the `〔作息〕` (routine) section of her persona card. She doesn't browse while asleep. By default, she also doesn't browse during busy times such as class, so she may browse only when she's free. The chat plugin tells her where the things she has on hand stand right now, such as a book she is reading or a show she is following, so her reactions, research, works, and journal can all take them into account.
 - **Remember and learn**: She records when she found something, what it was about, and what she thought of it. She also learns slang, expressions, and memes. Terms and expressions need an exact quote from the source, checked on this computer.
 - **Watch videos**: She reads Bilibili subtitles, including AI subtitles, one time section at a time. The `vision` route describes screenshots, and `transcription` handles sections without subtitles. She records which parts she watched and for how long.
 - **Watch videos from friends**: In private chat, or when you're clearly talking to her in a group, send a Bilibili link, b23 short link, BV ID, or share card. She first tells you honestly when she can watch it. She watches when her routine allows. `xiaoqing_chat` then returns to that chat and tells the person what she thought in her own voice. These videos have their own daily allowance, so they don't use up the one for browsing on her own.
 - **Keep moments that move her**: When something genuinely moves her, she records how she felt and the exact line after checking it. At bedtime, she may save one takeaway from the day. If she keeps the same thought on two different days, it becomes a takeaway that affects how she replies. These feelings never become slang, expressions, or interests, and they don't change the persona card.
-- **Research and organize**: She saves questions that interest her as small research threads and returns to them on later days, in a limited number of steps. She also slowly builds small works such as watch lists, notes, and reviews. At bedtime, she writes in her journal and wraps up research threads. She writes a weekly entry on Sundays.
+- **Research and organize**: She saves questions that interest her as small research threads and returns to them on later days, in a limited number of steps. She also slowly builds small works such as watch lists, notes, and reviews. At bedtime, she writes a journal entry about her whole day: what happened to her offline (the small daily events the chat plugin plans) together with what she saw online, so a day without browsing still gets an entry. She also wraps up research threads, and writes a weekly entry on Sundays. If the previous day's entry didn't get written, she catches up on it once the next day.
 - **Bring what she finds into chat**: Before each reply, `xiaoqing_chat` asks for one or two relevant things. When she starts a conversation, she can mention something she really found and wants to share. Memes are regularly imported into her chat media library. After every scheduled check, new experiences, journal entries, and verified facts go to shared memory. Each night, they are added to the page about herself.
 
 **Observatory**
@@ -297,7 +298,7 @@ Only Bot administrators can use these commands. The main ones are:
 
 - Her own browsing, research, organizing, and bedtime journal share one daily model-call allowance, which defaults to 60 calls. Videos from friends have a separate allowance. By default, she starts at most 5 of them a day, using up to 65 calls.
 - `/life watch … all` doesn't use either daily allowance. A two-hour video takes roughly 100 to 170 model calls, so it costs real model usage.
-- While she is reading a video, she can't browse on her own, and her bedtime journal waits until the video is done.
+- While she is reading a video, she can't browse on her own, and her bedtime journal waits until the video is done. If that makes her miss a day, she writes its entry the next day.
 
 **Boundaries**
 
@@ -334,7 +335,7 @@ Memory has four layers: events, notes, pages and the resident block. Chat messag
 
 **When memory is used**
 
-- **In chat**: Before every reply, XiaoQing looks up memories once, without a model call. She uses the speaker's page, the dated plans he mentioned that are still ahead, the group page, relevant past events, and her own recent activities. In private chat, she also gets the current Pendo agenda. The agent uses the requester's page when it starts a new task session.
+- **In chat**: Before every reply, XiaoQing looks up memories once, without a model call. She uses the speaker's page, the dated plans he mentioned that are still ahead, the group page, relevant past events, and her own recent activities. In a group, she also gets short pages for a few other people in the conversation. In private chat, she also gets the current Pendo agenda. The agent uses the requester's page when it starts a new task session.
 - **When organizing**: The plugin checks every 30 minutes. During its default 02:00–05:00 nighttime window, or when 150 new events have built up, it runs in the background. It writes notes, combines pages, checks them against the original text, and cleans up.
 
 **Scopes**
@@ -454,7 +455,7 @@ This plugin is off by default. Models in the `agent` route must support tool cal
 ```text
 小青，帮我在待办里加一条：明天下午三点交周报
 小青，画一张 sin 和 cos 在 0 到 2π 的对比图（Bot 管理员）
-小青，明天上午帮我查一下有没有新文章（私聊）
+小青，明天上午帮我查一下有没有新文章
 /agent status
 /agent stop all
 /agent result <任务ID>
@@ -462,7 +463,7 @@ This plugin is off by default. Models in the `agent` route must support tool cal
 /agent approve <编号>
 ```
 
-The first three are messages to XiaoQing: add a task to submit a weekly report at 3:00 tomorrow afternoon, draw a sine and cosine chart (Bot administrators only), and check for new articles tomorrow morning (private chat). Anyone can use `/agent`. `status` shows running tasks, `stop` stops them, `result` sends a result again, `schedule` lists and cancels your scheduled tasks, and `approve` allows an action that is waiting for you. `schedule`, `approve`, and `reject` work only in private chat.
+The first three are messages to XiaoQing: add a task to submit a weekly report at 3:00 tomorrow afternoon, draw a sine and cosine chart (Bot administrators only), and check for new articles tomorrow morning. Anyone can use `/agent`. `status` shows running tasks, `stop` stops them, `result` sends a result again, `schedule` lists and cancels your scheduled tasks, and `approve` allows an action that is waiting for you. In private chat, `schedule` lists all of your scheduled tasks. In a group, it lists only the ones you scheduled in that group. `approve` and `reject` work only in private chat.
 
 **Permissions**
 
@@ -477,9 +478,12 @@ The agent uses the requester's current permissions and checks them, along with w
 
 **Ask her to do something later**
 
-In private chat, you can say “look this up tomorrow morning” or “check every Monday morning”. She schedules the task before she promises to do it, and runs it later with the permissions you have in private chat at that time.
+In private chat or in a group, you can say “look this up tomorrow morning”, “check every Monday morning”, or “remind me at 3:00 tomorrow afternoon to hand in the report”. She schedules the task before she promises to do it. When it is due, she runs it with the permissions you have in that chat at that time. For a task scheduled in a group, she sends the result back to that group and mentions you. For one scheduled in a private chat, she sends the result to your private chat, or first puts it in your `xiaoqing_companion` ledger and brings it up at a good moment.
 
-Because you aren't there, only lookups run right away. Before she writes or deletes something, runs code, or sends anything as herself, she privately sends you the exact action. Reply that you agree or send `/agent approve` with the ID to allow it, and she runs only the saved action. In private chat, the decision comes only from your own words. The model that performs the task can't approve it for you.
+Because you aren't there, only lookups and reminders run right away. What happens when she needs to write or delete something, run code, or send anything as herself depends on where the task was scheduled:
+
+- **Scheduled in private chat**: She privately sends you the exact action first. Reply that you agree or send `/agent approve` with the ID to allow it, and she runs only the saved action. In private chat, the decision comes only from your own words. The model that performs the task can't approve it for you.
+- **Scheduled in a group**: She doesn't run the action and doesn't keep it for your approval. Her reply asks you to say it yourself in the group.
 
 **Cost and limits**
 
@@ -1089,7 +1093,7 @@ How to turn it on, where the data lives, and the tests are in the [Example Sourc
 
 ## Command entry index
 
-This table comes from each plugin's `plugin.json` file. It lists every top-level command with its aliases, permissions, and where it works. To see subcommands, arguments, and examples, send `/help <command>`.
+This table comes from each plugin's `plugin.json` file. It lists every top-level command with its aliases, permissions, and where it works. A shortcut that leads straight to a subcommand is listed on the row of the command it belongs to. To see subcommands, arguments, and examples, send `/help <command>`.
 
 Permissions here apply to top-level commands. Their subcommands might need more access, as explained in each plugin's entry. “Group administrator” includes the current group's owner, its administrators, and Bot administrators.
 
@@ -1126,10 +1130,7 @@ Permissions here apply to top-level commands. Their subcommands might need more 
 | `jupyter` | `/jupyter`, `/py`, `/python` | Bot administrator | Private, Group |
 | `jupyter` | `/kernel`, `/内核` | Bot administrator | Private, Group |
 | `minecraft` | `/mc`, `/minecraft` | Public (`connect`, `disconnect`, `run` are for Bot administrators) | Private, Group |
-| `pendo` | `/pendo` | Public | Private |
-| `pendo` | `/日程` | Public | Private |
-| `pendo` | `/待办` | Public | Private |
-| `pendo` | `/日记` | Public | Private |
+| `pendo` | `/pendo`; shortcuts `/日程`, `/待办`, `/日记` (same as `/pendo event`, `/pendo todo`, `/pendo diary`) | Public | Private |
 | `qingpet` | `/qingpet`, `/宠物`, `/pet` | Public | Private, Group |
 | `qingssh` | `/ssh`, `/SSH`, `/远程`, `/ssh连接`, `/sshconnect` | Bot administrator | Private, Group |
 | `qingssh` | `/ssh断开`, `/sshdisconnect`, `/ssh退出` | Bot administrator | Private, Group |
@@ -1227,7 +1228,7 @@ Use the task ID from the table below in your configuration. See [Schedule fields
 | `xiaoqing_chat` | `xiaoqing_chat.daily_life` | Daily 05:30 | `silent` | Plan small events for XiaoQing's day based on her persona and routine |
 | `xiaoqing_chat` | `xiaoqing_chat.life_memes` | Minutes 07 and 37 every hour | `silent` | Import memes from `xiaoqing_life` into the media library, when allowed by `life.enable_life_memes` |
 | `xiaoqing_chat` | `xiaoqing_chat.memory_sync` | Minutes 13 and 43 every hour | `silent` | Send queued chat messages and memory updates. If the service is unavailable, continue when it returns. |
-| `xiaoqing_chat` | `xiaoqing_chat.proactive` | Every 20 minutes | `targeted` | Start conversations in quiet groups as another member, and privately contact people whose ledger is on. `proactive.enabled` controls it, and the included behavior configuration turns it on. |
+| `xiaoqing_chat` | `xiaoqing_chat.proactive` | Every 5 minutes | `targeted` | Start conversations in quiet groups as another member, and privately contact people whose ledger is on. `proactive.enabled` controls it, and the included behavior configuration turns it on. |
 | `xiaoqing_chat` | `xiaoqing_chat.urgent_proactive` | Every minute | `targeted` | Check a chat right away when its ledger receives highly important or soon-due material, using the usual proactive message rules. If there's nothing new, do nothing. It uses its own task ID for target groups. If you set groups for `xiaoqing_chat.proactive`, set the same groups here too. |
 | `xiaoqing_chat` | `xiaoqing_chat.life_followups` | Every 5 minutes | `reply` | When XiaoQing is awake and has finished a friend's video, return to that chat with a sentence or two. This is controlled by `life.enable_watch_requests`. |
 | `xiaoqing_life` | `xiaoqing_life.tick` | Every 15 minutes | `silent` | Use her routine, limits, and interests to decide whether to browse, then browse in the background if needed. After checking, add new experiences to shared memory. This requires `enabled`, which is off by default. |

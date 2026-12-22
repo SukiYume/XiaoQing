@@ -139,12 +139,23 @@ async def test_reset_reaches_every_declared_plugin_with_the_permission_of_reset(
                 limits   = UserScheduleLimits(),
                 timezone = "Asia/Shanghai",
             )
+        # 朋友另有一条是在群里排的。
+        app.user_schedules.create(
+            f"qq:{FRIEND}",
+            {"at": later},
+            "提醒交报告",
+            {},
+            group    = {"channel_id": "qq", "group_id": str(GROUP), "user_id": str(FRIEND)},
+            now      = time.time(),
+            limits   = UserScheduleLimits(),
+            timezone = "Asia/Shanghai",
+        )
 
         # 私聊里谁都能重置自己的；范围是 Core 按主体定的，Core 自己删掉他的定时任务
         assert await say(app, "/xc reset", ME) == "failed:flaky_demo unloaded:"
         assert PROBE.log("steady") == [(private_scope(ME), "lifecycle")]
         assert app.user_schedules.entries(f"qq:{ME}") == []
-        assert len(app.user_schedules.entries(f"qq:{FRIEND}")) == 1
+        assert len(app.user_schedules.entries(f"qq:{FRIEND}")) == 2
 
         # 群里要群主、群管理员或 Bot 管理员确认；普通成员连处理器都到不了
         assert "需要当前群管理员或群主权限" in await say(app, "/xc reset confirm", MEMBER, GROUP)
@@ -155,6 +166,8 @@ async def test_reset_reaches_every_declared_plugin_with_the_permission_of_reset(
             group_scope(GROUP),
         ]
         assert _pending(app) == {"flaky_demo": [private_scope(ME)]}
+        # 忘掉这个群：在这个群里排的定时任务跟着删，私聊里排的留着。
+        assert [item["group"] for item in app.user_schedules.entries(f"qq:{FRIEND}")] == [None]
     finally:
         await app.scheduler.shutdown_async()
 

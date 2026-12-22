@@ -138,7 +138,7 @@ function agentPanels(agent) {
     ));
     const schedules = agent.schedules.map((entry) => card(
         entry.task,
-        `${entry.repeat ? `${entry.repeat}，` : ''}下次 ${when(entry.next_run_at)}`,
+        `${entry.repeat ? `${entry.repeat}，` : ''}下次 ${when(entry.next_run_at)}${entry.where ? `，${entry.where}` : ''}`,
         button('cancel', entry.id, '删除', 'btn-danger'),
     ));
     return [

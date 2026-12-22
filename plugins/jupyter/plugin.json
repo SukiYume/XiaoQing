@@ -47,10 +47,10 @@
                 "kernel",
                 "内核"
             ],
-            "help": "管理隔离内核 | /kernel [status|start|restart|shutdown]",
+            "help": "管理当前用户在本会话的隔离内核：不带参数或 status 查看状态，start 启动，restart 重启并清空变量，shutdown 关闭。",
             "permission": "bot_admin",
             "usage": "/kernel [status|start|restart|shutdown]",
-            "effect": "write",
+            "effect": "read",
             "examples": ["/kernel"],
             "invalid_examples": ["/kernel unknown"],
             "subcommands": [

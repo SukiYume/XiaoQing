@@ -5,14 +5,18 @@ from __future__ import annotations
 import time
 from collections.abc import Sequence
 from dataclasses import replace
+from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from core.sdk.persona import day_key
 from plugins.xiaoqing_chat import main as chat_main
+from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig
 from plugins.xiaoqing_chat.life import proactive
-from plugins.xiaoqing_chat.life.daily_life import DayEvent, DayRecord, day_key
+from plugins.xiaoqing_chat.life.daily_life import DayEvent, DayRecord
 from plugins.xiaoqing_chat.life.proactive_state import ProactiveRecord, ProactiveStateStore
 from plugins.xiaoqing_chat.life.push_log import Push
 from plugins.xiaoqing_chat.life.schedule import local_datetime
@@ -197,12 +201,25 @@ async def private_run(
 
 
 async def test_private_sends_shared_discovery_and_records_under_private_key(mock_context, tmp_path):
+    moment = local_datetime(NOW)
+    minute = moment.hour * 60 + moment.minute
+
+    def seed(state: ChatRuntimeState) -> None:
+        reminder = Push(ts=NOW - HOUR, source="pendo", local_id="p1", text="提醒：四点半取快递")
+        state.push_log.append(private_scope(UID), reminder)
+        returned = DayEvent(
+            minute - 30, "把借的伞还了", pursuit="借来的伞", progress="已经还回去了"
+        )
+        state.daily_life.save(DayRecord(day_key(moment), (returned,)), now=moment)
+
     run = await private_run(
         mock_context,
         tmp_path,
         [_user("今天好累", NOW - 5 * HOUR), bot_message("早点休息", NOW - 5 * HOUR + 30)],
-        reply = SEND_DRAFT,
-        life  = FakeLife(SHARE, SHARE2),
+        reply  = SEND_DRAFT,
+        life   = FakeLife(SHARE, SHARE2),
+        seed   = seed,
+        config = {"life": {"enable_daily_life": True}},
     )
     delivery = run.delivery
     assert (
@@ -213,6 +230,10 @@ async def test_private_sends_shared_discovery_and_records_under_private_key(mock
     assert delivery.message[0]["data"]["text"] == "刷到个猫视频，想到你了"
     prompt = run.draft_material()
     assert "猫猫的一天" in prompt and "显卡" not in prompt  # 只给对得上兴趣的
+    # 别的插件今天已经发给他的提醒列在材料里：她知道这件事对方看到过了。
+    assert "四点半取快递" in prompt
+    # 她自己今天发生的事和手头的事此刻的进展也在手里。
+    assert "把借的伞还了" in prompt and "借来的伞：已经还回去了" in prompt
     assert run.life.requests[0]["mode"] == "proactive"
     assert len(run.model.calls) == 1
     await commit(run)
@@ -221,6 +242,30 @@ async def test_private_sends_shared_discovery_and_records_under_private_key(mock
     record = run.state.proactive_state.get(private_scope(UID))
     assert record.count == 1 and record.last_ts > 0 and record.shared_life_ids == ("e1",)
     assert run.state.proactive_state.get(group_scope(UID)).count == 0
+
+
+async def test_a_reminder_sent_before_midnight_still_counts_as_today_while_she_is_up(
+    mock_context, tmp_path, clock
+):
+    """“今天已经发给对方的提醒”按她的一天算：过了午夜她还没睡，睡前那条提醒仍在材料里。"""
+
+    clock.now = NOW + 8.5 * HOUR  # 周六 00:30，她周五夜里还没睡
+
+    def seed(state: ChatRuntimeState) -> None:
+        reminder = Push(
+            ts=clock.now - HOUR, source="pendo", local_id="p1", text="提醒：明早九点交表"
+        )
+        state.push_log.append(private_scope(UID), reminder)
+
+    run = await private_run(
+        mock_context,
+        tmp_path,
+        [_user("今天好累", clock.now - 5 * HOUR)],
+        reply            = SEND_DRAFT,
+        seed             = seed,
+        active_hours_end = "02:00",
+    )
+    assert run.delivery is not None and "明早九点交表" in run.draft_material()
 
 
 async def test_private_rule_daily_budget_and_interval(mock_context, tmp_path):
@@ -633,8 +678,14 @@ async def test_group_draft_sees_everything_she_has_and_the_line_is_remembered(
             DayRecord(
                 day    = day_key(moment),
                 events = (
-                    DayEvent(max(0, minute - 30), "午饭打了糖醋里脊", "排到我正好是最后一份"),
-                    DayEvent(min(1439, minute + 60), "晚上去社团", "还没发生"),
+                    DayEvent(
+                        minute - 30,
+                        "午饭打了糖醋里脊",
+                        "排到我正好是最后一份",
+                        pursuit  = "食堂的集章卡",
+                        progress = "盖到第七格",
+                    ),
+                    DayEvent(minute + 60, "晚上去社团", "还没发生"),
                 ),
             ),
             now=moment,
@@ -668,6 +719,7 @@ async def test_group_draft_sees_everything_she_has_and_the_line_is_remembered(
     assert "1. 今天 07:44 在B站搜东西" in material and "「给AI配刹车」" in material
     assert "午饭打了糖醋里脊（排到我正好是最后一份）" in material
     assert "晚上去社团" not in material
+    assert "食堂的集章卡：盖到第七格" in material
     assert "这个群常聊的：QQ 机器人、显卡" in material
     assert "（apod 推送）APOD 全文xxxx" in material and material.count("只记下开头") == 1
     assert "昨天分享的歌单" in material
@@ -676,6 +728,70 @@ async def test_group_draft_sees_everything_she_has_and_the_line_is_remembered(
     record = run.state.proactive_state.get(group_scope(42))
     assert record.shared_life_ids == ("e7",)
     assert render_stored_message(run.state.memory_store.get(group_scope(42))[-1]) == draft
+
+
+async def test_how_long_a_group_must_be_quiet_drifts_around_the_configured_time(
+    mock_context, tmp_path
+):
+    """群里要安静多久才开口在配置的基准上下浮动：同一天同一个群是同一个数，换个群就不一样；
+    差一点没到就不开口，到了就开口。"""
+
+    day    = day_key(local_datetime(NOW))
+    needed = proactive.idle_needed(90.0, day, group_scope(42), 0)
+    drawn  = {round(proactive.idle_needed(90.0, day, group_scope(n), 0)) for n in range(40, 52)}
+    assert needed == proactive.idle_needed(90.0, day, group_scope(42), 0)
+    assert len(drawn) > 6 and all(60 <= minutes <= 140 for minutes in drawn)
+    for early, spoke in ((2, False), (-2, True)):
+        history = [
+            _user("昨晚群里聊过的话", NOW - 6 * HOUR),
+            bot_message("今天的推送", NOW - (needed - early) * 60, source="apod"),
+        ]
+        run = await proactive_run(
+            mock_context, tmp_path, history, reply=SEND_DRAFT, life=FakeLife(SHARE)
+        )
+        assert (run.delivery is not None) is spoke
+
+
+async def test_the_first_word_of_the_day_does_not_land_on_the_same_minute_every_day(
+    mock_context, tmp_path, clock
+):
+    """活跃时段的起点每天比配置的钟点晚一点：同一天同一个会话是同一个数，换一天、换个群就不一样；没到起点
+    不开口，到了就开口。原本赶得上的早晨不因为起点晚了变成来不及；她这时在上课也照常开口。"""
+
+    cfg = XiaoQingChatConfig().proactive
+    # 固定的一天：周一，起点配置是 09:00。钟点直接按上海时区给，不看别的测试留下的时区设置
+    nine = datetime(2027, 1, 18, 9, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+    def start(group: int, day: int = 0) -> int:
+        """这个群在 ``day`` 天后的那一天从 9 点过几分起可以开口。"""
+
+        opens = nine + timedelta(days=day, minutes=-30)
+        return next(
+            minute - 30
+            for minute in range(120)
+            if proactive.within_active_hours(
+                cfg, group_scope(group), opens + timedelta(minutes=minute)
+            )
+        )
+
+    by_group = {start(group) for group in range(40, 60)}
+    by_day   = {start(42, day) for day in range(20)}
+    assert start(42) == start(42) and len(by_group) > 4 and len(by_day) > 4
+    assert all(0 <= minute <= 30 for minute in by_group | by_day)
+    late = next(group for group in range(40, 60) if start(group) >= 15)
+    # 上一句人话在前一晚 21:02：按配置的起点还在 12 小时以内，到浮动后的起点已经超过了。
+    history = [_user("昨晚群里聊过的话", (nine - timedelta(minutes=718)).timestamp())]
+    for offset, spoke in ((-2, False), (1, True)):
+        clock.now = (nine + timedelta(minutes=start(late) + offset)).timestamp()
+        run = await proactive_run(
+            mock_context,
+            tmp_path,
+            history,
+            scope = group_scope(late),
+            reply = SEND_DRAFT,
+            life  = FakeLife(SHARE),
+        )
+        assert (run.delivery is not None) is spoke
 
 
 # ---- 群的账本里递来的素材 ---------------------------------------------------------------------

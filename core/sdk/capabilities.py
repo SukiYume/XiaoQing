@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypedDict, Unpack
 
@@ -143,10 +143,17 @@ class AIService:
     _complete   : Callable[..., Awaitable[AICompletionResult]]
     _list_models: Callable[..., tuple[AIModelInfo, ...]]
     _transcribe : Callable[..., Awaitable[str]]
+    _embed      : Callable[..., Awaitable[list[list[float]]]]
 
     async def transcribe(self, route: str, audio: bytes) -> str:
         """使用本插件的音频 route 转写有界的 mp3 音频。"""
         return await self._transcribe(route_name=route, audio=audio)
+
+    async def embed(
+        self, route: str, texts: Sequence[str], *, dimensions: int | None = None
+    ) -> list[list[float]]:
+        """使用本插件的向量 route 把几段文字各算成一条向量，顺序与 ``texts`` 相同。"""
+        return await self._embed(route_name=route, texts=texts, dimensions=dimensions)
 
     async def complete(
         self, route: str, messages: list[dict[str, Any]], **options: Unpack[CompletionOptions]

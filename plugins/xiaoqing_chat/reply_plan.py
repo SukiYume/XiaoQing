@@ -11,17 +11,24 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from core.sdk.persona import day_key
 from core.shared.log import LogEvent
 
 if TYPE_CHECKING:
     from .config.config import KeywordRule, RegexRule
     from .reply_payload import SmalltalkTurn
     from .runtime_state import ChatRuntime
-from .chat_event import event_sender_name, is_private_event
+from .chat_event import event_sender_name, is_private_event, other_mentions
 from .chat_runtime import companion_call, scheduled_lines
 from .context_builder import expression_context, jargon_block, recent_bot_text, tool_status_context
 from .life import watch_requests
-from .life.daily_life import day_key, past_block, recent_days, refers_to_past, today_block
+from .life.daily_life import (
+    past_block,
+    pursuits_block,
+    recent_days,
+    refers_to_past,
+    today_block,
+)
 from .life.online import OnlineLife, fetch_online_life
 from .life.open_loops import open_loop_block
 from .life.schedule import asks_about_routine, local_datetime, routine_block, routine_day_plan
@@ -31,7 +38,7 @@ from .llm.decorations import RECENT_WINDOW, has_decoration
 from .llm.gateway import LLMCallConfig
 from .media.marker_resolver import build_media_candidates_block
 from .memory import client as memory_client
-from .memory.memory import StoredMessage, active_conversation_suffix, is_conversation_reply
+from .memory.memory import StoredMessage, active_conversation_suffix, is_own_reply
 from .message_parts import render_stored_message
 
 log = logging.getLogger(__name__)
@@ -81,7 +88,7 @@ def _select_reaction_rules(
 def _load_life_blocks(
     turn: SmalltalkTurn, recalled: memory_client.Recalled, online_shown: Sequence[str]
 ) -> tuple[str, str]:
-    """作息底色、今天的生活、她自己的页面与近况，以及当前说话人可以顺口接的到期话头。
+    """作息底色、今天的生活、手头的事、她自己的页面与近况，以及当前说话人可以顺口接的到期话头。
 
     对方问到过去的事时再加上前几天的生活和那几天说过的近况。话头会登记到事件上，投递后结算。
     ``online_shown`` 是网上生活这一轮已经给了细节的条目，自我页里只引用它们的行不再放。
@@ -93,15 +100,18 @@ def _load_life_blocks(
     if routine := turn.event.get("_xc_routine_text"):
         parts.append("作息底色：" + routine)
     moment = local_datetime()
+    card   = runtime.cfg.personality.card
     if life.enable_schedule_state:
-        card = runtime.cfg.personality.card
         # 她当然知道自己的日程：被问到几点起、哪天有课时给整份作息，平时只给今天这一天的安排。
-        asked = routine_block(card.routine) if asks_about_routine(text) else ""
+        asked = routine_block(card.slots) if asks_about_routine(text) else ""
         if block := asked or routine_day_plan(card, moment):
             parts.append(block)
     if life.enable_daily_life:
         if block := today_block(state.daily_life.get(day_key(moment)), moment):
             parts.append(block)
+    # 手头的事每轮都带着：没开每天的小事时就是人设卡〔手头〕里写的起点
+    if block := pursuits_block(state.daily_life.pursuits(card.pursuits, moment)):
+        parts.append(block)
     if life.enable_self_timeline:
         if page := recalled.self_page(online_shown):
             parts.append(page)
@@ -119,29 +129,29 @@ def _load_life_blocks(
     return "\n".join(parts), loop_block
 
 
-# 这一轮的记忆取用挂在事件上；agent 没接成、同一轮重新生成时直接用它。
-RECALLED_KEY = "_xc_recalled"
-
-
 async def recall_for_reply(turn: SmalltalkTurn, history: Any) -> memory_client.Recalled:
     """这一轮从统一记忆取用的常驻块：纯内存读取，记忆不可用时是空的。
 
-    同一轮只取用一次（取用会给用到的笔记记一次“用过”）。
+    用到的笔记登记在 ``turn.recalled_notes``，回复发出后才记一次使用。
     """
 
     hctx, event, text = turn.hctx, turn.event, turn.text
-    cached: memory_client.Recalled | None = event.get(RECALLED_KEY)
-    if cached is not None:
-        return cached
-    chat_id  = hctx.chat_id
-    life     = hctx.runtime.cfg.life
-    started  = time.monotonic()
+    chat_id = hctx.chat_id
+    life    = hctx.runtime.cfg.life
+    started = time.monotonic()
+    # 这段对话里的其他人：这句话 @ 到的排前，再是最近说过话的；同一个人只算一次、去掉说话人由记忆那边做。
+    speakers = (
+        (message.user_id, message.name)
+        for message in reversed(history)
+        if message.role == "user" and message.user_id
+    )
     recalled = await memory_client.recall(
         hctx.context,
         purpose        = "reply",
         chat_id        = chat_id,
         speaker_id     = event.get("user_id"),
         speaker_name   = event_sender_name(event),
+        others         = (*other_mentions(event), *speakers),
         text           = text,
         history        = list(history),
         past_days      = 4.0 if refers_to_past(text) else 0.0,
@@ -159,7 +169,7 @@ async def recall_for_reply(turn: SmalltalkTurn, history: Any) -> memory_client.R
             mode      = recalled.due[1] if recalled.due else "",
         )
     )
-    event[RECALLED_KEY] = recalled
+    turn.recalled_notes = recalled.note_ids
     return recalled
 
 
@@ -176,30 +186,39 @@ async def _load_reply_history(
     return active, tuple(recent[: len(recent) - len(active)][-6:])
 
 
-# 对方点名要表情或图：这一轮一定给可发素材。
+# 给群友说法和表情候选排先后时，连同这一句一起看的前面几句别人的话。
+_NEARBY_LINES = 3
+# 聊天记录里读图得到的画面摘要：说的是图里有什么，不参与排先后。
+_IMAGE_SUMMARY_RE = re.compile(r"\[图片[：:][^\]]*\]")
+# 对方点名要表情或图，或者自己发了表情：这一轮一定给可发素材。
 _ASKS_FOR_MEDIA_RE = re.compile(
     r"表情|狗头|斗图|贴图|(?:发|来|整|丢|甩)(?:一?[个张点])?(?:图|照片|梗)|(?:图|照片)(?:呢|发|来)"
 )
-# 平常的闲聊里，隔几条才有一条想到带表情。
-_MEDIA_OFFER_PROBABILITY = 0.3
 
 
-def offers_outbound_media(text: str, history: Sequence[StoredMessage]) -> bool:
-    """这一轮要不要把可发的表情和图片摆给她。
+def nearby_text(text: str, earlier: Sequence[StoredMessage]) -> str:
+    """眼前这几句话：这一句连同它前面（``earlier``）最近几句别人说的，图片的画面摘要去掉。"""
 
-    每轮都摆着，她几乎句句想带一个表情（基线里三成的闲聊带了标记），发出前再靠代码去掉；被去掉时
-    还会把表情的名字当字打在句尾。现在只在对方要表情、要图时一定给；平常她最近几条没带过装饰才有
-    三成机会给，其余的轮次提示词里不出现表情这回事。
+    said = [render_stored_message(message) for message in earlier if message.role == "user"]
+    return _IMAGE_SUMMARY_RE.sub("", "\n".join([*said[-_NEARBY_LINES:], text]))
+
+
+async def offered_media(
+    context: Any, runtime: ChatRuntime, *, chat_id: str, text: str, earlier: Sequence[StoredMessage]
+) -> str:
+    """这一轮摆给她的可发素材；为空就是这一轮不提表情这回事，她写了出站标记也不发。
+
+    对方要表情、要图时一定摆。平常只看她最近 ``RECENT_WINDOW`` 条发言（聊天和办事的都算）：带过表情、
+    emoji 或波浪号这类装饰的就不摆，都没带过才摆，所以她配过一次图以后要隔这么多条才有下一次。
+    ``earlier`` 是这一句之前的聊天记录。
     """
 
-    if _ASKS_FOR_MEDIA_RE.search(text):
-        return True
-    recent = [
-        render_stored_message(message) for message in history if is_conversation_reply(message)
-    ][-RECENT_WINDOW:]
-    if any(has_decoration(reply) for reply in recent):
-        return False
-    return random.random() < _MEDIA_OFFER_PROBABILITY
+    recent = [render_stored_message(message) for message in earlier if is_own_reply(message)]
+    if not _ASKS_FOR_MEDIA_RE.search(text) and any(map(has_decoration, recent[-RECENT_WINDOW:])):
+        return ""
+    return await build_media_candidates_block(
+        context, runtime, chat_id=chat_id, nearby=nearby_text(text, earlier)
+    )
 
 
 def with_requested_length_room(config: LLMCallConfig, text: str) -> LLMCallConfig:
@@ -214,7 +233,7 @@ def with_requested_length_room(config: LLMCallConfig, text: str) -> LLMCallConfi
 def _merge_online_life(
     online: OnlineLife, life_block: str, jargon_explanation: str, expression_block: str
 ) -> tuple[str, str, str]:
-    """网上生活追加到已有块之后（心得在生活块里单独一段）；群里学到的表达优先，hint 只补空缺。空时原样返回。"""
+    """网上生活追加到已有块之后（心得在生活块里单独一段，网上看来的说法排在群友的说法后面）。空时原样返回。"""
 
     if online.empty:
         return life_block, jargon_explanation, expression_block
@@ -225,8 +244,9 @@ def _merge_online_life(
         jargon_explanation = "\n".join(
             part for part in (jargon_explanation, online.slang_notes) if part
         )
-    if online.expression_hint and not expression_block:
-        expression_block = online.expression_hint
+    if online.expression_hint:
+        hint             = "网上看来的说法：" + online.expression_hint
+        expression_block = f"{expression_block}\n{hint}" if expression_block else hint
     return life_block, jargon_explanation, expression_block
 
 
@@ -334,30 +354,44 @@ async def prepare_reply_generation(turn: SmalltalkTurn) -> ReplyGenerationPlan |
         )
     )
 
-    foreground    = with_requested_length_room(runtime.cfg.llm_config("chat"), text)
+    foreground = with_requested_length_room(runtime.cfg.llm_config("chat"), text)
+    recent_bot = recent_bot_text(state, chat_id)
+    # 挑群友说法要等对方这句话的向量：先发出请求，和下面的准备同时进行。
+    expressions = asyncio.create_task(
+        expression_context(
+            runtime,
+            state,
+            hctx.secrets,
+            chat_id,
+            _IMAGE_SUMMARY_RE.sub("", text).strip(),
+            recent_bot,
+        )
+    )
     recalled      = await recall_for_reply(turn, history)
     profile_block = "\n".join(
         part for part in (recalled.block("speaker"), recalled.block("agenda")) if part
     )
     retrieved = (
-        "\n\n".join(part for part in (recalled.block("group"), recalled.block("hits")) if part)
+        "\n\n".join(
+            part
+            for part in (recalled.block("group"), recalled.block("others"), recalled.block("hits"))
+            if part
+        )
         if runtime.cfg.memory.enable_memory_retrieval
         else ""
     )
     memory_block = "\n\n".join(part for part in (profile_block, retrieved) if part)
     if memory_block:
         memory_block += "\n"
-    recent_bot       = recent_bot_text(state, chat_id)
-    expression_block = await asyncio.to_thread(
-        expression_context, runtime, state, chat_id, text, recent_bot
-    )
+    earlier = [message for message in history if message.local_id != turn.local_id]
     jargon_explanation, explained_terms = await asyncio.to_thread(
         jargon_block, state, chat_id, text, recent_bot
     )
-    if expression_block:
-        log.info(LogEvent("reply.expression.pick", chat_id=chat_id, picked=len(expression_block)))
     keyword_rules, regex_rules = _select_reaction_rules(runtime, text)
     online, life_block, loop_block = await _online_context(turn, history, recalled, explained_terms)
+    expression_block = await expressions
+    if expression_block:
+        log.info(LogEvent("reply.expression.pick", chat_id=chat_id, picked=len(expression_block)))
     life_block, jargon_explanation, expression_block = _merge_online_life(
         online, life_block, jargon_explanation, expression_block
     )
@@ -366,10 +400,8 @@ async def prepare_reply_generation(turn: SmalltalkTurn) -> ReplyGenerationPlan |
     tool_info_block = tool_status_context(
         state=state, bot_name=hctx.bot_name, chat_id=chat_id, event=event
     )
-    media_candidates = (
-        await build_media_candidates_block(hctx.context, runtime, chat_id=chat_id)
-        if offers_outbound_media(text, history)
-        else ""
+    media_candidates = await offered_media(
+        hctx.context, runtime, chat_id=chat_id, text=text, earlier=earlier
     )
     if turn.stale_reason():
         return None

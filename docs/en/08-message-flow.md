@@ -211,7 +211,7 @@ flowchart TD
 
 Before calling the plugin:
 
-1. Match the command and any alias.
+1. Match the command and any alias. When the message starts with a shortcut for a subcommand, Core puts the path to that subcommand in front of the arguments and then handles it like the full path.
 2. Apply the parent command's permission and chat restrictions to each subcommand. A subcommand can be more restrictive, but not less.
 3. Use `command_access` to check permission and where the command is being used. It checks `bot_admin` / `group_admin` first, then whether this is a private or group chat. Every command permission check in the project uses this function. A refused command gets a reply saying the permission is insufficient, that a group administrator or owner is required, or that the command isn't supported in this kind of chat.
 4. Check the arguments. If they exceed the command's declared `max_args_length` or contain unprintable control characters, XiaoQing replies with an error.
@@ -243,16 +243,16 @@ Ordinary messages that weren't handled earlier go to the configured `smalltalk_p
 
 When someone directly calls XiaoQing, chat and task handling happen at the same time:
 
-1. `xiaoqing_chat` calls `agent.handle_turn` to ask whether `xiaoqing_agent` should do something for this turn. Chat hands the agent the turn, the persona and the speaking style, and the person's permissions determine which tools it can use.
+1. `xiaoqing_chat` calls `agent.handle_turn` to ask whether `xiaoqing_agent` should do something for this turn. Chat hands the agent the turn, the persona, the speaking style, and the openings and verbal habits she has repeated lately, and the person's permissions determine which tools it can use.
 2. While waiting for the decision, the chat plugin still prepares a reply.
-3. If the agent decides this is just a conversation, XiaoQing uses that reply. If the agent takes over, she discards it and the agent writes its reply from the same persona. If the agent is turned off, chooses chat, or its call fails, chat sends its own reply. Chat still sends and records the reply for a turn the agent took over, then reports the delivery result to the agent through `agent.report_delivery`.
+3. If the agent decides this is just a conversation, XiaoQing uses that reply. If the agent takes over, she discards it and the agent writes its reply from the same persona. If the agent is turned off, chooses chat, or its call fails, chat sends its own reply. Chat still finishes, sends, and records the reply for a turn the agent took over, the same way as a chat reply, then reports the delivery result to the agent through `agent.report_delivery`.
 
 Before generating a reply, the chat plugin tries to get two kinds of information. If either isn't available, it continues without it:
 
-- It uses `memory.recall` to get memories for this turn from `xiaoqing_memory`: the speaker's page, group page, related events, what XiaoQing has been doing and remembers, and topics due for a follow-up. In a private chat it also adds the person's current to-dos and events from Pendo's `pendo.current_items`. Putting the memory together needs no model call.
+- It uses `memory.recall` to get memories for this turn from `xiaoqing_memory`: the speaker's page, group page, related events, what XiaoQing has been doing and remembers, and topics due for a follow-up. In a group it also gets short pages for a few other people in the conversation. In a private chat it also adds the person's current to-dos and events from Pendo's `pendo.current_items`. This step only reads. It needs no model call and changes no record.
 - It uses `life.turn_context` to get online experiences, words, and expressions related to the topic from `xiaoqing_life`. This request has a time limit.
 
-After the reply is confirmed as sent and the chat history is saved to disk, `memory.record` adds the message to shared memory.
+After the reply is confirmed as sent and the chat history is saved to disk, `memory.record` adds the message to shared memory and marks the notes used in this turn as used. A draft that is never sent marks nothing.
 
 Ordinary chat stays silent if the provider is unavailable or the call fails.
 
@@ -263,7 +263,7 @@ Ordinary chat stays silent if the provider is unavailable or the call fails.
 Router builds the command catalog from manifests that passed validation. Each command and subcommand in the catalog includes:
 
 - Stable code
-- Main name and aliases
+- Main name, aliases, and the shortcuts that lead straight to this subcommand
 - Usage and help
 - Permission
 - Allowed chats
@@ -271,7 +271,7 @@ Router builds the command catalog from manifests that passed validation. Each co
 - Correct and incorrect examples
 - Direct children, the next level of subcommands
 
-When matching a top-level trigger, a larger `priority` goes first, and among equal priorities the longer trigger goes first. A trigger must be a whole word: only whitespace or the end of the message can follow it, and top-level triggers are case-sensitive. If two plugins use the same trigger at the same priority, the plugin that loads later fails to load, and the log shows `plugin.load.failed`.
+When matching a top-level trigger, a larger `priority` goes first, and among equal priorities the longer trigger goes first. A trigger must be a whole word: only whitespace or the end of the message can follow it, and top-level triggers are case-sensitive. If two plugins use the same trigger at the same priority, the plugin that loads later fails to load, and the log shows `plugin.load.failed`. Subcommand shortcuts are matched together with top-level triggers, and the same rule decides their conflicts.
 
 Once activated, a plugin's command catalog can't be changed directly. `/help`, JSON exports, permission checks, and plugin calls all use the same catalog, so the help people see matches the permissions Core checks.
 

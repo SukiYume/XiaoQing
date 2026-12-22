@@ -1,8 +1,10 @@
 """xiaoqing_chat 测试共用的上下文、剧本模型、统一记忆、主动开口现场和识图替身。"""
 
 import asyncio
+import hashlib
 import inspect
 import itertools
+import json
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
@@ -35,7 +37,7 @@ from tests.helpers import group_scope
 from tests.helpers.app_test_support import deliver_schedule, schedule_delivery_app
 from tests.helpers.assertions import logged_events
 from tests.helpers.companion_test_support import CompanionHarness
-from tests.helpers.http import PNG_BYTES
+from tests.helpers.http import PNG_BYTES, image_bytes
 from tests.helpers.plugin_manager_test_support import shipped_commands, shipped_manifest
 from tests.helpers.settings_snapshot import plugin_test_context, principal_in
 
@@ -545,6 +547,40 @@ def write_png(path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(PNG_BYTES)
     return path
+
+
+def seed_stickers(context, chat_id: str, *stickers: dict[str, Any]) -> list[str]:
+    """在表情库里放几张 ``chat_id`` 这个会话可用的表情，返回各自的哈希。
+
+    每张给 ``name``（画面描述）和 ``tags``，可以再给 ``label`` / ``usage``（从网上生活导入的梗图才有）。
+    """
+
+    library_dir = Path(context.data_dir) / "media" / "library"
+    library_dir.mkdir(parents=True, exist_ok=True)
+    entries = {}
+    for index, sticker in enumerate(stickers):
+        image = image_bytes("PNG", (index, 20, 30), size=(8, 8))
+        media_hash = hashlib.sha256(image).hexdigest()
+        (library_dir / f"{media_hash}.png").write_bytes(image)
+        entries[media_hash] = {
+            "media_hash"     : media_hash,
+            "file_path"      : f"media/library/{media_hash}.png",
+            "description"    : sticker["name"],
+            "emotion_tags"   : sticker["tags"],
+            "label"          : sticker.get("label", ""),
+            "usage"          : sticker.get("usage", ""),
+            "usage_count"    : 0,
+            "last_used_ts"   : 0.0,
+            "marker"         : f"[表情包：{'，'.join(sticker['tags'])}]",
+            "source"         : "manual",
+            "source_chat_ids": [chat_id],
+            "visibility"     : "chat",
+            "global_approved": False,
+        }
+    (library_dir / "index.json").write_text(
+        json.dumps({"entries": entries}, ensure_ascii=False), encoding="utf-8"
+    )
+    return list(entries)
 
 
 def animated_gif_bytes() -> bytes:

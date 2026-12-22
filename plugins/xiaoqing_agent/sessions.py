@@ -12,12 +12,14 @@ import json
 import logging
 import secrets
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from core.sdk.address import owner_scope, parse_scope
 from core.sdk.plugin_base import atomic_write_text
+from core.shared import text
 from core.shared.atomic_store import keyed_path_lock
 from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent
@@ -201,9 +203,16 @@ class SessionStore:
             await to_thread_owned(wipe)
 
     async def append(
-        self, chat: ChatRef, base: Session, turn: dict[str, Any], *, max_turns: int
+        self,
+        chat: ChatRef,
+        base: Session,
+        turn: dict[str, Any],
+        *,
+        max_turns: int,
+        redact: Sequence[str] = (),
     ) -> None:
-        """把这次任务的一轮接到会话后面。
+        """把这次任务的一轮接到会话后面；``redact`` 是这一轮执行过的带凭据命令的凭据，
+        连同前几轮里出现的一起隐去。
 
         同一会话里另一个任务先结束、已经追加了一轮时，接在它后面。这次任务开始以后会话被清空过，
         或者被别的会话换掉了（比如过期后另一个任务开了新会话并已保存），这一轮不写回：
@@ -221,7 +230,7 @@ class SessionStore:
             else:
                 log.info(LogEvent("session.turn_not_saved", file=path.name))
                 return
-            turns = [*previous, turn][-max_turns:]
+            turns = text.redact([*previous, turn][-max_turns:], redact)
             while len(turns) > 1 and sum(_size(item) for item in turns) > _MAX_SESSION_CHARS:
                 turns.pop(0)
             # 只保留这些轮次里选用或查过的服务。

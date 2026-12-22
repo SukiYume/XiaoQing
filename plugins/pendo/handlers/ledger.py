@@ -57,10 +57,14 @@ class LedgerRecord(BaseModel):
     )
     transaction_type: Literal["expense", "income"] = "expense"
     category        : str                          = Field(
-        default="", description="分类名称；收支类型单独用transaction_type填写。留空采用其他。"
+        default="", description="用户指定的分类名称；收支类型单独用transaction_type填写。"
     )
     category_from: str = Field(
-        default="", description="用户要求沿用历史分类时填写已查询到的账目ID，category留空。"
+        default="", description="用户要求沿用某笔账目的分类时填写它的ID，category留空。"
+    )
+    category_guess: str = Field(
+        default     = "",
+        description = "按摘要推测的分类；没有指定分类、本人也没有同方向同摘要的账目时采用，都没有则采用其他。",
     )
     date: str = Field(default="", description="YYYY-MM-DD，留空采用用户当地今天。")
 
@@ -69,9 +73,10 @@ class LedgerRecord(BaseModel):
         if self.category_from and self.category:
             raise ValueError("category 和 category_from 只能填写一个。")
         # “餐饮类支出”“工资收入”这类写法归到已有分类，不另建一个分类。
-        phrase = _CATEGORY_PHRASE.fullmatch(self.category)
-        if phrase and phrase[1] in _CATEGORIES:
-            self.category = phrase[1]
+        for name in ("category", "category_guess"):
+            phrase = _CATEGORY_PHRASE.fullmatch(getattr(self, name))
+            if phrase and phrase[1] in _CATEGORIES:
+                setattr(self, name, phrase[1])
         return self
 
 
@@ -93,7 +98,7 @@ _LEDGER_FIELD_ALIASES: Final = {
     "category": "ledger_category",
     "date"    : "ledger_date",
 }
-_QUICK_LEDGER_FIELDS  : Final = frozenset(_LEDGER_FIELD_ALIASES) | {"type"}
+_QUICK_LEDGER_FIELDS  : Final = frozenset(_LEDGER_FIELD_ALIASES) | {"type", "guess"}
 _LIST_LEDGER_FIELDS   : Final = frozenset({"page", "type", "cat", "amount"})
 _EDIT_LEDGER_FIELD_MAP: Final = {"amount": "amount", "title": "title", **_LEDGER_FIELD_ALIASES}
 _EDIT_LEDGER_FIELDS   : Final = frozenset(_EDIT_LEDGER_FIELD_MAP) | {"type"}
@@ -282,6 +287,7 @@ class LedgerHandler(DbOpsMixin):
                 "title"           : record.title,
                 "transaction_type": record.transaction_type,
                 "ledger_category" : record.category or None,
+                "category_guess"  : record.category_guess,
                 "ledger_date"     : record.date,
             },
         )
@@ -384,11 +390,9 @@ class LedgerHandler(DbOpsMixin):
 
         value                     = text.strip()
         category_name: str | None = None
-        if value in _SKIP_WORDS:
-            category_name = "其他"
-        elif value.isdecimal() and 1 <= int(value) <= len(categories):
+        if value.isdecimal() and 1 <= int(value) <= len(categories):
             category_name = categories[int(value) - 1]["name"]
-        else:
+        elif value not in _SKIP_WORDS:
             category_name = next(
                 (
                     category["name"]
@@ -397,11 +401,10 @@ class LedgerHandler(DbOpsMixin):
                 ),
                 None,
             )
+            if not category_name:
+                return {"status": "info", "message": "❌ 无效的分类，请输入编号或分类名："}
 
-        if not category_name:
-            return {"status": "info", "message": "❌ 无效的分类，请输入编号或分类名："}
-
-        # 所有者始终取当前会话身份，草稿只提供账目字段。
+        # 所有者始终取当前会话身份，草稿只提供账目字段；跳过时不带分类，保存时取默认值。
         data.pop("owner_id", None)
         data["ledger_category"] = category_name
         result                  = await self._save_ledger_item(user_id, data)
@@ -427,7 +430,7 @@ class LedgerHandler(DbOpsMixin):
         )
 
         lines = ["📂 请选择分类：\n"]
-        lines.append("0. 📌其他（默认）")
+        lines.append("0. 默认（同摘要的账目记过就沿用最常用的分类，没记过是📌其他）")
         for i, cat in enumerate(categories, 1):
             lines.append(f"{i}.{cat['icon']}{cat['name']}")
             if i % 4 == 0:
@@ -458,8 +461,9 @@ class LedgerHandler(DbOpsMixin):
     async def quick_add(self, user_id: str, text: str) -> CommandMessage:
         """快速记账
 
-        格式: /pendo ledger quick <金额> <描述> [cat:分类] [in|out] [date:YYYY-MM-DD]
+        格式: /pendo ledger quick <金额> <描述> [cat:分类] [guess:推测分类] [in|out] [date:YYYY-MM-DD]
         默认记支出。用 in 或 out 标记方向，也可以写 type:income 或 type:expense。
+        cat 是指定的分类；guess 是按摘要推测的分类，只在没写 cat 时参与取默认值。
         """
         data, error = self._parse_quick_ledger_data(text)
         if error:
@@ -471,7 +475,8 @@ class LedgerHandler(DbOpsMixin):
     def _parse_quick_ledger_data(text: str) -> tuple[dict[str, Any], str | None]:
         if not text:
             return {}, (
-                "❌ 用法: /pendo ledger quick <金额> <描述> [cat:分类] [in|out] [date:YYYY-MM-DD]"
+                "❌ 用法: /pendo ledger quick <金额> <描述> [cat:分类] [guess:推测分类] [in|out] "
+                "[date:YYYY-MM-DD]"
             )
 
         try:
@@ -525,6 +530,7 @@ class LedgerHandler(DbOpsMixin):
         # 同一个账目字段写了两个别名时，取第一个有值的
         for source, target in _LEDGER_FIELD_ALIASES.items():
             data[target] = data.get(target) or fields.get(source)
+        data["category_guess"] = fields.get("guess")
         return data, None
 
     @staticmethod

@@ -26,7 +26,7 @@ from ..constants import DEFAULT_BOT_NAME_ONLY_REPLIES, DEFAULT_FALLBACK_IDLE_REP
 from ..llm.gateway import LLMCallConfig
 from ..persona import bundled_persona_card, persona_card_path
 
-# 三条 route 各自的调用参数；主配置里只需要给每条 route 指定模型，要改时才在那边写同名字段。
+# 四条 route 各自的调用参数；主配置里只需要给每条 route 指定模型，要改时才在那边写同名字段。
 declare_route_defaults(
     "xiaoqing_chat",
     {
@@ -59,6 +59,8 @@ declare_route_defaults(
             "total_timeout_seconds": 60,
             "max_retry"            : 1,
         },
+        # 群友说法的语义向量；每轮回复前等对方那句话的向量另有更短的上限。
+        "embedding": {"timeout_seconds": 10, "total_timeout_seconds": 20, "max_retry": 1},
     },
 )
 
@@ -155,21 +157,8 @@ class PersonalityConfig(BaseModel):
     # 允许角色为闲聊补充模糊的当下感受和一次性小事。
     # 可核对的具体人名、地点、时长和需要兑现的承诺仍由回复检查器按证据约束。
     allow_low_stakes_persona_fiction: bool = True
-    # 人设卡〔心境〕里的随机心境：抽中的概率与持续时间。
-    state_probability: Probability = 0.18
-    # 选中一个 state 后，持续多久才考虑重摇。最小/最大之间随机取一个值。
-    state_min_duration_seconds: PositiveDurationSeconds = 7200.0  # 2h
+    # 当天一件小事带出的心境（人设卡〔心境〕里的一条）最多留这么久，之后就淡了。
     state_max_duration_seconds: PositiveDurationSeconds = 21600.0  # 6h
-    # 距离上次活跃超过这个时间，认为"睡了一觉"，强制重新挑 state。
-    state_force_refresh_after_idle_seconds: NonNegativeSeconds = 14400.0  # 4h
-
-    @model_validator(mode="after")
-    def _validate_state_duration_range(self) -> Self:
-        if self.state_min_duration_seconds > self.state_max_duration_seconds:
-            raise ValueError(
-                "state_min_duration_seconds must not exceed state_max_duration_seconds"
-            )
-        return self
 
 
 class KeywordRule(BaseModel):
@@ -203,7 +192,7 @@ class MemoryConfig(BaseModel):
 
 class ExpressionConfig(BaseModel):
     enable_expression_learning: bool = True
-    # 审核通过的表达按当前话题筛选，每轮至多注入一条。
+    # 审核通过的群友说法每轮挑几句给她参考，和当前话题贴近的排前面。
     enable_expression_selector: bool = True
     max_store                 : int = Field(default=200, ge=1, le=10_000)
 
@@ -269,7 +258,7 @@ class ProactiveConfig(BaseModel):
     enabled: bool = False
     # 允许主动开口的群；留空表示 Core default_group_ids 里的全部群。
     group_ids: list[str] = Field(default_factory=list, max_length=200)
-    # 群里至少安静这么久才考虑开口。
+    # 群里要安静多久才考虑开口的基准：每天每个群每一次实际要等的时间在它上下浮动。
     min_group_idle_minutes: float = Field(default=90.0, ge=5.0, le=10080.0, allow_inf_nan=False)
     # 群里超过这么久没人说话就不去打扰（不把死群拉起来）。
     max_group_dormant_hours: float = Field(default=12.0, gt=0.0, le=720.0, allow_inf_nan=False)

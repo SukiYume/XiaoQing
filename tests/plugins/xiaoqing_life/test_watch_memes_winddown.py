@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from core.sdk.persona import day_key
 from core.shared.bounded_http import UnsafeUrlError
 from plugins.xiaoqing_life import memes, planner, wind_down
 from plugins.xiaoqing_life.session import run_session
@@ -154,6 +155,7 @@ async def test_collect_accepts_stores_dedupes_and_skips_unsafe(store):
     assert added == 1 and env.vision_calls == 3 and len(store.memes) == 1
     [record] = store.memes.values()
     assert record["status"] == "ready" and record["ext"] == ".png"
+    assert (record["label"], record["usage"]) == ("点赞认可", "夸人的时候发")
     assert (store.data_dir / "memes" / f"{record['sha256']}.png").read_bytes() == a
     assert store.state["llm_calls_today"] == 3  # 每次视觉调用都先计预算
     # 同一张图再来：不再调视觉
@@ -175,7 +177,9 @@ async def test_export_pagination_revocation_and_switches(store):
             "ext"          : ".png",
             "label"        : f"名字{n}",
             "description"  : "描述",
+            "visible_text" : "图上的字",
             "emotion_tags" : ["开心"],
+            "usage"        : "开心的时候发",
             "status"       : "ready",
             "created_at"   : NOW,
             "export_cursor": NOW + n,
@@ -187,8 +191,16 @@ async def test_export_pagination_revocation_and_switches(store):
     assert [m["label"] for m in first["memes"]] == ["名字0", "名字1"] and first[
         "next_since"
     ] == NOW + 1
-    assert {"label", "emotion_tags", "mime", "data_b64"} == set(first["memes"][0])
-    assert first["memes"][0]["mime"] == "image/png" and first["revoked"] == []
+    exported = first["memes"][0]
+    assert exported["mime"] == "image/png" and first["revoked"] == []
+    # 名字、画面、图上的字、情绪和用法都随图导出，聊天那边据此给候选起名和排先后。
+    assert {key: exported[key] for key in exported if key not in ("mime", "data_b64")} == {
+        "label"       : "名字0",
+        "description" : "描述",
+        "visible_text": "图上的字",
+        "emotion_tags": ["开心"],
+        "usage"       : "开心的时候发",
+    }
     second = await memes.export_page(store, {"since": first["next_since"], "limit": 2}, NOW + 100)
     assert second["has_more"] is False
     assert [m["label"] for m in second["memes"]] == ["名字2"] and second["next_since"] == NOW + 2
@@ -249,15 +261,33 @@ def _thread(tid: str, status: str, notes: list[str]) -> dict[str, Any]:
     )
 
 
-async def _run(store: LifeStore, ai: FakeAI, moment: datetime = MOMENT, **cfg: Any):
+# 聊天插件交来的 11 月 5 日身上发生的小事（``chat.day`` 的 ``events``）。
+HAPPENED = [
+    {"at": "12:10", "text": "食堂的面坨了", "detail": "排队排了一刻钟"},
+    {"at": "20:40", "text": "社团调好了寻星镜", "detail": "对着楼顶的水箱校的"},
+]
+
+
+async def _run(
+    store: LifeStore,
+    ai: FakeAI,
+    moment: datetime = MOMENT,
+    happened: Any    = (),
+    day: str         = "",
+    **cfg: Any,
+):
+    """整理 ``day`` 这一天；没给就是 ``moment`` 所在的那一天。"""
+
     return await wind_down.run_wind_down(
         store,
         make_cfg(**cfg),
         moment,
         ai.complete_text,
+        day          = day or day_key(moment),
         persona      = "你是小青。",
         moment_line  = "现在是晚上。",
         reasoning_ok = True,
+        happened     = happened,
     )
 
 
@@ -287,7 +317,7 @@ async def test_wind_down_writes_a_validated_diary_and_finishes_threads(store):
     assert (result.status, result.diary, result.done, result.dropped) == ("ok", True, 1, 1)
     assert [t["status"] for t in store.threads] == ["done", "dropped", "reviewing"]
     assert store.learnings[0]["confidence"] == "hypothesis"
-    assert store.journal[0]["episode_ids"] == ["e2"]
+    assert (store.journal[0]["episode_ids"], store.journal[0]["events"]) == (["e2"], [])
     record = json.loads(ai.calls[0][1][1]["content"])["untrusted_record"]
     assert [e["id"] for e in record["episodes"]] == ["e1"]
     assert [n["today"] for n in record["threads"][0]["notes"]] == [True, False]
@@ -313,13 +343,59 @@ async def test_diary_must_cite_todays_real_episodes_and_the_right_date(tmp_path)
         assert store.state["llm_calls_today"] == 1  # 失败也计预算
 
 
-async def test_wind_down_skips_without_episodes_or_budget_and_never_writes_on_model_failure(
+async def test_a_day_without_going_online_still_gets_a_diary_from_her_offline_day(tmp_path):
+    """没上网的一天：日记写聊天插件交来的线下的小事，引用的小事随日记存下；引用了没有的小事就不算数。"""
+
+    store = new_store(tmp_path / "written")
+    diary = {"date": "2026-11-05", "text": "面坨了，寻星镜倒是调好了。", "event_ids": ["d2"]}
+    ai    = FakeAI({"diary": diary})
+    out = await _run(store, ai, happened=HAPPENED)
+    assert (out.status, out.diary) == ("ok", True)
+    assert store.journal[0]["events"] == [{"at": "20:40", "text": "社团调好了寻星镜"}]
+    assert store.journal[0]["episode_ids"] == [] and store.state["done_on"]["wind_down"]
+    record = json.loads(ai.calls[0][1][1]["content"])["untrusted_record"]
+    assert [(e["id"], e["text"]) for e in record["day_events"]] == [
+        ("d1", "食堂的面坨了"),
+        ("d2", "社团调好了寻星镜"),
+    ]
+    assert record["episodes"] == []
+
+    store   = new_store(tmp_path / "invented")
+    made_up = {"date": "2026-11-05", "text": "去看了流星雨。", "event_ids": ["d3"]}
+    assert (await _run(store, FakeAI({"diary": made_up}), happened=HAPPENED)).reason == (
+        "diary_invalid"
+    )
+    assert store.journal == []
+
+
+async def test_a_missed_day_is_written_once_from_that_days_material(tmp_path):
+    """第二天补前一天的日记：给她看的是那一天刷到的和那一天的小事，日记记在那一天，模型调用算在今天；
+    只补这一次，没写成也不再补。"""
+
+    morning = at(10, 30, day=6)
+    later    = {**_episode(2), "at": morning.timestamp() - 600}
+    diary    = {"date": "2026-11-05", "text": "面坨了。", "episode_ids": ["e1"], "event_ids": ["d1"]}
+    attempts = {"written": FakeAI({"diary": diary}), "failed": FakeAI(RuntimeError("boom"))}
+    for name, ai in attempts.items():
+        store = new_store(tmp_path / name)
+        store.episodes += [_episode(1), later]
+        first = await _run(store, ai, morning, happened=HAPPENED, day="2026-11-05")
+        again = await _run(store, ai, morning, happened=HAPPENED, day="2026-11-05")
+        assert (first.diary, again.status) == (name == "written", "skipped")
+        assert [row["day"] for row in store.journal] == ["2026-11-05"] * first.diary
+        record = json.loads(ai.calls[0][1][1]["content"])["untrusted_record"]
+        assert record["date"] == "2026-11-05" and [e["id"] for e in record["episodes"]] == ["e1"]
+        assert len(ai.calls) == 1
+        assert (store.state["day"], store.state["llm_calls_today"]) == ("2026-11-06", 1)
+
+
+async def test_wind_down_skips_an_empty_day_or_budget_and_never_writes_on_model_failure(
     tmp_path,
 ):
     store = new_store(tmp_path)
     ai    = FakeAI()
     store.episodes += [_episode(1, ago=26 * 3600), _episode(2, ago=-600)]
-    assert (await _run(store, ai)).reason == "no_episodes"
+    assert (await _run(store, ai)).reason == "nothing_today"
     store.episodes.append(_episode(3))
     assert (await _run(store, ai, max_llm_calls_per_day=0)).reason == "llm_exhausted"
     assert ai.calls == []
@@ -330,9 +406,19 @@ async def test_wind_down_skips_without_episodes_or_budget_and_never_writes_on_mo
         assert out.status == "failed" and store.journal == [] and store.state["done_on"] == {}
 
 
-@pytest.mark.parametrize(("cited", "accepted"), [("e1", True), ("e2", False), ("e5", False)])
-async def test_weekly_cites_only_supplied_diaries_on_its_dates(
-    tmp_path, cited: str, accepted: bool
+@pytest.mark.parametrize(
+    ("dates", "cited", "accepted"),
+    [
+        (["2026-11-06"], "e1", True),
+        (["2026-11-06"], "e2", False),
+        (["2026-11-06"], "e5", False),
+        # 周记写在周日睡前，这一周包括今天：今天的日记和它引用的经历同样可以引用
+        (["2026-11-06", "2026-11-08"], "e5", True),
+        (["2026-11-06", "2026-11-09"], "e1", False),
+    ],
+)
+async def test_weekly_cites_only_this_weeks_diaries_on_its_dates(
+    tmp_path, dates: list[str], cited: str, accepted: bool
 ):
     sunday = at(23, day=8)
     now   = sunday.timestamp()
@@ -355,7 +441,7 @@ async def test_weekly_cites_only_supplied_diaries_on_its_dates(
     ai = FakeAI(
         {
             "diary" : {"date": "2026-11-08", "text": "今天看了视频。", "episode_ids": ["e5"]},
-            "weekly": {"text": "周五看了猫。", "dates": ["2026-11-06"], "episode_ids": [cited]},
+            "weekly": {"text": "周五看了猫。", "dates": dates, "episode_ids": [cited]},
         }
     )
     out = await _run(store, ai, sunday)

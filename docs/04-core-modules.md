@@ -37,17 +37,17 @@
 | `runtime/user_schedules.py` | 用户定时任务的日程表：保存、上限检查、下次运行时刻，以及停机错过后的补跑 |
 | `runtime/web_login.py` | 签发和兑换一次性登录码，保存、核对和撤销浏览器会话 |
 | `sdk/address.py` | 通道名、账号 `channel_id:peer_id`、主账号解析和会话范围的编解码 |
-| `sdk/ai.py` | 解析模型 route 配置，执行有界的补全和音频转写请求，读取图片证据 |
+| `sdk/ai.py` | 解析模型 route 配置，执行有界的补全、音频转写和向量请求，读取图片证据 |
 | `sdk/args.py` | 命令参数的分词、选项和整数解析 |
 | `sdk/capabilities.py` | 密钥管理 `SecretAdminService`、通道原始操作、服务调用结算、按人读取摘要和 `AIService`，以及权限复核 |
 | `sdk/delivery.py` | `DeliveryReceipt`、`DeliverySegments`、`ScheduledDelivery`，定时目标解析，多目标投递进度的持久化 |
 | `sdk/execution.py` | 共享同步线程池、回调作用域、执行异常和 `offload_plugin_sync` |
 | `sdk/interfaces.py` | `PluginPrincipal`、`DeliveryTarget`、`PluginCapabilities`、`PluginContextProtocol` 和账号迁移钩子 `OwnerMigration` |
 | `sdk/message.py` | `PluginRequest`，消息段扫描，命令前缀与 Bot 名称解析，排队消息登记 `InboundBacklog` |
-| `sdk/persona.py` | 读取人设卡，按〔聊天〕〔办事〕〔心境〕〔作息〕取出人设文字和作息时段 |
+| `sdk/persona.py` | 读取人设卡，按〔聊天〕〔办事〕〔心境〕〔作息〕〔手头〕取出人设文字、每天带浮动的作息安排和手头的事 |
 | `sdk/plugin_base.py` | 插件共用的函数：消息段构建、动作构造、`run_sync`、有界并发、主动素材递交、配置取值、原子文件读写和长消息拆分 |
 | `sdk/public_errors.py` | 把内部异常转换为可公开的错误回复，并记录脱敏的诊断信息 |
-| `sdk/router.py` | `CommandRouter` 匹配触发词，建立只读命令目录，解析别名和子命令，`command_access` 判断场景与权限 |
+| `sdk/router.py` | `CommandRouter` 匹配触发词和子命令的快捷词，建立只读命令目录，解析别名和子命令，`command_access` 判断场景与权限 |
 | `sdk/session.py` | `SessionManager`：按通道、用户和群保存会话，在副本上执行事务，串行调用，处理取消和过期 |
 | `sdk/types.py` | `CanonicalEvent`、`CanonicalAction`、`Sender` 和 `CanonicalSegment` |
 | `sdk/web.py` | 插件网页用到的登录者 `WebVisitor`、CSRF 检查和共用响应头 |
@@ -61,7 +61,7 @@
 | `shared/lifecycle.py` | 取消时仍要做完的收尾工作、后台任务登记和按键互斥锁 |
 | `shared/log.py` | 结构化日志、request ID 关联、脱敏和运行指标 |
 | `shared/process_tree.py` | 运行外部命令，限制输出，超时或取消时回收整个进程树 |
-| `shared/text.py` | 检查控制字符，清洗和截断外部文字，核对摘录 |
+| `shared/text.py` | 检查控制字符，清洗和截断外部文字，核对摘录，隐去记录里的凭据 |
 | `shared/windows_job.py` | 使用 Windows Job Object 约束和关闭进程树 |
 
 ---

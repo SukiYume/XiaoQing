@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
+
+from core.sdk.persona import day_key
 
 from . import chat_topics, stats, watch_requests
 from .config import LifeConfig
 from .persona_bridge import Presence
-from .stats import day_key, today_episodes
 from .stores import OWN_CALLS, WATCH_CALLS, calls_today, done_today
 from .works import WORK_ON, best_candidate
 
@@ -93,13 +94,15 @@ def _affinity_hit(cfg: LifeConfig, presence: Presence, kind: str) -> bool:
 def _available(
     cfg: LifeConfig,
     state: dict[str, Any],
-    episodes: list[dict[str, Any]],
     moment: datetime,
     presence: Presence,
     *,
     running: bool,
 ) -> Decision | None:
-    """正在上网、睡觉、上课（忙）、睡前时段：挡住时返回休息或睡前整理，都过了返回 None。"""
+    """正在上网、睡觉、上课（忙）、睡前时段：挡住时返回休息或睡前整理，都过了返回 None。
+
+    睡前整理每天一次，不看当天上没上过网：没上网的日子她照样写当天的日记。
+    """
 
     day = day_key(moment)
     if running:
@@ -110,8 +113,8 @@ def _available(
         return _rest("busy")
     until = presence.minutes_until_sleep
     if until is not None and until <= cfg.wind_down_minutes:
-        if today_episodes(episodes, moment) and not done_today(state, "wind_down", day):
-            return Decision(WIND_DOWN, "before_sleep")
+        if not done_today(state, "wind_down", day):
+            return Decision(WIND_DOWN, "before_sleep", {"day": day})
         return _rest("winding_down")
     return None
 
@@ -132,7 +135,6 @@ def _watch_blocked(cfg: LifeConfig, state: dict[str, Any], presence: Presence, d
 def watch_readiness(
     cfg: LifeConfig,
     state: dict[str, Any],
-    episodes: list[dict[str, Any]],
     moment: datetime,
     presence: Presence,
     *,
@@ -140,7 +142,7 @@ def watch_readiness(
 ) -> str:
     """朋友这会儿请她看视频，能不能马上开看：能就是 "now"，否则是现在不行的原因（同休息原因）。"""
 
-    blocked = _available(cfg, state, episodes, moment, presence, running=running)
+    blocked = _available(cfg, state, moment, presence, running=running)
     if blocked is not None:
         return blocked.reason
     return _watch_blocked(cfg, state, presence, day_key(moment)) or "now"
@@ -149,7 +151,6 @@ def watch_readiness(
 def gate(
     cfg: LifeConfig,
     state: dict[str, Any],
-    episodes: list[dict[str, Any]],
     moment: datetime,
     presence: Presence,
     rng: random.Random,
@@ -161,18 +162,24 @@ def gate(
 
     朋友请她看的视频排着队、她这会儿能看时直接去看：用看视频的那份预算，不受当天上网次数、她自己的
     模型预算、滚动时长、间隔、失败退避和骰子限制。睡前整理和她自己上网用她自己的那份预算。
+    昨天的睡前整理没做成（没轮到、或者没写成）时，今天睡前整理之前补一次：排在朋友的视频后面、她自己
+    上网前面，不占上网次数。再早的日子不补。
     """
 
     now       = moment.timestamp()
     day       = day_key(moment)
     own_spent = cfg.max_llm_calls_per_day <= calls_today(state, OWN_CALLS, day)
-    blocked = _available(cfg, state, episodes, moment, presence, running=running)
+    blocked = _available(cfg, state, moment, presence, running=running)
     if blocked is not None:
         # 睡前整理用她自己的那份预算
         return _rest("llm_exhausted") if blocked.choice == WIND_DOWN and own_spent else blocked
     request = watch_requests.next_pending(state, now)
     if request is not None and not _watch_blocked(cfg, state, presence, day):
         return Decision(REQUESTED, "requested", params={"request_id": request["id"]})
+    missed = day_key(moment - timedelta(days=1))
+    # 一次都没整理过时没有可补的
+    if state["done_on"].get("wind_down", missed) < missed and not own_spent:
+        return Decision(WIND_DOWN, "missed_day", {"day": missed})
     if cfg.max_sessions_per_day <= state["sessions_today"]:
         return _rest("sessions_exhausted")
     if own_spent:
@@ -288,7 +295,7 @@ def decide(
     manual: bool,
     works: list[dict[str, Any]],
 ) -> Decision:
-    blocked = gate(cfg, state, episodes, moment, presence, rng, running=running, manual=manual)
+    blocked = gate(cfg, state, moment, presence, rng, running=running, manual=manual)
     if blocked is not None:
         return blocked
     return choose(cfg, state, threads, interests, moment, rng, presence, works, episodes)

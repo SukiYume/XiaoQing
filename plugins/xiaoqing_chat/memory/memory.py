@@ -7,16 +7,20 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from core.sdk.address import format_owner_id, is_group_scope, parse_scope, peer_text, scoped_owner
 from core.sdk.plugin_base import load_json, write_json
+from core.shared.text import redact
 
 from ..message_parts import build_message_parts, message_parts_to_content, normalize_message_parts
 
 MAX_CACHED_MESSAGES_PER_CHAT = 200
+# 她自己说的话：聊天生成的回复和办事时交回的回复。其他插件以她的账号发的消息是工具输出。
+OWN_SOURCES = frozenset({"xiaoqing_chat", "xiaoqing_agent"})
 
 
 def _local_id_order(local_id: str) -> tuple[int, int, str]:
@@ -87,6 +91,11 @@ def history_order_key(message: StoredMessage) -> tuple[float, tuple[int, int, st
 def is_conversation_reply(message: StoredMessage) -> bool:
     """按消息来源识别聊天生成器的发言。"""
     return message.role == "assistant" and message.source_plugin == "xiaoqing_chat"
+
+
+def is_own_reply(message: StoredMessage) -> bool:
+    """她自己说的话：聊天时说的和办事时说的都算，口吻、长短和装饰的提醒按这些话算。"""
+    return message.role == "assistant" and message.source_plugin in OWN_SOURCES
 
 
 def _stored_id(value: Any) -> int | str | None:
@@ -337,6 +346,22 @@ class MemoryStore:
             self._dirty.add(chat_id)
             if len(history) > MAX_CACHED_MESSAGES_PER_CHAT:
                 del history[:-MAX_CACHED_MESSAGES_PER_CHAT]
+
+    def redact(self, chat_id: str, secrets: Sequence[str]) -> bool:
+        """把这个会话已记下的消息里出现的这些凭据隐去，返回有没有改写；之后由调用方落盘。"""
+
+        with self._sync_lock:
+            history = self._messages.get(chat_id, [])
+            changed = False
+            for index, message in enumerate(history):
+                parts = redact(message.parts, secrets)
+                if parts != message.parts:
+                    history[index] = replace(message, parts=parts, content="", media_items=())
+                    changed = True
+            if changed:
+                self._dirty.add(chat_id)
+                self._generations[chat_id] = self._generations.get(chat_id, 0) + 1
+            return changed
 
     def mark_source(self, chat_id: str, local_id: str, source: str) -> None:
         with self._sync_lock:

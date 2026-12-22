@@ -1,9 +1,10 @@
-"""取用：私聊的事不进群、群里本人说的能带进私聊、“在做的事”、到期话头和到期的承诺、预算、agent 拿不到
-网页来源的内容。"""
+"""取用：私聊的事不进群、群里本人说的能带进私聊、“在做的事”、到期话头和到期的承诺、预算、对话里的
+其他人、没写进页面的笔记、没办完的任务、agent 拿不到网页来源的内容。"""
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 import pytest
 
@@ -22,10 +23,12 @@ from tests.helpers.xiaoqing_memory_test_support import (
     T0,
     ZONE,
     FakeModel,
+    agent_user,
     bot_event,
     chat_user,
     deps,
     record,
+    task_event,
     user_event,
 )
 from tests.helpers.xiaoqing_memory_test_support import memory_store as memory_store
@@ -67,6 +70,21 @@ def test_private_fact_never_reaches_the_group(store):
     assert "转专业" not in str(group["blocks"])
     private = _ask(store, private_scope(ALI), ALI, "最近在忙啥")
     assert "转专业" in private["blocks"]["speaker"]
+
+
+def test_recalled_notes_count_as_used_only_after_the_caller_reports_it(store):
+    """取用只读：带着这些内容的话发出去之后，调用方才用 ``use`` 操作给笔记记一次使用。"""
+
+    scope = private_scope(ALI)
+    store.put_notes(scope, [_fact("likes", scope, ALI, "周末常去游泳")])
+
+    recalled = _ask(store, scope, ALI, "周末去哪")
+    assert recalled["note_ids"] == ["likes"]
+    assert store.note(scope, "likes").use_count == 0
+
+    used = [{"op": "use", "ids": [*recalled["note_ids"], "不存在的笔记"]}]
+    assert record(store, chat_user(scope), scope, ops=used)["rejected"] == []
+    assert store.note(scope, "likes").use_count == 1
 
 
 def test_own_public_words_follow_into_private_but_not_others(store):
@@ -115,6 +133,194 @@ def test_own_public_words_follow_into_private_but_not_others(store):
     for scope, user in ((private_scope(BO), BO), (group_scope(301), ALI)):
         assert "秋招" not in str(_ask(store, scope, user, "秋招好难")["blocks"])
         assert "科目二" not in str(_ask(store, scope, user, "秋招好难")["blocks"])
+
+
+def test_avoid_and_errand_lines_are_kept_when_the_budget_runs_out(store):
+    """预算不够时先留别主动提的事和办事习惯，聊天和办事同一个顺序；刚记下的别主动提的事也排在前面。"""
+
+    scope   = private_scope(ALI)
+    logs    = [f"在整理第{index}份很长很长的观测日志，一页一页对着原始记录核" for index in range(6)]
+    subject = f"person:qq:{ALI}"
+    store.put_notes(
+        scope,
+        [
+            *(_fact(f"log{index}", scope, ALI, text) for index, text in enumerate(logs)),
+            _fact("habit", scope, ALI, "记账默认走微信", kind="person.pref"),
+            _fact("exam", scope, ALI, "挂科的事别提", usage="avoid"),
+            _fact("ex", scope, ALI, "分手的事别问", usage="avoid").with_changes(
+                created_at=T0 + 300
+            ),
+        ],
+    )
+    store.put_page(
+        Page(
+            subject  = subject,
+            scope    = scope,
+            sections = {
+                "stable": tuple(
+                    PageLine(text, (f"log{index}",)) for index, text in enumerate(logs)
+                ),
+                "errands": (PageLine("记账默认走微信", ("habit",)),),
+                "avoid"  : (PageLine("挂科的事别提", ("exam",)),),
+            },
+            updated_at=T0 + 100,
+        )
+    )
+    tight = replace(CFG, speaker_budget=220)
+
+    def ask(caller: str, purpose: str) -> str:
+        payload = {"purpose": purpose, "speaker": {"user_id": ALI, "name": "阿梨"}, "text": "在吗"}
+        result = recall(store, tight, payload, caller=caller, scope=scope, zone=ZONE, now=T0 + 600)
+        return str(result["blocks"]["speaker"])
+
+    reply = ask("xiaoqing_chat", "reply")
+    task  = ask("xiaoqing_agent", "task")
+    for block in (reply, task):
+        assert "挂科的事别提" in block and "记账默认走微信" in block
+        assert 0 < block.count("观测日志") < len(logs)
+    assert "分手的事别问" in reply
+
+
+def test_group_reply_brings_short_pages_of_the_other_people_in_the_talk(store):
+    """群里回话时，这段对话里另外几个人在这个群的页面给几行短的：按账号认人，不按名字；办事和私聊没有。"""
+
+    cai, dan, eve, fay = 321, 654, 987, 135
+    store.put_notes(
+        GROUP,
+        [
+            _fact("bo_cat", GROUP, BO, "养了一只橘猫", name="阿博"),
+            _fact("bo_ex", GROUP, BO, "前女友的事别提", name="阿博", usage="avoid"),
+            _fact("bo_paper", GROUP, BO, "在赶一篇星团的论文", name="阿博", kind="person.work"),
+            _fact("cai_guitar", GROUP, cai, "在学吉他", name="阿博"),
+            _fact("dan_swim", GROUP, dan, "每周去游泳", name="阿丹"),
+            _fact("eve_hike", GROUP, eve, "喜欢爬山", name="小伊"),
+        ],
+    )
+    store.put_page(
+        Page(
+            subject        = f"person:qq:{BO}",
+            scope          = GROUP,
+            brief          = "读天文的研究生",
+            brief_note_ids = ("bo_cat",),
+            sections       = {
+                "stable": (PageLine("养了只橘猫", ("bo_cat",)),),
+                "work"  : (PageLine("在赶星团的论文", ("bo_paper",)),),
+                "avoid" : (PageLine("前女友的事别提", ("bo_ex",)),),
+            },
+        )
+    )
+    for user, note_id in ((cai, "cai_guitar"), (dan, "dan_swim"), (eve, "eve_hike")):
+        text = store.note(GROUP, note_id).text
+        store.put_page(
+            Page(
+                subject  = f"person:qq:{user}",
+                scope    = GROUP,
+                sections = {"stable": (PageLine(text, (note_id,)),)},
+            )
+        )
+    # 阿博这次换了群名片；另一个人也叫阿博；说话人自己和没有页面的人不占名额，第四个有页面的人排不上。
+    others = [
+        {"user_id": BO, "name": "博博"},
+        {"user_id": ALI, "name": "阿梨"},
+        {"user_id": cai, "name": "阿博"},
+        {"user_id": fay, "name": "阿飞"},
+        {"user_id": dan, "name": "阿丹"},
+        {"user_id": eve, "name": "小伊"},
+    ]
+    out = _ask(store, GROUP, ALI, "阿博的橘猫最近怎么样", others=others)
+    block = out["blocks"]["others"]
+    assert "博博：读天文的研究生" in block and "养了只橘猫" in block and "前女友的事别提" in block
+    assert "阿博：" in block and "在学吉他" in block and "每周去游泳" in block
+    for absent in ("星团", "爬山", "阿梨", "阿飞"):
+        assert absent not in block
+    assert {"bo_cat", "bo_ex", "cai_guitar", "dan_swim"} <= set(out["note_ids"])
+    assert "橘猫" not in out["blocks"]["hits"], "给过的行不在相关旧事里再给一遍"
+
+    private = _ask(store, private_scope(ALI), ALI, "阿博的橘猫最近怎么样", others=others)
+    assert "橘猫" not in str(private["blocks"])
+    payload = {
+        "purpose": "task",
+        "speaker": {"user_id": ALI, "name": "阿梨"},
+        "text"   : "阿博的橘猫最近怎么样",
+        "others" : others,
+    }
+    task = recall(
+        store, CFG, payload, caller="xiaoqing_agent", scope=GROUP, zone=ZONE, now=T0 + 600
+    )
+    assert "橘猫" not in str(task["blocks"])
+
+
+def test_own_notes_left_off_the_page_come_back_when_the_talk_touches_them(store):
+    """写页面时没写进去的笔记平时不占地方，聊到相关的事时作为相关旧事给出；他在群里说的照样标明。"""
+
+    scope = private_scope(ALI)
+    store.put_notes(
+        scope,
+        [
+            _fact("cat", scope, ALI, "养了一只橘猫"),
+            _fact("violin", scope, ALI, "小时候学过三年小提琴"),
+        ],
+    )
+    store.put_notes(
+        GROUP,
+        [
+            _fact("tea", GROUP, ALI, "每天下午要喝一杯奶茶"),
+            _fact("run", GROUP, ALI, "每周三晚上去操场夜跑"),
+        ],
+    )
+    for where, line in (
+        (scope, PageLine("养了只橘猫", ("cat",))),
+        (GROUP, PageLine("爱喝奶茶", ("tea",))),
+    ):
+        store.put_page(
+            Page(
+                subject    = f"person:qq:{ALI}",
+                scope      = where,
+                sections   = {"stable": (line,)},
+                updated_at = T0 + 100,
+            )
+        )
+    idle = str(_ask(store, scope, ALI, "今天好冷")["blocks"])
+    assert "小提琴" not in idle and "夜跑" not in idle
+    hits = _ask(store, scope, ALI, "我小时候学过小提琴你还记得吗")["blocks"]["hits"]
+    assert "小时候学过三年小提琴" in hits and "橘猫" not in hits
+    hits = _ask(store, scope, ALI, "周三晚上还去夜跑吗")["blocks"]["hits"]
+    assert "每周三晚上去操场夜跑（在群里说的）" in hits
+
+
+def test_an_unfinished_errand_stays_on_his_page_for_a_week(store):
+    """没办完的事写在“和你之间”，过了一周不再每轮提起；办事记录本身还在。"""
+
+    scope = private_scope(ALI)
+    event = task_event(
+        "原话：查一下社团招新的报名人数",
+        ALI,
+        "阿梨",
+        "task:t1",
+        task_id = "t1",
+        status  = "unfinished",
+        summary = "查社团招新的报名人数（没做完）",
+    )
+    record(store, agent_user(scope), scope, events=[event])
+    [note] = store.notes(scope).values()
+    store.put_page(
+        Page(
+            subject  = f"person:qq:{ALI}",
+            scope    = scope,
+            sections = {"between_us": (PageLine("社团招新的报名人数还没查完", (note.id,)),)},
+        )
+    )
+
+    def ask(now: float) -> str:
+        payload = {"purpose": "reply", "speaker": {"user_id": ALI, "name": "阿梨"}, "text": "在吗"}
+        result  = recall(
+            store, CFG, payload, caller="xiaoqing_chat", scope=scope, zone=ZONE, now=now
+        )
+        return str(result["blocks"]["speaker"])
+
+    assert "报名人数还没查完" in ask(T0 + 6 * DAY)
+    assert "报名人数" not in ask(T0 + 8 * DAY)
+    assert store.note(scope, note.id).is_active(T0 + 8 * DAY)
 
 
 def test_forgotten_note_takes_its_page_lines_and_brief_with_it(store):

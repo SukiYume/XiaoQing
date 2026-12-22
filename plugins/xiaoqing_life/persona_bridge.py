@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from core.sdk.persona import Availability, PersonaCard
+from core.sdk.persona import (
+    DAY_MINUTES,
+    Availability,
+    PersonaCard,
+    clock_text,
+    day_minute,
+    life_day,
+)
 from core.sdk.plugin_base import resolve_bot_name
 from core.shared.log import LogEvent
 
@@ -19,6 +26,7 @@ log = logging.getLogger(__name__)
 _LOOKAHEAD_MIN   = 24 * 60
 _SCAN_STEP_MIN   = 5
 PLAN_HORIZON_MIN = 12 * 60
+_PURSUITS_HEADER = "你手头挂着的事（断断续续在做、在拖的，各自现在的进展）："
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,10 +45,15 @@ def persona_card(context: Any) -> PersonaCard | None:
         return None
 
 
-def persona_facts(context: Any) -> str:
+def persona_facts(context: Any, pursuits: Sequence[Mapping[str, str]]) -> str:
+    """交给各处提示词的人设：人物事实，后面接上她手头的事此刻的进展（聊天插件 ``chat.day`` 给的
+    ``pursuits``，没有就不接）。"""
+
     card     = persona_card(context)
     bot_name = context.get_settings_snapshot().config.get("bot_name")
-    return f"你是{resolve_bot_name(bot_name)}。" if card is None else card.facts(bot_name)
+    facts    = f"你是{resolve_bot_name(bot_name)}。" if card is None else card.facts(bot_name)
+    lines    = "".join(f"\n- {item['name']}：{item['progress']}" for item in pursuits)
+    return f"{facts}\n\n{_PURSUITS_HEADER}{lines}" if lines else facts
 
 
 def _quiet_presence(cfg: LifeConfig, moment: datetime) -> Presence:
@@ -69,40 +82,47 @@ def _until_sleep(asleep_at: Callable[[datetime], bool], moment: datetime) -> int
 
 
 def _routine_presence(card: PersonaCard, moment: datetime) -> Presence | None:
+    """按当天带浮动的作息：此刻在做什么，离下一次睡下还有几分钟（今天和明天的安排里都没有睡觉时为 None）。"""
+
     if not card.slots:
         return None
     slot = card.slot_at(moment)
     if slot is not None and slot.availability == "asleep":
         return Presence("asleep", slot.activity, 0)
-
-    def asleep_at(point: datetime) -> bool:
-        found = card.slot_at(point)
-        return found is not None and found.availability == "asleep"
-
-    until = _until_sleep(asleep_at, moment)
+    day   = life_day(moment)
+    now   = day_minute(day, moment)
+    until = next(
+        (
+            span.start + ahead * DAY_MINUTES - now
+            for ahead in (0, 1)
+            for span in card.day_plan(day + timedelta(days=ahead))
+            if span.slot is not None
+            and span.slot.availability == "asleep"
+            and span.start + ahead * DAY_MINUTES > now
+        ),
+        None,
+    )
     if slot is None:
         return Presence("free", "", until)
     return Presence(slot.availability, slot.activity, until)
 
 
 def upcoming_plans(context: Any, moment: datetime) -> list[str]:
-    """今天接下来的至多三个作息时段（不含睡觉），形如 ``20:00 社团活动``；读不到作息就是空。"""
+    """她这一天接下来的至多三个作息时段（不含睡觉），形如 ``20:00 社团活动``；读不到作息就是空。"""
 
     card = persona_card(context)
     if card is None:
         return []
-    now_minute = moment.hour * 60 + moment.minute
-    ahead      = sorted(
-        (
-            s
-            for s in card.slots
-            if moment.weekday() in s.days
-            and s.availability != "asleep"
-            and 0 < s.start - now_minute <= PLAN_HORIZON_MIN
-        ),
-        key=lambda s: s.start,
-    )
-    return [f"{s.start // 60:02d}:{s.start % 60:02d} {s.activity}" for s in ahead[:3]]
+    day   = life_day(moment)
+    now   = day_minute(day, moment)
+    ahead = [
+        f"{clock_text(span.start)} {span.slot.activity}"
+        for span in card.day_plan(day)
+        if span.slot is not None
+        and span.slot.availability != "asleep"
+        and 0 < span.start - now <= PLAN_HORIZON_MIN
+    ]
+    return ahead[:3]
 
 
 def presence(card: PersonaCard | None, cfg: LifeConfig, moment: datetime) -> Presence:

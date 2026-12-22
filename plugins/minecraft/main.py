@@ -196,6 +196,14 @@ def _validate_server_config(server: Mapping[str, Any], password: object) -> _Ser
     return _ServerConfig(host, port, password, log_file)
 
 
+def _available_profiles(context: PluginContextProtocol) -> str:
+    """部署配置里登记的服务器配置名：只列名字，不含主机、端口和密码。"""
+
+    servers = context.get_settings_snapshot().plugin_config("minecraft").get("servers")
+    names   = sorted(servers) if isinstance(servers, Mapping) else []
+    return "可用配置名：" + ("、".join(names) or "无")
+
+
 def _load_server_config(context: PluginContextProtocol, profile: str) -> _ServerConfig:
     """读取公开 profile，并从同一份 settings 快照解析其私有 RCON 密钥。"""
 
@@ -211,7 +219,7 @@ def _load_server_config(context: PluginContextProtocol, profile: str) -> _Server
         raise _MinecraftConfigError("config.json 的 plugins.minecraft.servers 必须是对象")
     server = servers.get(profile)
     if not isinstance(server, Mapping):
-        raise _MinecraftConfigError("未找到指定服务器配置")
+        raise _MinecraftConfigError(f"未找到指定服务器配置。{_available_profiles(context)}")
     if settings.secrets_status != "valid":
         raise _MinecraftConfigError("Minecraft 密钥配置当前不可用，请检查 config/secrets.json")
     password = settings.plugin_secrets("minecraft").get(profile)
@@ -336,7 +344,7 @@ async def _handle_connect(
 ) -> Segments:
     profile = args.strip()
     if not profile:
-        return command_result(CONNECT_USAGE, "error")
+        return command_result(f"{CONNECT_USAGE}\n\n{_available_profiles(context)}", "error")
     try:
         server = _load_server_config(context, profile)
     except _MinecraftConfigError as exc:

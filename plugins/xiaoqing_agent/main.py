@@ -22,11 +22,10 @@ from core.sdk.router import resolve_context_command_invocation
 from core.shared.log import LogEvent
 
 from .config import load_agent_config
-from .delivery import deliver_outcome
 from .prompts import configured_bot_name, configured_persona
-from .runtime import AgentRuntime
-from .schedules import cancel_own, describe, repeat_words
-from .tasks import Actor, AgentTask, ChatRef, Outcome, Unattended
+from .runtime import NOTHING_RUNNING, AgentRuntime, tell
+from .schedules import cancel_own, describe, repeat_words, user_schedules, where_words
+from .tasks import Actor, AgentTask, ChatRef, Unattended
 from .tools import ToolError
 from .triage import MAX_TASK_ID, TRIAGE_ACTIONS, TriageDecision, service_list, triage_turn
 
@@ -59,14 +58,15 @@ HELP_TEXT = """🛠 小青 agent
 /agent history           本会话最近的任务
 /agent result <任务ID>   重新发送某个已结束任务的结果
 /agent new               开始新的办事会话
-/agent schedule          你排着的定时任务和等你点头的事（私聊）
+/agent schedule          你排着的定时任务（群里只列在这个群排的）和等你点头的事（私聊）
 /agent schedule cancel <编号>  取消一条定时任务
 /agent approve <编号>    照原样做一件等你点头的事（私聊）
 /agent reject <编号>     不做这件事（私聊）
 /agent help              显示本帮助
 
-私聊里可以让小青以后再办（“明天上午帮我查…”“每周一早上看看…”），到点她自己去办。
-那时没有人在场：查询照常做，写入、删除、运行代码和对外的动作会先发给你，回“好”或发 /agent approve 才照原样做。"""
+私聊和群里都可以让小青以后再办（“明天下午三点提醒我…”“每周一早上看看…”），到点她回到原来的会话去办，
+群里会 @ 你。那时没有人在场：查询和提醒照常做；写入、删除、运行代码和对外的动作，私聊里排的会先发给你，
+回“好”或发 /agent approve 才照原样做，群里排的不做，等你本人在群里说。"""
 
 
 def get_runtime(context: Any) -> AgentRuntime:
@@ -266,14 +266,14 @@ async def _act(
     actor   = _actor(context, chat)
     sender  = str(turn.get("sender_name") or "")
     if decision.action == "status":
-        return _handled(segments(runtime.status_text(chat, decision.task_id, actor)))
+        return _handled(segments(runtime.spoken_status(chat, decision.task_id, actor)))
     if decision.action == "cancel":
         stopped = await runtime.stop(chat, decision.task_id, actor)
         return _handled(
             segments(
-                "好，停下了。"
+                "好，停下了"
                 if isinstance(stopped, list) and stopped
-                else _stopped_text(stopped, empty="现在没有在跑的任务。")
+                else _stopped_text(stopped, empty=NOTHING_RUNNING)
             )
         )
     if decision.action == "update":
@@ -301,6 +301,7 @@ async def _act(
         quoted_text                 = str(turn.get("quoted_text") or ""),
         persona                     = _bounded_text(turn.get("persona")),
         recent_self                 = _bounded_text(turn.get("recent_self")),
+        style_note                  = _bounded_text(turn.get("style_note")),
     )
     return _handled(
         message,
@@ -325,13 +326,12 @@ async def report_delivery(report: dict[str, Any], context: PluginContextProtocol
 async def schedules(
     _payload: dict[str, Any], context: PluginContextProtocol
 ) -> list[dict[str, Any]]:
-    """xiaoqing_chat 取私聊对象自己排着的定时任务：要做的事、下一次的 Unix 秒和怎么重复。
+    """xiaoqing_chat 取说话人在这个会话里排着的定时任务：要做的事、下一次的 Unix 秒和怎么重复。
 
-    群里和 agent 关着时为空：这些任务到点不会去办，不能拿来撑她答应的事。
+    agent 关着时为空：这些任务到点不会去办，不能拿来撑她答应的事。
     """
 
-    service = context.capabilities.user_schedules
-    if service is None or not load_agent_config(context).enabled:
+    if not load_agent_config(context).enabled:
         return []
     zone = context.timezone()
     return [
@@ -340,17 +340,18 @@ async def schedules(
             "next_run_at": entry["next_run_at"],
             "repeat"     : repeat_words(entry, zone),
         }
-        for entry in await service.entries()
+        for entry in await user_schedules(context).entries()
     ]
 
 
 async def run_schedule(
     payload: dict[str, Any], context: PluginContextProtocol
 ) -> dict[str, Any] | None:
-    """Core 交来一条到点的定时任务：以发起人此刻的身份，在他的私聊里起一次没人在场的任务。
+    """Core 交来一条到点的定时任务：以发起人此刻的身份，在排它的那个会话（私聊或群）里起一次没人
+    在场的任务。
 
     主体是 Core 此刻签发的无人值守主体，权限按现在的配置算；agent 关着或正在关闭时这一次不跑。
-    名额满了时在他的私聊里说一声这次没办。``payload`` 是 Core 日程表里的这一条（见 schedules.py）。
+    名额满了时在那个会话里说一声这次没办。``payload`` 是 Core 日程表里的这一条（见 schedules.py）。
     """
 
     principal = context.principal
@@ -371,7 +372,7 @@ async def run_schedule(
         depth        = data["depth"],
         words        = words,
     )
-    chat    = ChatRef(principal.user_id, None)
+    chat    = ChatRef(principal.user_id, principal.group_id)
     started = runtime.start(
         context,
         config,
@@ -383,9 +384,7 @@ async def run_schedule(
         unattended   = unattended,
     )
     if isinstance(started, str):
-        await deliver_outcome(
-            context, chat, Outcome(f"到点该办“{unattended.task}”了，这次没办成：{started}")
-        )
+        await tell(context, chat, f"到点该办“{unattended.task}”了，这次没办成：{started}")
         return None
     return {"task_id": started.task_id}
 
@@ -410,7 +409,8 @@ async def overview(
 ) -> dict[str, Any] | None:
     """``agent.overview``：他私聊里在跑的和最近结束的任务、等他点头的事、排着的定时任务。
 
-    agent 关着时为 ``None``。时间都是 Unix 秒；``repeat`` 是怎么重复（只办一次的为空串）。
+    agent 关着时为 ``None``。时间都是 Unix 秒；``repeat`` 是怎么重复（只办一次的为空串），``where`` 是
+    群里排的那条到点在哪个群办（私聊里排的为空串）。
     """
 
     del payload
@@ -421,8 +421,7 @@ async def overview(
     assert context.principal.user_id is not None
     chat      = ChatRef(context.principal.user_id, None)
     zone      = context.timezone()
-    service   = context.capabilities.user_schedules
-    schedules = await service.entries() if service is not None else []
+    schedules = await user_schedules(context).entries()
     approvals = await runtime.approvals.pending(owner, time.time())
     return {
         "running": [
@@ -456,6 +455,7 @@ async def overview(
                 "task"       : entry["task"],
                 "next_run_at": entry["next_run_at"],
                 "repeat"     : repeat_words(entry, zone),
+                "where"      : where_words(entry),
             }
             for entry in schedules
         ],
@@ -475,8 +475,7 @@ async def summary(payload: dict[str, Any], context: PluginContextProtocol) -> di
         raise PermissionError("agent summary needs the person's private principal")
     if not load_agent_config(context).enabled:
         return None
-    service   = context.capabilities.user_schedules
-    schedules = await service.entries() if service is not None else []
+    schedules = await user_schedules(context).entries()
     approvals = await get_runtime(context).approvals.pending(
         principal.person_id,
         time.time(),
@@ -522,12 +521,12 @@ async def cancel_schedule(
 ) -> dict[str, Any]:
     """``agent.cancel_schedule``：他在“小青”页上删掉自己的一条定时任务，返回 ``{"cancelled": 删没删}``。"""
 
-    owner   = _owner(context)
-    service = context.capabilities.user_schedules
-    if service is None:
-        return {"cancelled": False}
+    _owner(context)
+    service   = user_schedules(context)
     approvals = get_runtime(context).approvals
-    return {"cancelled": await cancel_own(service, approvals, owner, service_text(payload, "id"))}
+    assert context.principal.user_id is not None
+    chat = ChatRef(context.principal.user_id, None)
+    return {"cancelled": await cancel_own(service, approvals, chat, service_text(payload, "id"))}
 
 
 async def forget(scope: str, context: PluginContextProtocol) -> None:
@@ -561,23 +560,23 @@ def _route(args: str, context: Any, depth: int = 1) -> tuple[str, str]:
 async def _schedule_command(
     context: Any, runtime: AgentRuntime, chat: ChatRef, args: str
 ) -> CommandOutcome:
-    """``/agent schedule``：列出本人的定时任务和等他点头的事；``cancel <编号>`` 取消一条。"""
+    """``/agent schedule``：列出本人在这个会话里看得到的定时任务，私聊里还有等他点头的事；
+    ``cancel <编号>`` 取消一条。"""
 
-    service = context.capabilities.user_schedules
-    if service is None or not chat.is_private:
-        return CommandOutcome("error", result_text="定时任务只在私聊里看和取消。")
+    service = user_schedules(context)
     action, target = _route(args, context, depth=2)
     if action == "cancel":
         if not target or len(target.split()) > 1:
             return CommandOutcome("error", result_text="用法: /agent schedule cancel <编号>")
-        if not await cancel_own(service, runtime.approvals, chat.owner, target):
+        if not await cancel_own(service, runtime.approvals, chat, target):
             return CommandOutcome("error", result_text=f"你没有编号为 {target} 的定时任务。")
         return CommandOutcome("completed", result_text=f"取消了定时任务 [{target}]。")
     if action:
         return CommandOutcome("error", result_text="用法: /agent schedule [cancel <编号>]")
     zone    = context.timezone()
     entries = await service.entries()
-    pending = await runtime.approvals.pending(chat.owner, time.time())
+    # 待批准项只在私聊里给他看：里面可能是私聊里排的事。
+    pending = await runtime.approvals.pending(chat.owner, time.time()) if chat.is_private else []
     blocks  = [
         "你排着的定时任务：\n" + "\n".join(describe(entry, zone) for entry in entries)
         if entries

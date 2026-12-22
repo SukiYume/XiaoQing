@@ -122,7 +122,9 @@ def _summary_line(value: str) -> str:
     return text.replace("[", "［").replace("]", "］")
 
 
-def _merge_visible_text(description: str, visible_text: str) -> str:
+def merge_visible_text(description: str, visible_text: str) -> str:
+    """画面描述和图上的字合成一段描述：``描述，文字内容是“X”``；描述里已经有这些字时不重复。"""
+
     desc = _summary_line(description)
     text = _summary_line(visible_text)
     if not text or re.sub(r"\s+", "", text) in re.sub(r"\s+", "", desc):
@@ -182,7 +184,7 @@ def _parse_detail_analysis_output(
         raw_output = output.strip().strip("`")
         if can_use_raw_media_description(raw_output):
             description = raw_output
-    description  = _merge_visible_text(description, visible_text)
+    description  = merge_visible_text(description, visible_text)
     emotion_tags = normalize_emotion_tags(
         data.get("emotion_tags") or data.get("emotions") or data.get("tone_tags")
     )

@@ -64,7 +64,7 @@ _ROUTE_OPTION_KEYS = frozenset(
 )
 # 上游接口接收输出预算用的字段名。
 _MAX_TOKENS_FIELDS    = frozenset({"max_tokens", "max_completion_tokens"})
-_SUPPORTED_MODALITIES = frozenset({"text", "image", "audio"})
+_SUPPORTED_MODALITIES = frozenset({"text", "image", "audio", "embedding"})
 _DEFAULT_FALLBACK_ON  = frozenset(
     {
         "transport",
@@ -90,6 +90,8 @@ _NUMBER_LIMITS = {
 }
 _STATUS_CATEGORIES = {
     401: "authentication",
+    # 账户欠费：这个模型眼下用不了，不重试，换下一个。
+    402: "model_unavailable",
     403: "authentication",
     404: "model_unavailable",
     408: "request_timeout",
@@ -105,6 +107,10 @@ _AI_JSON_MIME = MimePolicy(
     structured_suffixes = frozenset({"+json"}),
     allow_missing       = True,
 )
+# 一次向量请求最多带这么多段文字。向量的每个分量是响应 JSON 里的一个数：3072 维（现有模型里最长的）
+# 时一次响应约二十万个数、3.8 MB。
+MAX_EMBED_TEXTS = 64
+_EMBED_JSON_LIMITS = JsonLimits(max_bytes=_AI_BODY_LIMITS.max_decoded_bytes, max_nodes=200_000)
 
 
 # 模型把 JSON 包进代码围栏时，首尾各有一段围栏标记。
@@ -568,13 +574,14 @@ def _has_tool_call(message: Any) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class _RequestOptions:
-    """一次路由调用里各个模型共用的请求内容；转写只有 audio。"""
+    """一次路由调用里各个模型共用的请求内容；转写只有 audio，向量只有 texts 和 extra_payload。"""
 
     messages     : list[dict[str, Any]] = field(default_factory=list)
     tools        : list[dict[str, Any]] | None = None
     tool_choice  : Any                         = None
     extra_payload: dict[str, Any] = field(default_factory=dict)
-    audio        : bytes | None = None
+    audio        : bytes | None     = None
+    texts        : list[str] | None = None
 
 
 def _request_payload(
@@ -608,6 +615,22 @@ def _request_payload(
     return payload
 
 
+def _embedding_vectors(data: Mapping[str, Any], count: int) -> list[list[float]]:
+    """向量接口响应里的 ``count`` 条向量，按 ``index`` 排回请求的顺序；条数或内容不对时算无效响应。"""
+
+    rows = data.get("data")
+    if not isinstance(rows, list) or len(rows) != count:
+        raise AIRequestError("invalid_response")
+    try:
+        ordered = sorted(rows, key=lambda row: row["index"])
+        vectors = [[float(value) for value in row["embedding"]] for row in ordered]
+    except (KeyError, TypeError, ValueError):
+        raise AIRequestError("invalid_response") from None
+    if not all(vectors):
+        raise AIRequestError("invalid_response")
+    return vectors
+
+
 async def _request_target(
     session: aiohttp.ClientSession,
     target: _AIModelTarget,
@@ -616,13 +639,18 @@ async def _request_target(
 ) -> dict[str, Any]:
     """向单个模型发请求，可重试的错误按指数退避重试。"""
 
-    headers = {"Authorization": f"Bearer {target.api_key}"}
-    payload = {} if options.audio is not None else _request_payload(target, route, options)
-    if options.audio is None:
-        url                     = target.api_base + target.endpoint_path
-        headers["Content-Type"] = "application/json"
-    else:
+    headers                 = {"Authorization": f"Bearer {target.api_key}"}
+    payload: dict[str, Any] = {}
+    if options.audio is not None:
         url = target.api_base + "/audio/transcriptions"
+    elif options.texts is not None:
+        url     = target.api_base + "/embeddings"
+        payload = {"model": target.model, "input": options.texts, **options.extra_payload}
+    else:
+        url     = target.api_base + target.endpoint_path
+        payload = _request_payload(target, route, options)
+    if options.audio is None:
+        headers["Content-Type"] = "application/json"
     logger.debug(
         LogEvent(
             "ai.request.settings",
@@ -661,7 +689,8 @@ async def _request_target(
                 headers        = headers,
                 request_kwargs = request_kwargs,
             )
-            data = parse_bounded_json(response, limits=_AI_JSON_LIMITS)
+            limits = _AI_JSON_LIMITS if options.texts is None else _EMBED_JSON_LIMITS
+            data = parse_bounded_json(response, limits=limits)
             if not isinstance(data, dict):
                 raise AIRequestError("invalid_response")
             if options.audio is not None:
@@ -671,6 +700,8 @@ async def _request_target(
                 return {
                     "choices": [{"message": {"content": data["text"]}, "finish_reason": "stop"}]
                 }
+            if options.texts is not None:
+                return {"vectors": _embedding_vectors(data, len(options.texts))}
             message = _first_choice(data).get("message")
             if not _message_text(message) and not _has_tool_call(message):
                 raise AIRequestError("empty_response")
@@ -798,6 +829,37 @@ async def transcribe_configured_route(
     )
     result = await _complete_route(session, route, targets, _RequestOptions(audio=audio))
     return result.content
+
+
+async def embed_configured_route(
+    *,
+    session: aiohttp.ClientSession,
+    config: Mapping[str, Any],
+    secrets: Mapping[str, Any],
+    plugin_name: str,
+    route_name: str,
+    texts: Sequence[str],
+    dimensions: int | None = None,
+) -> list[list[float]]:
+    """通过插件向量 route 调用 OpenAI 兼容的向量接口，复用超时、重试和降级。
+
+    返回的向量与 ``texts`` 条数相同、顺序相同。``dimensions`` 让接口把向量降到这个维数，
+    模型不支持降维时不要给。
+    """
+
+    if not 0 < len(texts) <= MAX_EMBED_TEXTS:
+        raise AIConfigError(f"texts must contain 1 to {MAX_EMBED_TEXTS} items")
+    route   = resolve_route_config(config, plugin_name, route_name)
+    targets = _model_targets(
+        config, secrets, route, required_modalities=("embedding",), pinned_model=None
+    )
+    options = _RequestOptions(
+        texts         = list(texts),
+        extra_payload = {} if dimensions is None else {"dimensions": dimensions},
+    )
+    result                     = await _complete_route(session, route, targets, options)
+    vectors: list[list[float]] = result.response["vectors"]
+    return vectors
 
 
 _IMAGE_LIMITS = ImageValidationLimits(

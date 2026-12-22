@@ -34,7 +34,7 @@ IMPORT_STRATEGY_TEXT = (
 # confirm/snooze 共用“提醒操作”一节，undo 的说明在“其他操作”里；其余命令的帮助节与命令同名。
 _HELP_SECTION_BY_COMMAND = {"confirm": "reminder", "snooze": "reminder", "undo": "common"}
 
-# 记录类模块的帮助在标题下列出 plugin.json 里的命令别名。
+# 记录类模块的帮助在标题下列出 plugin.json 里的命令别名和快捷词。
 _ALIASED_SECTIONS = frozenset({"event", "todo", "note", "diary", "ledger"})
 _HELP_HEADER      = "🗓️ Pendo · 个人时间与信息管理中枢"
 # 日记模板的编号和名称，例如“1.三件好事 2.今日总结 3.情绪记录”
@@ -163,9 +163,10 @@ HELP_MAP = {
     "ledger": [
         "💰 记账 (Ledger)",
         "• /pendo ledger add - 交互式记账；金额和描述手动输入，方向和分类可选编号",
-        "• /pendo ledger add <金额> <描述> [cat:分类] [in|out|type:expense/income] [date:YYYY-MM-DD] - 快捷记账",
-        "• /pendo ledger quick <金额> <描述> [cat:分类] [in|out|type:expense/income] [date:YYYY-MM-DD] - 快速记账",
-        "  - 默认支出，分类为其他，日期为用户当地今天。in 表示收入，out 表示支出。",
+        "• /pendo ledger add <金额> <描述> [cat:分类] [guess:推测分类] [in|out|type:expense/income] [date:YYYY-MM-DD] - 快捷记账",
+        "• /pendo ledger quick <金额> <描述> [cat:分类] [guess:推测分类] [in|out|type:expense/income] [date:YYYY-MM-DD] - 快速记账",
+        "  - 默认支出，日期为用户当地今天。in 表示收入，out 表示支出。",
+        "  - 没写 cat 时沿用同方向、同摘要账目里用得最多的分类（其他不算）；没有这样的账目用 guess，再没有记为其他",
         '  - 带空格的值用双引号，例如 cat:"课程 资料"',
         "  - 例: /pendo ledger quick 35.5 午饭 cat:餐饮",
         "  - 例: /pendo ledger quick 5000 工资 cat:工资 in date:2026-05-01",
@@ -280,8 +281,15 @@ def render_help(root: CommandCatalogNode, subcommand: str) -> str:
     if section is not None:
         title, *body = section
         if name in _ALIASED_SECTIONS:
-            aliases = cast(CommandCatalogNode, root.resolve_child(name)).aliases
-            body    = [f"  - 别名: {', '.join(aliases)}", *body]
+            node = cast(CommandCatalogNode, root.resolve_child(name))
+            body = [
+                f"  - 别名: {', '.join(node.aliases)}",
+                *(
+                    f"  - 快捷入口: /{word} <操作> 等同 /pendo {name} <操作>"
+                    for word in node.shortcuts
+                ),
+                *body,
+            ]
         return "\n".join(
             [
                 _HELP_HEADER,

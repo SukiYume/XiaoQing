@@ -330,10 +330,13 @@ async def test_life_export_registers_global_emoji_then_revokes_its_own_image(tmp
     sha                                = hashlib.sha256(image).hexdigest()
     meme                               = {
         "sha256"      : sha,
-        "label"       : "好奇",
+        "label"       : "好奇猫",
+        "description" : "一只猫歪着头",
+        "visible_text": "啥情况",
         "mime"        : "image/png",
         "data_b64"    : base64.b64encode(image).decode(),
         "emotion_tags": ["好奇"],
+        "usage"       : "没看懂的时候发",
     }
     pages = [
         {"memes": [meme, meme], "revoked": [], "next_since": 1, "has_more": False},
@@ -350,7 +353,9 @@ async def test_life_export_registers_global_emoji_then_revokes_its_own_image(tmp
     assert await sync_life_memes(context, runtime) == 1
     for scope in (private_scope(10), group_scope(20)):
         (entry,) = await load_emoji_library(context, runtime, chat_id=scope)
-        assert entry.media_hash == sha and entry.description == "好奇"
+        assert entry.media_hash == sha
+        assert (entry.label, entry.usage) == ("好奇猫", "没看懂的时候发")
+        assert entry.description == "一只猫歪着头，文字内容是“啥情况”"
     mark_emoji_used_by_hash(context, sha)
     assert await sync_life_memes(context, runtime) == 1
     assert not await load_emoji_library(context, runtime, chat_id=group_scope(20))

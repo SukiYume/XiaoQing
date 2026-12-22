@@ -13,6 +13,7 @@ from PIL import Image
 
 from core.sdk.message import PluginRequest
 from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
+from plugins.xiaoqing_chat.llm.prompt_builder import recent_self_talk_note
 from plugins.xiaoqing_chat.media.models import RenderedMedia
 from plugins.xiaoqing_chat.memory.memory import MAX_CACHED_MESSAGES_PER_CHAT
 from plugins.xiaoqing_chat.reply_payload import build_reply_payload_from_parts
@@ -24,10 +25,13 @@ from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_OPEN,
     ScriptedChatModel,
     ack_reply_delivery,
+    bot_message,
     chat_message_event,
     draft_reply,
+    put_history,
     scripted_chat_context,
     settle_chat_background,
+    user_message,
 )
 
 _GROUP_CHAT = group_scope(67890)
@@ -334,6 +338,40 @@ async def test_idle_boundary_clears_transient_state_without_clearing_memory(
     assert (state.get_scheduled_lines(chat_id) == []) is forgotten
     assert [message.local_id for message in state.memory_store.get(chat_id)][0] == "old"
     assert len(state.memory_store.get(chat_id)) == 3
+
+
+@pytest.mark.parametrize(
+    ("her_last_reply", "reminded"),
+    [
+        pytest.param("我那张借书证也过期半年了", True, id="her-own-story"),
+        pytest.param("那周末再去拿", False, id="the-other-sides-topic"),
+    ],
+)
+async def test_after_her_own_story_the_next_turn_is_steered_back_to_the_other_side(
+    mock_context, sample_private_event, her_last_reply, reminded
+):
+    """她上一条说的是自己的事时，下一轮的提示里多一句提醒，让她先接对方刚说的话。"""
+
+    from plugins.xiaoqing_chat.chat_event import event_chat_id
+    from plugins.xiaoqing_chat.handlers import handle_smalltalk
+
+    model = ScriptedChatModel(reply="接话内容")
+    scripted_chat_context(mock_context, model)
+    event = chat_message_event(sample_private_event, "驿站六点就关门")
+    now   = time.time()
+    put_history(
+        bound_state(mock_context),
+        event_chat_id(event),
+        [user_message("快递放了五天没拿", now - 40), bot_message(her_last_reply, now - 20)],
+    )
+
+    result = await handle_smalltalk(PluginRequest(text="驿站六点就关门", event=event), mock_context)
+    await ack_reply_delivery(result)
+    await settle_chat_background(mock_context, model)
+
+    reminder = recent_self_talk_note([bot_message("我也一样", now)])
+    assert reminder
+    assert (reminder in model.calls_of("reply")[0].messages[-1]["content"]) is reminded
 
 
 @pytest.fixture

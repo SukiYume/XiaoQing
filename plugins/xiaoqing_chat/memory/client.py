@@ -24,13 +24,14 @@ from typing import Any
 from core.sdk.address import is_group_scope, is_private_scope
 from core.sdk.plugin_base import load_json, write_json
 from core.shared.log import LogEvent
+from core.shared.text import redact
 
 from ..chat_runtime import optional_capability
 from ..life.open_loops import OpenLoop
 from ..life.self_timeline import SelfEntry
 from ..message_parts import render_stored_message
 from ..store_base import get_profile_generation
-from .memory import StoredMessage, is_conversation_reply
+from .memory import OWN_SOURCES, StoredMessage, is_own_reply
 
 log = logging.getLogger(__name__)
 
@@ -43,8 +44,6 @@ _MAX_EVENT_CHARS = 2000
 # 一次推给统一记忆的笔记操作和事件条数；不能超过 xiaoqing_memory 单次接收的上限，超了整批被拒
 _OPS_PER_PUSH    = 40
 _EVENTS_PER_PUSH = 400
-# 聊天自己发出的、agent 交回的回复算她自己的话；其他插件以她身份发的消息是工具输出。
-OWN_SOURCES = frozenset({"xiaoqing_chat", "xiaoqing_agent"})
 
 
 def capability(context: Any) -> Any:
@@ -129,6 +128,19 @@ class Outbox:
             }
             write_json(self._path, self._load())
 
+    def redact(self, chat_id: str, secrets: Sequence[str]) -> None:
+        """把这个会话等着推的事件和笔记操作里出现的这些凭据隐去。"""
+
+        with self._lock:
+            entry = self._load()["chats"].get(chat_id)
+            if entry is None:
+                return
+            waiting = {key: entry[key] for key in ("ops", "events") if key in entry}
+            cleaned = redact(waiting, secrets)
+            if cleaned != waiting:
+                self._load()["chats"][chat_id] = {**entry, **cleaned}
+                write_json(self._path, self._load())
+
     def forget(self, chat_id: str) -> None:
         """清除该会话的推送进度和待写操作。"""
 
@@ -145,7 +157,9 @@ def outbox_for(data_dir: Path) -> Outbox:
     return _outboxes.setdefault(str(Path(data_dir).resolve()), Outbox(Path(data_dir)))
 
 
-def _push_lock(chat_id: str) -> asyncio.Lock:
+def push_lock(chat_id: str) -> asyncio.Lock:
+    """这个会话向统一记忆推送时持有的锁：持有它时没有推送在路上。"""
+
     return _push_locks.setdefault(chat_id, asyncio.Lock())
 
 
@@ -214,7 +228,7 @@ async def push_pending(
 
     data_dir = Path(context.data_dir)
     box      = outbox_for(data_dir)
-    async with _push_lock(chat_id):
+    async with push_lock(chat_id):
         if capability(context) is None:
             return 0
         generation = await asyncio.to_thread(get_profile_generation, data_dir, chat_id)
@@ -262,7 +276,7 @@ async def push_lasting(
     """
 
     data_dir = Path(context.data_dir)
-    async with _push_lock(chat_id):
+    async with push_lock(chat_id):
         generation = await asyncio.to_thread(get_profile_generation, data_dir, chat_id)
         await asyncio.to_thread(outbox_for(data_dir).queue, chat_id, generation, ops)
     await push_pending(context, state, chat_id, bot_name=bot_name)
@@ -288,7 +302,7 @@ async def sync_all(context: Any, state: Any, *, bot_name: str) -> int:
 async def forget_pushed(data_dir: Path, chat_id: str) -> None:
     """重置会话：丢掉这个会话推送过的消息键，之后的消息照新的代际重新推。"""
 
-    async with _push_lock(chat_id):
+    async with push_lock(chat_id):
         await asyncio.to_thread(outbox_for(data_dir).forget, chat_id)
 
 
@@ -341,7 +355,9 @@ class Recalled:
     topics     : tuple[dict[str, Any], ...] = ()
     self_header: str                        = ""
     self_lines : tuple[SelfLine, ...]       = ()
-    available  : bool                       = False
+    # 各块实际用到的笔记：带着这些内容的话发出去之后才给它们记一次使用（``use_op``）。
+    note_ids : tuple[str, ...] = ()
+    available: bool            = False
 
     def block(self, name: str) -> str:
         return self.blocks.get(name, "").strip()
@@ -385,16 +401,21 @@ def parse_recall(result: Mapping[str, Any] | None) -> Recalled:
             SelfLine(row["text"], frozenset(row["life_keys"]), row["life_only"])
             for row in result.get("self_lines", ())
         ),
-        available=True,
+        note_ids  = tuple(result.get("note_ids", ())),
+        available = True,
     )
+
+
+def use_op(note_ids: Sequence[str]) -> dict[str, Any]:
+    """给取用过的笔记记一次使用的笔记操作；带着它们的话确认发出后随 ``push_pending`` 提交。"""
+
+    return {"op": "use", "ids": list(note_ids)}
 
 
 def _recent_texts(history: Sequence[StoredMessage]) -> tuple[list[str], list[str]]:
     recent = [render_stored_message(message).strip() for message in history[-30:]]
     bot    = [
-        render_stored_message(message).strip()
-        for message in history[-12:]
-        if is_conversation_reply(message)
+        render_stored_message(message).strip() for message in history[-12:] if is_own_reply(message)
     ][-6:]
     return [text for text in recent if text], [text for text in bot if text]
 
@@ -404,13 +425,14 @@ async def recall(
     *,
     purpose: str,
     chat_id: str,
-    speaker_id: int | str | None     = None,
-    speaker_name: str                = "",
-    text: str                        = "",
-    history: Sequence[StoredMessage] = (),
-    past_days: float                 = 0.0,
-    followup_hours: float            = 36.0,
-    self_limit: int                  = 8,
+    speaker_id: int | str | None            = None,
+    speaker_name: str                       = "",
+    others: Sequence[tuple[int | str, str]] = (),
+    text: str                               = "",
+    history: Sequence[StoredMessage]        = (),
+    past_days: float                        = 0.0,
+    followup_hours: float                   = 36.0,
+    self_limit: int                         = 8,
 ) -> Recalled:
     recent, bot_recent = _recent_texts(history)
     payload: dict[str, Any] = {
@@ -425,6 +447,9 @@ async def recall(
     }
     if speaker_id:
         payload["speaker"] = {"user_id": speaker_id, "name": speaker_name[:32]}
+    if others:
+        # 群里这段对话的其他人（用户标识, 名字）：记忆按主账号找他们在这个群的页面，给几行简短的。
+        payload["others"] = [{"user_id": user_id, "name": name[:32]} for user_id, name in others]
     return parse_recall(await _call(context, "recall", payload, RECALL_TIMEOUT))
 
 

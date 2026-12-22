@@ -1,8 +1,9 @@
-"""``memory.recall``：取这一轮的常驻块。纯内存，不调模型。
+"""``memory.recall``：取这一轮的常驻块。纯内存读取，不调模型，也不改任何记录。
 
 - ``reply``：聊天回复。她自己的页面和近况、说话人的页面（含“在做的事”）和他说过、日子还没到的事、
   群页、与这句话字面相关的旧事、可以顺口接的到期的事（对方提过的话头，私聊里还有她答应对方、说好时间
-  到了的事）；群聊里另给这两三天的话题词（只有词，chat 转交 xiaoqing_life 当上网的方向）。
+  到了的事）；群聊里另给这段对话里另外几个人的简短页面（调用方在 ``others`` 里给出被提到的和刚说过话
+  的人，按主账号标识找页面），以及这两三天的话题词（只有词，chat 转交 xiaoqing_life 当上网的方向）。
   自我页另按行给出（``self_lines``），每行带上它引用的网上生活条目的键：xiaoqing_life 这一轮已经
   把其中某一条的细节交给了聊天，聊天这一轮就不放这一行（只引用网上生活的行；一句话简介总是保留）。
 - 页面没引用的笔记，只有页面上次重写之后才记下的才列为“刚记下”；重写时就有的是写页面时判断
@@ -15,9 +16,14 @@
   还有这个人的页面、日子还没到的事和到期的事。
 - ``self``：只要她自己的近况，交给 agent 的当轮材料用。
 
-每块有字数预算，按顺序整行取舍：说话人一块先是简介和日子还没到的事，再按小节顺序排页面上的行，
-刚记下的按说的时间从新到旧排在最后；群页和相关旧事按与这句话的字面重合排。她最近几条回复里说过的
-内容不再给（稳定的事、别主动提的和日子还没到的事照给）。
+结果里的 ``note_ids`` 是各块实际用到的笔记：调用方在带着这些内容的话真的发出去之后，用
+``memory.record`` 的 ``use`` 操作给它们记一次使用；草稿没发出去就不记。
+
+每块有字数预算，按顺序整行取舍：说话人一块先是简介和日子还没到的事，再按小节的重要程度
+（``model.PRIORITY``，聊天和办事同一个顺序）排页面上的行，刚记下的按说的时间从新到旧排在最后，其中
+他要求别主动提的和页面上别主动提的行排在一起；群页和相关旧事按与这句话的字面重合排，说话人自己
+没写进页面的笔记也在相关旧事里找。她最近几条回复里说过的内容不再给（稳定的事、别主动提的和日子
+还没到的事照给）。
 """
 
 from __future__ import annotations
@@ -33,7 +39,7 @@ from core.sdk.address import is_group_scope, is_private_scope
 from . import topics as topics_mod
 from .config import MemoryConfig
 from .consolidate.pages import drop_dead_lines
-from .model import DAY, GLOBAL, SELF_KINDS, SELF_SECTIONS, Note, Page, actor_id, supported
+from .model import DAY, GLOBAL, PRIORITY, SELF_KINDS, Note, Page, actor_id, supported
 from .render import ago, brief_text, day_text, echoed, note_line, page_lines, speaker
 from .scopes import (
     AGENT,
@@ -56,9 +62,7 @@ _MAX_HISTORY          = 20
 _MIN_HIT_OVERLAP      = 2
 _EVENT_HIT_DAYS       = 30
 _RECENT_WINDOW        = 30
-_PERSON_ORDER         = ("stable", "work", "between_us", "recent", "errands", "avoid")
-_TASK_ORDER           = ("errands", "work", "stable", "between_us", "avoid", "recent")
-_GROUP_ORDER          = ("about", "work", "jokes", "topics", "recent")
+_MAX_OTHERS           = 3
 _KIND_SHORT           = {kind: kind.split(".", 1)[1] for kind in SELF_KINDS}
 
 
@@ -68,6 +72,7 @@ class _Request:
     scope       : str
     speaker_id  : int | str
     speaker_name: str
+    others      : list[tuple[int | str, str]]
     text        : str
     recent      : list[str]
     bot_recent  : list[str]
@@ -104,13 +109,21 @@ def life_keys(notes: Iterable[Note]) -> tuple[list[str], bool]:
 
 
 def parse_request(payload: Mapping[str, Any], scope: str) -> _Request:
-    speaker = payload.get("speaker") or {}
-    purpose = payload.get("purpose")
+    speaker    = payload.get("speaker") or {}
+    purpose    = payload.get("purpose")
+    speaker_id = actor_id(scope, speaker.get("user_id"))
+    # 这段对话里的其他人按主账号标识算：同一个人只留最先给的那一次，说话人自己不算。
+    others: dict[int | str, str] = {}
+    for row in payload.get("others", ()):
+        others.setdefault(actor_id(scope, row.get("user_id")), clip(row.get("name"), 32))
+    for absent in (0, speaker_id):
+        others.pop(absent, None)
     return _Request(
         purpose      = purpose if purpose in ("reply", "task", "proactive", "self") else "reply",
         scope        = scope,
-        speaker_id   = actor_id(scope, speaker.get("user_id")),
+        speaker_id   = speaker_id,
         speaker_name = clip(speaker.get("name"), 32),
+        others       = list(others.items()),
         text         = clip(payload.get("text"), 600),
         recent       = [clip(line, 300) for line in payload.get("recent", ())[-_RECENT_WINDOW:]],
         bot_recent   = [clip(line, 300) for line in payload.get("bot_recent", ())[-8:]],
@@ -221,7 +234,6 @@ def _person_block(
         return _Picked()
     subject               = person_subject(req.speaker_id)
     pages                 = person_pages(store, req.scope, req.speaker_id, notes, now)
-    order                 = _TASK_ORDER if task else _PERSON_ORDER
     rows : list[_PageRow] = []
     cited: set[str]       = set()
     # 跨范围阅读的姓名来自可见笔记。任务中的姓名也只取已核过来源的笔记。
@@ -237,13 +249,11 @@ def _person_block(
                 (brief_text(page, notes, now, cfg.stale_days), page.brief_note_ids, f"{ref}#brief")
             )
         for section, text, line in page_lines(
-            page, notes, now=now, stale_days=cfg.stale_days, order=order, where=where
+            page, notes, now=now, stale_days=cfg.stale_days, order=PRIORITY["person"], where=where
         ):
             if section in ("stable", "avoid") or not echoed(line.text, req.bot_recent):
                 rows.append((text, line.note_ids, f"{ref}#{section}"))
 
-    priority = {name: index for index, name in enumerate(("brief", *order))}
-    rows.sort(key=lambda row: priority[row[2].rsplit("#", 1)[-1]])
     fresh : list[Note] = []
     coming: list[Note] = []
     kinds              = (
@@ -263,9 +273,13 @@ def _person_block(
         elif note.kind == "person.loop" and note.is_active(now) and note.data["due_at"] > now:
             coming.append(note)
     for note in sorted(fresh, key=Note.said_at, reverse=True):
-        if not echoed(note.text, req.bot_recent):
+        # 他要求别主动提的事和页面上别主动提的行排在一起，其余刚记下的排在最后。
+        rank = "avoid" if note.usage == "avoid" else "fresh"
+        if rank == "avoid" or not echoed(note.text, req.bot_recent):
             text = note_line(note, now, cfg.stale_days, said_elsewhere(note.scope, req.scope))
-            rows.append((f"- [刚记下] {text}", (note.id,), note.id))
+            rows.append((f"- [刚记下] {text}", (note.id,), f"{note.id}#{rank}"))
+    priority = {name: index for index, name in enumerate(("brief", *PRIORITY["person"], "fresh"))}
+    rows.sort(key=lambda row: priority[row[2].rsplit("#", 1)[-1]])
     # 他说过、日子还没到的事紧跟简介：页面还没写进去或预算不够时也不漏掉。和写着日子的同一件事（页面上
     # 带日子的行、别处记的话头）以后说的为准：那几行说得更晚，这件就不列；这件说得更晚（改了时间、页面
     # 还没重写），就换掉那几行。不带日子的行、简介和别主动提的行不受影响
@@ -331,7 +345,7 @@ def _group_block(
                 )
             )
         for section, text, line in page_lines(
-            page, notes, now=now, stale_days=cfg.stale_days, order=_GROUP_ORDER
+            page, notes, now=now, stale_days=cfg.stale_days, order=PRIORITY["group"]
         ):
             wanted = [i for i in line.note_ids if notes[i].kind in kinds]
             if len(wanted) != len(line.note_ids):
@@ -357,6 +371,40 @@ def _group_block(
     return _pick_page_rows((row for _, row in rows), notes, header, cfg.group_budget)
 
 
+def _others_block(
+    store: MemoryStore, cfg: MemoryConfig, req: _Request, notes: Mapping[str, Note], now: float
+) -> _Picked:
+    """这段对话里另外几个人在这个群的页面：先每人一句简介，再各人别主动提的事，再各人稳定的事。
+
+    按给的先后取前 ``_MAX_OTHERS`` 个有页面的人。
+    """
+
+    if not is_group_scope(req.scope) or cfg.others_budget <= 0:
+        return _Picked()
+    tiers: dict[str, list[_PageRow]] = {"brief": [], "avoid": [], "stable": []}
+    pages                            = [
+        (name, page)
+        for user_id, name in req.others
+        if (
+            page := live_page(store.page(req.scope, person_subject(user_id)), notes, req.scope, now)
+        )
+    ]
+    for name, page in pages[:_MAX_OTHERS]:
+        who = name or next(iter(page.names), "有人")
+        ref = f"page:{req.scope}:{page.subject}"
+        if page.brief:
+            text = brief_text(page, notes, now, cfg.stale_days)
+            tiers["brief"].append((f"- {who}：{text}", page.brief_note_ids, f"{ref}#brief"))
+        for section, text, line in page_lines(
+            page, notes, now=now, stale_days=cfg.stale_days, order=("avoid", "stable")
+        ):
+            row = (f"- {who}：{text.removeprefix('- ')}", line.note_ids, f"{ref}#{section}")
+            tiers[section].append(row)
+    rows   = [row for tier in tiers.values() for row in tier]
+    header = "这段对话里另外几个人（你记得的）："
+    return _pick_page_rows(rows, notes, header, cfg.others_budget)
+
+
 def _hits_block(
     store: MemoryStore,
     cfg: MemoryConfig,
@@ -380,10 +428,11 @@ def _hits_block(
     }
     rows: list[tuple[float, _PageRow]] = []
     for note in notes.values():
-        if note.id in shown or note.subject == subject or not note.is_active(now):
+        if note.id in shown or not note.is_active(now):
             continue
         if note.kind in SELF_KINDS or note.kind in {
             "person.loop",
+            "work.task",
             "episode",
             "self.diary",
             "world.learning",
@@ -395,7 +444,8 @@ def _hits_block(
             score += 10
         if score >= _MIN_HIT_OVERLAP:
             prefix = f"{name}：" if name and note.kind.startswith("person") else ""
-            line   = f"- {prefix}{note_line(note, now, cfg.stale_days)}"
+            where  = said_elsewhere(note.scope, req.scope)
+            line   = f"- {prefix}{note_line(note, now, cfg.stale_days, where)}"
             rows.append((score, (line, (note.id,), note.id)))
     for event in store.events.after(req.scope, store.scope_state(req.scope)["watermark"]):
         if not event_visible(event, req.scope) or now - event.ts > _EVENT_HIT_DAYS * DAY:
@@ -425,7 +475,7 @@ def _self_page_block(
     if page.brief:
         rows.append((brief_text(page, notes, now, cfg.stale_days), page.brief_note_ids, False))
     for section, text, line in page_lines(
-        page, notes, now=now, stale_days=cfg.stale_days, order=SELF_SECTIONS
+        page, notes, now=now, stale_days=cfg.stale_days, order=PRIORITY["self"]
     ):
         if section != "stories" and echoed(line.text, req.bot_recent):
             continue
@@ -601,11 +651,13 @@ def recall(
     picked["speaker"] = _person_block(store, cfg, req, notes, moment, task, zone)
     picked["group"]   = _group_block(store, cfg, req, notes, moment, task)
     if not task and req.purpose == "reply":
-        shown          = {note.id for block in picked.values() for note in block.notes}
-        picked["hits"] = _hits_block(store, cfg, req, notes, moment, shown)
+        picked["others"] = _others_block(store, cfg, req, notes, moment)
+        shown            = {note.id for block in picked.values() for note in block.notes}
+        picked["hits"]   = _hits_block(store, cfg, req, notes, moment, shown)
     for name, block in picked.items():
         blocks[name] = "\n".join(block.lines)
-    result["used"] = list(dict.fromkeys(ref for block in picked.values() for ref in block.refs))
-    used           = {note.id: note for block in picked.values() for note in block.notes}
-    store.mark_used(used.values(), moment)
+    result["used"]     = list(dict.fromkeys(ref for block in picked.values() for ref in block.refs))
+    result["note_ids"] = list(
+        dict.fromkeys(note.id for block in picked.values() for note in block.notes)
+    )
     return result

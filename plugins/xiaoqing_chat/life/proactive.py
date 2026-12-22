@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -26,7 +28,7 @@ from core.sdk.address import (
 from core.sdk.ai import AIError
 from core.sdk.delivery import ScheduledDelivery
 from core.sdk.interfaces import DeliveryTarget
-from core.sdk.persona import SCOPE_CHAT, parse_clock
+from core.sdk.persona import DAY_MINUTES, SCOPE_CHAT, day_key, parse_clock
 from core.sdk.plugin_base import image, segments
 from core.sdk.public_errors import log_public_error
 from core.shared.lifecycle import to_thread_owned
@@ -49,12 +51,12 @@ from ..media.marker_resolver import (
 )
 from ..media.models import SUPPORTED_IMAGE_SUFFIXES
 from ..memory import client as memory_client
-from ..memory.memory import is_conversation_reply
+from ..memory.memory import is_conversation_reply, is_own_reply
 from ..message_parts import build_text_message_parts, render_stored_message
 from ..post_reply_tasks import spawn_life_extraction
 from ..runtime_state import allocate_local_id, bound_state
 from ..store_base import get_profile_generation, session_is_current
-from .daily_life import day_key, today_block
+from .daily_life import pursuits_block, today_block
 from .online import fetch_share_candidates
 from .proactive_state import RHYTHM_DAYS, RHYTHM_HOURS, ProactiveRecord
 from .push_log import look_at_images
@@ -83,8 +85,12 @@ _RHYTHM_CELLS = RHYTHM_DAYS * RHYTHM_HOURS
 # 的会话、收拢结果和返回；超过 Core 的时限，这次交出的消息全部丢掉
 _RUN_SHARE = 5 / 6
 # Core 对聊天插件不限时（执行时限设为 0）时，一次检查最多用多久（秒）：一个会话起草通常用不了
-# 这么久，再长就是卡住了；也短于 20 分钟一次的检查间隔
+# 这么久，再长就是卡住了；也短于 5 分钟一次的检查间隔
 _UNLIMITED_RUN_SECONDS = 240.0
+# 群里要安静多久才开口：每天每个群每一次在 ``min_group_idle_minutes`` 的这个倍数范围里抽一个
+_IDLE_DRIFT = (0.7, 1.5)
+# 活跃时段的起点每天每个会话比 ``active_hours_start`` 晚几分钟，在这些数里抽一个（5 分钟一次的检查间隔的整数倍）
+_START_DRIFT = range(0, 31, 5)
 # Core 按名字到入口模块（main.py）里找的发前确认和结算（见 ``ScheduledDelivery``）
 _CONFIRM_ENTRY = "confirm_delivery"
 _SETTLE_ENTRY  = "settle_delivery"
@@ -108,8 +114,9 @@ _DRAFT_INSTRUCTION = f"""这不是有人在跟你说话，是你自己想在群�
 {MEME_MOOD_RULE}
 只输出一个 JSON 对象：{{"decision":"send","text":"要发的话","life_ref":说的是上网看到的事里的第几件（不是就省略）,"offer_refs":[说到的插件递来的事的编号]（没说到就省略）,"meme_mood":"表情包的情绪"（不配就省略）}} 或 {{"decision":"skip","reason":"一句话原因"}}"""
 
-_TODAY_HEADER  = "今天你身上发生的小事（你自己的生活；括号里是这件事的细节）："
-_NOTICE_HEADER = (
+_TODAY_HEADER    = "今天你身上发生的小事（你自己的生活；括号里是这件事的细节）："
+_PURSUITS_HEADER = "你手头挂着的事（断断续续在做、在拖的，各自现在的进展）："
+_NOTICE_HEADER   = (
     "群里刚推送的内容（别的插件用你的账号发的，群友都看得到，还没人聊过；"
     "“配图里看到的”是那张图上的东西）："
 )
@@ -120,13 +127,22 @@ _OFFER_HEADER = (
 )
 
 
-def within_active_hours(start: str, end: str, minute_of_day: int) -> bool:
-    low, high = parse_clock(start), parse_clock(end)
+def start_drift(day: str, chat_id: str) -> int:
+    """这个会话这一天的活跃起点比 ``active_hours_start`` 晚几分钟：同一天同一个会话是同一个数，换一天、换个
+    会话就不一样，每天的第一条不会都卡在同一个钟点。"""
+
+    return random.Random(f"{day} {chat_id} start").choice(_START_DRIFT)
+
+
+def within_active_hours(cfg: Any, chat_id: str, moment: datetime) -> bool:
+    """此刻在不在这个会话今天的活跃时段里（起点带着当天的浮动）；起止相同是全天。"""
+
+    low, high = parse_clock(cfg.active_hours_start), parse_clock(cfg.active_hours_end)
     if low == high:
         return True
-    if low < high:
-        return low <= minute_of_day < high
-    return minute_of_day >= low or minute_of_day < high
+    low += start_drift(day_key(moment), chat_id)
+    minute = moment.hour * 60 + moment.minute
+    return (minute - low) % DAY_MINUTES < (high - low) % DAY_MINUTES
 
 
 async def push_notices(
@@ -140,7 +156,7 @@ async def push_notices(
 ) -> list[str]:
     """她还没接过话的推送（最近几小时、最后几条）：全文，有配图时连同图里看得到的东西。"""
 
-    spoke_at = max((m.ts for m in history if is_conversation_reply(m)), default=0.0)
+    spoke_at = max((m.ts for m in history if is_own_reply(m)), default=0.0)
     pushes = await asyncio.to_thread(
         state.push_log.since, chat_id, max(spoke_at, now - _NOTICE_WINDOW_SECONDS)
     )
@@ -223,7 +239,11 @@ async def ledger_context(context: Any, chat_id: str) -> tuple[bool, str]:
         or {}
     )
     summary = str(result.get("summary") or "").strip()
-    block   = f"你从其他插件了解到的对方此刻状态：\n{summary}" if summary else ""
+    block   = (
+        f"你从其他插件了解到的对方此刻状态（列出的日程设了提醒的，到点插件会自己通知他）：\n{summary}"
+        if summary
+        else ""
+    )
     return result.get("busy_now") is True, block
 
 
@@ -352,6 +372,29 @@ def usual_hours(rhythm: Sequence[Sequence[int]]) -> list[int]:
     ]
 
 
+def own_life_blocks(runtime: Any, state: Any, now: float) -> list[str]:
+    """她自己今天已经发生的小事和手头的事（没有的不列），群聊和私聊起草共用。"""
+
+    moment = local_datetime(now)
+    blocks = [
+        today_block(state.daily_life.get(day_key(moment)), moment, header=_TODAY_HEADER)
+        if runtime.cfg.life.enable_daily_life
+        else "",
+        pursuits_block(
+            state.daily_life.pursuits(runtime.cfg.personality.card.pursuits, moment),
+            header=_PURSUITS_HEADER,
+        ),
+    ]
+    return [block for block in blocks if block]
+
+
+def idle_needed(base_minutes: float, day: str, chat_id: str, spoken: int) -> float:
+    """这个群今天第 ``spoken + 1`` 次开口前要安静多少分钟：在配置的基准上下浮动，同一天同一个群同一次
+    算出来是同一个数。"""
+
+    return base_minutes * random.Random(f"{day} {chat_id} {spoken}").uniform(*_IDLE_DRIFT)
+
+
 def _materials(*, now: float, idle_minutes: int, sections: Sequence[str], dialogue: str) -> str:
     """单次起草使用的全部材料：此刻、她手里的各段东西（空的略过）、最近的群聊。"""
 
@@ -388,6 +431,8 @@ class Outgoing:
     watch_request: str = ""
     # 随文字一起发的本地图片（draft_image）；为空时只发文字
     image_path: str = ""
+    # 起草时从统一记忆取用的笔记：送达后记一次使用
+    recalled_notes: tuple[str, ...] = ()
     # 这条消息自己的编号：占预算的确认时按它记下正要发，结算时按它放开
     key      : str = field(default_factory=lambda: uuid.uuid4().hex)
     recipient: str = ""
@@ -454,16 +499,13 @@ async def confirm_delivery(
     token   = str(claim.get("token") or "") if claim else ""
     cfg     = load_runtime(context).cfg
     now     = time.time()
-    moment  = local_datetime(now)
     if not (
         cfg.enable_smalltalk
         and (cfg.life.enable_watch_requests if out.watch_request else cfg.proactive.enabled)
     ):
         reason = "switched_off"
     elif not out.watch_request and not within_active_hours(
-        cfg.proactive.active_hours_start,
-        cfg.proactive.active_hours_end,
-        moment.hour * 60 + moment.minute,
+        cfg.proactive, out.chat_id, local_datetime(now)
     ):
         reason = "outside_active_hours"
     elif group_contact and out.chat_id not in _target_groups(context, cfg.proactive.group_ids):
@@ -597,6 +639,14 @@ async def settle_delivery(
             bot_name = bot_name,
             ops      = [{"op": "update", "id": out.asked_loop, "data": asked}],
         )
+    if out.recalled_notes:
+        await memory_client.push_pending(
+            context,
+            state,
+            out.chat_id,
+            bot_name = bot_name,
+            ops      = [memory_client.use_op(out.recalled_notes)],
+        )
     if out.offered:
         return
     history = list(await state.memory_store.get_recent_async(out.chat_id, max_items=DIALOGUE_ITEMS))
@@ -718,8 +768,12 @@ async def _consider_group(
     """一个群这一次能不能开口、说什么；``ledger_on`` 是这个群的账本开没开（开着才有递来的素材）。"""
 
     cfg    = runtime.cfg.proactive
+    moment = local_datetime(now)
+    if not within_active_hours(cfg, chat_id, moment):
+        log_skip(chat_id, "outside_active_hours")
+        return None
     record = state.proactive_state.get(chat_id)
-    today  = day_key(local_datetime(now))
+    today  = day_key(moment)
     if record.count_on(today) >= cfg.max_per_group_per_day:
         log_skip(chat_id, "daily_cap")
         return None
@@ -737,16 +791,17 @@ async def _consider_group(
         return None
     last = history[-1]
     idle = now - last.ts
-    if idle < cfg.min_group_idle_minutes * 60.0:
+    if idle < idle_needed(cfg.min_group_idle_minutes, today, chat_id, record.count_on(today)) * 60:
         log_skip(chat_id, "not_idle", idle_minutes=idle / 60)
         return None
     last_human = next((message.ts for message in reversed(history) if message.role == "user"), 0.0)
-    if not last_human or now - last_human > cfg.max_group_dormant_hours * 3600.0:
+    # 活跃起点晚了几分钟，沉寂的期限也放宽几分钟：原本赶得上的早晨不会因为起点浮动变成来不及
+    dormant = cfg.max_group_dormant_hours * 3600.0 + start_drift(today, chat_id) * 60.0
+    if not last_human or now - last_human > dormant:
         log_skip(chat_id, "dormant")
         return None
     history = history[-_HISTORY_ITEMS:]
-    # Agent 交付也算自己的末句；通用聊天轮次和推送材料分类保持各自语义。
-    if last.role == "assistant" and last.source_plugin in memory_client.OWN_SOURCES:
+    if is_own_reply(last):
         # 最后一句是她自己说的，没人接；再开口就成了自言自语。
         log_skip(chat_id, "own_last_word")
         return None
@@ -757,7 +812,6 @@ async def _consider_group(
 
     bot_name = configured_bot_name(context)
     life     = runtime.cfg.life
-    moment   = local_datetime(now)
     recalled = await memory_client.recall(
         context,
         purpose    = "proactive",
@@ -776,9 +830,7 @@ async def _consider_group(
         # 可以说的事
         share_block([c["line"] for c in candidates], group=True) if candidates else "",
         offer_block(offers, who="这个群", now=now) if offers else "",
-        today_block(state.daily_life.get(day_key(moment)), moment, header=_TODAY_HEADER)
-        if life.enable_daily_life
-        else "",
+        *own_life_blocks(runtime, state, now),
         _NOTICE_HEADER + "\n" + "\n".join(notices) if notices else "",
         # 说的时候要对得上的：此刻的作息、她自己说过的事、这个群的情况、前几次说过什么
         life_text,
@@ -811,6 +863,7 @@ async def _consider_group(
         offers,
         _DRAFT_INSTRUCTION,
         material,
+        recalled_notes=recalled.note_ids,
     )
 
 
@@ -827,6 +880,7 @@ async def draft_contact(
     instruction: str,
     material: str,
     *,
+    recalled_notes: Sequence[str],
     due_loop: str = "",
 ) -> ScheduledDelivery | None:
     secrets = ai_route_context(context, chat_id=chat_id)
@@ -858,11 +912,12 @@ async def draft_contact(
         offers          = tuple((str(offer["id"]), str(offer["title"])) for offer in used),
         offered         = bool(offers),
         # 群里开口本身不看账本；带着账本素材起草的，发之前账本还得开着
-        ledger     = private or bool(offers),
-        budget     = private,
-        quiet      = private,
-        asked_loop = due_loop if draft_data.get("due_ref") is True else "",
-        image_path = await draft_image(context, runtime, chat_id, draft_data, used),
+        ledger         = private or bool(offers),
+        budget         = private,
+        quiet          = private,
+        asked_loop     = due_loop if draft_data.get("due_ref") is True else "",
+        image_path     = await draft_image(context, runtime, chat_id, draft_data, used),
+        recalled_notes = tuple(recalled_notes),
     )
     return outgoing_delivery(out, segments(draft))
 
@@ -929,20 +984,13 @@ async def run_proactive(
     people = sorted(scope for scope in on if is_private_scope(scope))
     state.proactive_state.count_rhythm(on)
 
-    # 群聊遵守安静时段；私聊普通检查另看作息，高优唤醒可在忙时发。
+    # 她睡着时都不开口，各会话再各看自己的活跃时段；私聊普通检查另看作息，高优唤醒可在忙时发。
     urgent_run = only is not None
-    moment     = local_datetime(now)
-    slot       = runtime.cfg.personality.card.slot_at(moment)
-    speaking   = False
-    if not within_active_hours(
-        cfg.active_hours_start, cfg.active_hours_end, moment.hour * 60 + moment.minute
-    ):
-        log_skip(None, "outside_active_hours")
-    elif slot is not None and slot.availability == "asleep":
+    slot       = runtime.cfg.personality.card.slot_at(local_datetime(now))
+    speaking   = slot is None or slot.availability != "asleep"
+    if not speaking:
         log_skip(None, "asleep")
-    else:
-        speaking = True
-    if speaking and not groups and not urgent_run:
+    elif not groups and not urgent_run:
         log_skip(None, "no_target_group")
     private   = speaking and (urgent_run or slot is None or slot.availability == "free")
     life_text = state_text(slot) if runtime.cfg.life.enable_schedule_state else ""

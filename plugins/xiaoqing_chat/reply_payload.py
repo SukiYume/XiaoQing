@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from core.sdk.plugin_base import emoji, image, segments, sticker
 
-from .llm.postprocess import LONG_BUBBLE_CHARS, split_chat_reply
+from .llm.postprocess import drop_lone_full_stops, split_chat_reply
 from .media_registry import MEDIA_PLACEHOLDER_RE, rebuild_message_content
 from .message_parts import parts_to_template_and_media
 from .runtime_state import reply_stale_reason
@@ -16,9 +15,6 @@ from .store_base import session_is_current
 
 if TYPE_CHECKING:
     from .chat_runtime import HandlerContext
-
-# 聊天气泡行尾的单个句号像公文；省略号、连用标点和代码块保持原样。讲解、文稿这类长气泡的标点不动。
-_LONE_FULL_STOP_RE = re.compile(r"(?<![。.…])。$", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -74,10 +70,8 @@ def build_reply_payload_from_parts(reply_parts) -> ReplyPayload:
     batch_parts     : list[list[dict[str, object]]] = []
     consumed_indexes: set[int]                      = set()
     for part in split_chat_reply(template):
-        if not part.lstrip().startswith("```") and len(part) <= LONG_BUBBLE_CHARS:
-            part = _LONE_FULL_STOP_RE.sub("", part)
         batch_segments, batch_indexes, structured_parts = _build_batch_segments(
-            part, media_sequence
+            drop_lone_full_stops(part), media_sequence
         )
         if batch_segments:
             outbound_batches.append(batch_segments)
@@ -130,6 +124,8 @@ class SmalltalkTurn:
     watch_told: tuple[str, ...] = ()
     # 这一轮提示过的未完话头 (话头, 模式)，投递后结算。
     open_loop: tuple[Any, str] | None = None
+    # 这一轮从统一记忆取用的笔记，投递后记一次使用；回复没发出去就不记。
+    recalled_notes: tuple[str, ...] = ()
     # 本轮生成、修正与发送前等待的耗时，随 smalltalk.done 记录。
     timings: dict[str, Any] = field(default_factory=dict)
 

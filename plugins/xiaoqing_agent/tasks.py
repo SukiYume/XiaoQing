@@ -7,7 +7,7 @@ import json
 import logging
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
@@ -18,6 +18,7 @@ from core.sdk.plugin_base import atomic_write_text
 from core.shared.atomic_store import keyed_path_lock
 from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent
+from core.shared.text import redact
 
 from .receipts import HeldReceipt
 
@@ -150,9 +151,11 @@ class AgentTask:
     # 同一会话里上一轮的任务 ID（这次接在它后面）；分流选定的服务。
     continues: str             = ""
     plugins  : tuple[str, ...] = ()
-    # 聊天插件交来的人设卡（一个办事会话里不变）和她最近的近况（每轮不同），只用于写回复，不写入任务记录。
+    # 聊天插件交来的人设卡（一个办事会话里不变）、她最近的近况和这一轮回复的提醒（每轮不同：她最近
+    # 反复用的说法，该配表情时还有标记的写法和候选），只用于写回复，不写入任务记录。
     persona    : str = field(default="", repr=False)
     recent_self: str = field(default="", repr=False)
+    style_note : str = field(default="", repr=False)
     # 任务开始时发起人是不是 Bot 管理员：决定占哪份名额、提示词怎么写；本机工具另由 Core 每次复核。
     admin: bool = False
     # 定时任务到点时的运行（没有人在场）；当面交代的任务为 None。
@@ -327,6 +330,29 @@ class TaskStore:
                 if record["task_id"] == task_id:
                     record["delivery"] = delivery
             self._write(path, records)
+
+        await run_locked(self._lock, path, update)
+
+    async def redact(self, chat_key: str, secrets: Collection[str]) -> None:
+        """把这个会话已存的任务记录和它们的执行记录里出现的这些凭据隐去：他可能在更早的一轮里就说过。"""
+
+        path = self._path(chat_key)
+
+        def update() -> None:
+            records = self._read(path)
+            hidden  = redact(records, secrets)
+            if hidden != records:
+                self._write(path, hidden)
+            for record in records:
+                transcript = self.transcript_root / f"{record['task_id']}.json"
+                try:
+                    saved = json.loads(transcript.read_text(encoding="utf-8"))
+                except FileNotFoundError:
+                    continue
+                cleaned = redact(saved, secrets)
+                if cleaned != saved:
+                    text = json.dumps(cleaned, ensure_ascii=False, indent=1) + "\n"
+                    atomic_write_text(transcript, text)
 
         await run_locked(self._lock, path, update)
 

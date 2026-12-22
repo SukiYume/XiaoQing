@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -23,11 +25,13 @@ from plugins.xiaoqing_chat.media.models import RenderedMedia
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
 from plugins.xiaoqing_chat.message_parts import render_stored_message
 from plugins.xiaoqing_chat.runtime_state import bound_state, get_state
+from plugins.xiaoqing_memory.model import Note, Page, PageLine
 from tests.helpers import group_scope, private_scope
 from tests.helpers.plugin_manager_test_support import shipped_commands
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_CLOSED,
     GROUP_GATE_OPEN,
+    MemoryHarness,
     ScriptedChatModel,
     ack_reply_delivery,
     chat_message_event,
@@ -235,6 +239,8 @@ async def test_group_turns_addressed_to_her_get_a_direct_reply(
 ):
     result, model = await _run_group_turn(mock_context, sample_group_event, text, entry)
     assert len(model.calls_of("reply")) == 1
+    user_prompt = model.calls_of("reply")[0].messages[-1]["content"]
+    assert f"：{text}\n\n" in user_prompt
     assert result == [{"type": "text", "data": {"text": "接话内容"}}]
 
 
@@ -309,12 +315,17 @@ async def test_a_group_line_she_decides_not_to_take_up_gets_no_reply(
     )
     await settle_chat_background(mock_context, model)
     assert len(model.calls_of("reply")) == 1
+    user_prompt = model.calls_of("reply")[0].messages[-1]["content"]
+    assert "这句没在叫你，你在旁边听到了：\n现在" in user_prompt
+    assert "：周六几点集合来着\n\n" in user_prompt
     recorded = bound_state(mock_context).memory_store.get(group_scope(67890))
     assert [render_stored_message(message) for message in recorded] == ["周六几点集合来着"]
 
 
-async def _run_group_turn(mock_context, sample_group_event, text: str, entry: str):
-    """在已有点名和回复的群聊里接收一条新消息。"""
+async def _run_group_turn(
+    mock_context, sample_group_event, text: str, entry: str, memory: Any = None
+):
+    """在已有点名和回复的群聊里接收一条新消息；``memory`` 是这一轮用的统一记忆服务。"""
 
     from plugins.xiaoqing_chat.handlers import handle_smalltalk
     from plugins.xiaoqing_chat.runtime_state import bound_state
@@ -322,6 +333,8 @@ async def _run_group_turn(mock_context, sample_group_event, text: str, entry: st
     chat_id = group_scope(67890)
     model = ScriptedChatModel(reply="接话内容")
     _group_chat_context(mock_context, model)
+    if memory is not None:
+        mock_context.capabilities = replace(mock_context.capabilities, memory=memory)
     state = bound_state(mock_context)
     now   = time.time()
     state.memory_store.append(
@@ -351,6 +364,46 @@ async def _run_group_turn(mock_context, sample_group_event, text: str, entry: st
         await ack_reply_delivery(result)
     await settle_chat_background(mock_context, model)
     return result, model
+
+
+async def test_a_group_reply_also_recalls_the_other_people_in_the_talk(
+    mock_context, sample_group_event, tmp_path
+):
+    """群里回话时，除了说话人，这段对话里其他人在这个群的简短页面也交给她。"""
+
+    chat_id = group_scope(67890)
+    harness = MemoryHarness(tmp_path)
+    now     = time.time()
+    harness.store.put_notes(
+        chat_id,
+        [
+            Note(
+                id          = "pet",
+                kind        = "person.fact",
+                scope       = chat_id,
+                subject     = "person:qq:2",
+                text        = "养了一只叫团子的仓鼠",
+                data        = {"name": "甲"},
+                created_at  = now,
+                observed_at = now,
+            )
+        ],
+    )
+    harness.store.put_page(
+        Page(
+            subject        = "person:qq:2",
+            scope          = chat_id,
+            brief          = "群里的甲",
+            brief_note_ids = ("pet",),
+            sections       = {"stable": (PageLine("养了一只叫团子的仓鼠", ("pet",)),)},
+        )
+    )
+
+    _result, model = await _run_group_turn(
+        mock_context, sample_group_event, "周末有空吗", "bot_at", harness.service(chat_id)
+    )
+
+    assert "团子" in model.calls_of("reply")[0].messages[-1]["content"]
 
 
 async def test_handle_provider_group_admin_switch_is_scoped_to_current_group(

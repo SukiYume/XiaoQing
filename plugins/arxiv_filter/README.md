@@ -36,6 +36,8 @@ python -m pip install ".[arxiv-ml]"
 
 `/arxiv` 也可以写成 `/论文`，`help` 可以写成 `帮助`，`feedback` 可以写成 `反馈`。判断也可以写 `relevant` 或 `irrelevant`。`/help arxiv_filter` 列出子命令，`/help arxiv feedback` 显示反馈命令的用法和正确、错误示例，`/arxiv` 本身的示例用 `/help json arxiv_filter` 查看。
 
+`/arxiv` 在命令目录中声明为查询（`read`）：它读取列表、筛选并回到当前会话，不改动任何人的反馈，当天再发一次得到同一份列表。`/arxiv feedback` 声明为写入（`write`）。小青 Agent 的定时任务到点、没有人在场时，`/arxiv` 直接执行；`/arxiv feedback` 在私聊里排的任务等你点头，群里排的任务不执行，规则见 [XiaoQing Agent 的定时任务](../xiaoqing_agent/README.md#定时任务)。
+
 ---
 
 ## 源列表与 Codex 摘要

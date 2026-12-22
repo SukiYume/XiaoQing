@@ -174,7 +174,7 @@ async def test_repeats_touch_and_changes_supersede_with_new_wording_and_usage(st
 
 
 @pytest.mark.unit
-async def test_page_rewrite_validates_citations_and_limits(store):
+async def test_page_rewrite_validates_citations_and_trims_to_the_limit(store):
     _seed(store, [((ALI, "阿梨"), "我养了只猫叫豆包"), ((ALI, "阿梨"), "我是数学系大三的")])
 
     def good_page(ids):
@@ -219,7 +219,7 @@ async def test_page_rewrite_validates_citations_and_limits(store):
     page = store.page(GROUP, f"person:qq:{ALI}")
     assert page.brief == "数学系大三，养猫" and len(page.sections["stable"]) == 2
     notes = list(store.notes(GROUP).values())
-    # 没有出处的行、超长的页面：整页作废。
+    # 没有出处的行：整页作废。
     uncited = json.dumps(
         {"brief": "", "sections": {"stable": [{"text": "喜欢喝奶茶", "notes": []}]}}
     )
@@ -229,19 +229,45 @@ async def test_page_rewrite_validates_citations_and_limits(store):
         )[1]
         == "uncited_line"
     )
-    lines = PAGE_LIMITS["person"] // 120 + 1
-    long  = json.dumps(
-        {
-            "brief"   : "",
-            "sections": {"stable": [{"text": "很" * 120, "notes": [notes[0].id]}] * lines},
-        }
+
+
+@pytest.mark.unit
+def test_page_over_the_limit_drops_its_least_important_oldest_lines():
+    """模型写的页面超出字数上限时删行到放得下：别主动提的和办事习惯留着，先删“最近在忙”里最久没说起的。"""
+
+    subject = f"person:qq:{ALI}"
+    busy    = [
+        Note(
+            f"busy{day}", "person.fact", GROUP, subject, f"第{day}天在忙的事", observed_at=T0 + day
+        )
+        for day in range(8)
+    ]
+    hush = busy[0].with_changes(id="hush", text="挂科的事别提", usage="avoid", observed_at=T0 - 90)
+    habit = busy[0].with_changes(id="habit", kind="person.pref", text="记账默认走微信")
+    written = {
+        "brief"   : "",
+        "sections": {
+            "avoid"  : [{"text": hush.text, "notes": ["hush"]}],
+            "errands": [{"text": habit.text, "notes": ["habit"]}],
+            # 模型把新的写在前面；该删哪行看依据是哪天说的，不看写在第几行。
+            "recent": [
+                {"text": f"{day}" * 120, "notes": [f"busy{day}"]} for day in reversed(range(8))
+            ],
+        },
+    }
+    page, reason = pages_mod.parse_page(
+        json.dumps(written),
+        subject = subject,
+        scope   = GROUP,
+        notes   = [*busy, hush, habit],
+        old     = None,
+        now     = T0 + 10,
     )
-    assert (
-        pages_mod.parse_page(
-            long, subject=page.subject, scope=GROUP, notes=notes, old=page, now=T0
-        )[1]
-        == "over_limit"
-    )
+    assert page is not None and reason == "" and page.char_count() <= PAGE_LIMITS["person"]
+    assert page.sections["avoid"] and page.sections["errands"]
+    assert [line.note_ids for line in page.sections["recent"]] == [
+        (f"busy{day}",) for day in reversed(range(1, 8))
+    ]
 
 
 @pytest.mark.unit
@@ -469,8 +495,15 @@ async def test_budget_is_reserved_before_calls_and_failures_keep_watermark(store
 
 
 @pytest.mark.unit
-async def test_facts_learned_while_doing_an_errand_stay_facts(store):
+async def test_errands_teach_his_own_words_and_the_habit_follows_him_into_private(store):
+    """从办事里记的是发起人自己说的话：办理结果给模型看、不能当出处，她的回复不给；请求在聊天里
+    已经有时不再抄一遍。群里办事时他说的习惯，回到和他的私聊里也记得。"""
+
     request = "订了周五去成都的高铁，以后行程按时间排序"
+    result  = "办成了；/trip add 周五 成都 --group 车次"
+    record(
+        store, chat_user(GROUP), GROUP, events=[user_event(request, ALI, "阿梨", "m1")], now=T0 + 5
+    )
     record(
         store,
         agent_user(GROUP),
@@ -483,34 +516,22 @@ async def test_facts_learned_while_doing_an_errand_stay_facts(store):
                 "t1",
                 task_id = "t1",
                 request = request,
+                result  = result,
             )
         ],
         now=T0 + 10,
     )
+
+    def learned(text: str, source: str, quote: str, kind: str = "person.pref") -> dict:
+        return {"kind": kind, "about": f"qq:{ALI}", "text": text, "source": source, "quote": quote}
+
     model = FakeModel(
         {
             "notes": [
-                {
-                    "kind"  : "person.fact",
-                    "about" : f"qq:{ALI}",
-                    "text"  : "周五去成都",
-                    "source": "e1",
-                    "quote" : "订了周五去成都的高铁",
-                },
-                {
-                    "kind"  : "person.pref",
-                    "about" : f"qq:{ALI}",
-                    "text"  : "行程按时间排序",
-                    "source": "e1",
-                    "quote" : "以后行程按时间排序",
-                },
-                {
-                    "kind"  : "person.pref",
-                    "about" : f"qq:{ALI}",
-                    "text"  : "按车次分组",
-                    "source": "e1",
-                    "quote" : "默认按车次分组",
-                },
+                learned("周五去成都", "e1", "订了周五去成都的高铁", "person.fact"),
+                learned("行程按时间排序", "e2", "以后行程按时间排序"),
+                learned("按车次分组", "e2", "默认按车次分组"),
+                learned("行程按车次归类", "e2", "--group 车次"),
             ]
         }
     )
@@ -518,7 +539,21 @@ async def test_facts_learned_while_doing_an_errand_stay_facts(store):
     kinds = {note.text: note.kind for note in store.notes(GROUP).values()}
     assert kinds["周五去成都"] == "person.fact"
     assert kinds["行程按时间排序"] == "person.pref"
-    assert "按车次分组" not in kinds
+    assert "按车次分组" not in kinds and "行程按车次归类" not in kinds
+    shown = model.calls[0][1]["content"]
+    assert shown.count(request) == 1 and result in shown and "默认按车次分组" not in shown
+
+    payload = {"purpose": "reply", "speaker": {"user_id": ALI, "name": "阿梨"}, "text": "在吗"}
+    private = recall(
+        store,
+        CFG,
+        payload,
+        caller = "xiaoqing_chat",
+        scope  = private_scope(ALI),
+        zone   = ZONE,
+        now    = T0 + 7200,
+    )
+    assert "行程按时间排序（在群里说的）" in private["blocks"]["speaker"]
 
 
 class _HeldModel:

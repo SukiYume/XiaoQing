@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -42,6 +42,11 @@ class CommandCatalogNode:
     # None 表示没有声明。
     effect       : str | None = None
     list_in_agent: bool       = True
+    # 从第几个参数（空白分隔，从 1 数）起到行尾是凭据（密钥、Cookie、令牌）：替人执行它的调用方不把这一段
+    # 留在任何记录里。None 表示参数不带凭据。
+    secret_args: int | None = None
+    # 顶层快捷词：``/<快捷词> <参数>`` 等同于写出到这个节点的完整路径再接 ``<参数>``。根命令没有。
+    shortcuts: tuple[str, ...] = ()
 
     def walk(self) -> tuple[CommandCatalogNode, ...]:
         """按目录顺序展平自身及全部后代。"""
@@ -77,6 +82,8 @@ class CommandCatalogNode:
             "examples"        : list(self.examples),
             "invalid_examples": list(self.invalid_examples),
             "effect"          : self.effect,
+            "secret_args"     : self.secret_args,
+            "shortcuts"       : list(self.shortcuts),
             "subcommands"     : [child.to_dict() for child in self.children],
         }
 
@@ -92,6 +99,10 @@ def format_command_catalog(root: CommandCatalogNode, *, title: str) -> str:
         lines.append(f"{'  ' * (depth + 1)}{node.help_text}")
         if node.aliases:
             lines.append(f"{'  ' * (depth + 1)}别名: {', '.join(node.aliases)}")
+        if node.shortcuts:
+            lines.append(
+                f"{'  ' * (depth + 1)}快捷入口: {', '.join(f'/{word}' for word in node.shortcuts)}"
+            )
         if node.permission != "public" or node.contexts != ("private", "group"):
             context_label = "/".join(node.contexts)
             lines.append(f"{'  ' * (depth + 1)}权限: {node.permission}; 场景: {context_label}")
@@ -222,6 +233,8 @@ def build_command_catalog_node(
         children         = children,
         effect           = effect,
         list_in_agent    = command.get("list_in_agent", True),
+        secret_args      = command.get("secret_args"),
+        shortcuts        = tuple(str(value) for value in command.get("shortcuts", ())),
     )
 
 
@@ -245,6 +258,29 @@ def resolve_catalog_invocation(root: CommandCatalogNode, args: str) -> CommandIn
         remainders.append(remaining)
         current = child
     return CommandInvocation(root, tuple(chain), tuple(remainders))
+
+
+def resolve_command_text(
+    catalog: Iterable[CommandCatalogNode], text: str
+) -> CommandInvocation | None:
+    """按目录解析一条不带前缀的命令文本；第一个词不是任何入口时为 ``None``。
+
+    第一个词可以是根命令的名字或别名，也可以是某个节点的快捷词（都不分大小写）；快捷词解析到的节点和
+    写出完整路径时是同一个。
+    """
+
+    words = text.split(maxsplit=1)
+    if not words:
+        return None
+    word = words[0].casefold()
+    rest = words[1] if len(words) > 1 else ""
+    for root in catalog:
+        if word in (name.casefold() for name in (root.name, *root.aliases)):
+            return resolve_catalog_invocation(root, rest)
+        for node in root.walk():
+            if word in (shortcut.casefold() for shortcut in node.shortcuts):
+                return resolve_catalog_invocation(root, " ".join((*node.path[1:], rest)))
+    return None
 
 
 def get_context_command_root(
@@ -327,18 +363,28 @@ class CommandSpec:
             max_args_length = command.get("max_args_length"),
         )
 
+    def entry_words(self) -> Iterator[tuple[str, str]]:
+        """能唤起这条命令的每个顶层词，和用它时省掉的子命令路径：自己的触发词是空串，快捷词是到那个节点的路径。"""
+
+        for trigger in self.triggers:
+            yield trigger, ""
+        for node in self.catalog.walk():
+            for shortcut in node.shortcuts:
+                yield shortcut, " ".join(node.path[1:])
+
 
 class CommandRouter:
     def __init__(self) -> None:
-        self._lock                                                           = threading.Lock()
-        self._commands: list[CommandSpec]                                    = []
-        self._trigger_index: dict[str, list[tuple[CommandSpec, str]]] | None = None
+        self._lock                        = threading.Lock()
+        self._commands: list[CommandSpec] = []
+        # 首字符 → [(命令, 顶层词, 省掉的子命令路径)]
+        self._trigger_index: dict[str, list[tuple[CommandSpec, str, str]]] | None = None
 
     @staticmethod
     def _validate_unambiguous(commands: list[CommandSpec]) -> None:
         owners: dict[tuple[str, int], CommandSpec] = {}
         for spec in commands:
-            for trigger in spec.triggers:
+            for trigger, _path in spec.entry_words():
                 key      = (trigger, spec.priority)
                 previous = owners.get(key)
                 if previous is not None:
@@ -348,12 +394,12 @@ class CommandRouter:
                     )
                 owners[key] = spec
 
-    def _build_trigger_index(self) -> dict[str, list[tuple[CommandSpec, str]]]:
-        index: dict[str, list[tuple[CommandSpec, str]]] = {}
+    def _build_trigger_index(self) -> dict[str, list[tuple[CommandSpec, str, str]]]:
+        index: dict[str, list[tuple[CommandSpec, str, str]]] = {}
         for spec in self._commands:
-            for trigger in spec.triggers:
+            for trigger, path in spec.entry_words():
                 if trigger:
-                    index.setdefault(trigger[0], []).append((spec, trigger))
+                    index.setdefault(trigger[0], []).append((spec, trigger, path))
         for candidates in index.values():
             candidates.sort(key=lambda item: (item[0].priority, len(item[1])), reverse=True)
         return index
@@ -383,6 +429,8 @@ class CommandRouter:
         - trigger 必须是完整的词，不能是其他词的前缀
         - trigger 后面要么是空格（有参数），要么是字符串结束（无参数）
         - 例如：trigger "sh" 只匹配 "sh" 或 "sh arg"，不匹配 "showimg"
+
+        命中子命令的快捷词时，返回的参数前面补上到那个节点的路径，和用户写出完整路径时相同。
         """
         if not text:
             return None
@@ -391,11 +439,11 @@ class CommandRouter:
             if self._trigger_index is None:
                 self._trigger_index = self._build_trigger_index()
             candidates = self._trigger_index.get(text[0], ())
-        for spec, trigger in candidates:
+        for spec, trigger, path in candidates:
             if text.startswith(trigger):
                 remainder = text[len(trigger) :]
                 if not remainder or remainder[0].isspace():
-                    return spec, remainder.strip()
+                    return spec, f"{path} {remainder.strip()}".strip()
         return None
 
     def get_command_catalog(self) -> tuple[CommandCatalogNode, ...]:

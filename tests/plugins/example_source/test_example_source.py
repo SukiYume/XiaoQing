@@ -104,5 +104,10 @@ async def test_its_send_command_waits_for_the_owner_when_nobody_is_there(
             "example_source.relay.send",
         )
         assert _inbox(app, private_scope(FRIEND)) == [], "没人在场时没有递出去"
+
+        # 同一件事排在群里：到点不执行，也不记待批准项，等他本人在群里说。
+        commands = [f"/relay send {FRIEND} 周五交周报"]
+        assert await run_unattended_schedule(app, monkeypatch, ME, commands, group_id=20002) == held
+        assert _inbox(app, private_scope(FRIEND)) == []
     finally:
         await app.scheduler.shutdown_async()

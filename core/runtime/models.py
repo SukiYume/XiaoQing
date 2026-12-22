@@ -3,7 +3,15 @@
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictStr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from core.runtime.plugin_execution import PluginConcurrency
 from core.sdk.address import parse_owner_id
@@ -49,6 +57,8 @@ class _CommandManifest(BaseModel):
     invalid_examples: list[str] = Field(default_factory=list, max_length=16)
     effect          : CommandEffect | None              = None
     subcommands     : list["PluginCommandNodeManifest"] = []
+    # 从第几个参数（空白分隔，从 1 数）起到行尾是凭据；不带凭据的命令不写。
+    secret_args: int | None = Field(default=None, ge=1, strict=True)
 
     @field_validator("name")
     @classmethod
@@ -101,18 +111,20 @@ class PluginCommandNodeManifest(_CommandManifest):
     """一个可递归查询的用户命令节点，不包含处理器实现。"""
 
     aliases: list[str] = []
-    usage  : str
-    match  : Literal["prefix", "exact"] = "prefix"
+    # 顶层快捷词：``/<快捷词> <参数>`` 等同于写出到这个节点的完整路径再接 ``<参数>``。
+    shortcuts: list[str] = []
+    usage    : str
+    match    : Literal["prefix", "exact"] = "prefix"
     # 省略时继承父命令；Core 发布目录时会展开为最终有效值。
     permission: CommandPermission | None = None
 
-    @field_validator("aliases")
+    @field_validator("aliases", "shortcuts")
     @classmethod
-    def _validate_aliases(cls, values: list[str]) -> list[str]:
+    def _validate_words(cls, values: list[str], info: ValidationInfo) -> list[str]:
         for value in values:
-            _validate_command_token(value, description="command alias")
+            _validate_command_token(value, description=f"command {info.field_name}")
         if len({value.casefold() for value in values}) != len(values):
-            raise ValueError("command aliases must not contain duplicates")
+            raise ValueError(f"command {info.field_name} must not contain duplicates")
         return values
 
     @model_validator(mode="after")

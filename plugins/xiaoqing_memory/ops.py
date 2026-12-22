@@ -1,9 +1,13 @@
-"""``memory.record``：追加事件、提交笔记操作（新增、更新、结束），逐条核对后写入。
+"""``memory.record``：追加事件、提交笔记操作（新增、更新、结束、记一次使用），逐条核对后写入。
 
 核对都在本地完成：事件和笔记的类型必须是调用方能写的；引用的事件必须在这个范围里；她自己的
 近况和承诺必须出自她已经发出的话；未完话头的当事人必须在这段对话里说过话。不合格的条目进
 ``rejected``，其余照常写入。承诺说好的时刻只在承诺能维持的时长之内才记下，不合格时承诺照记、
-不带时刻。
+不带时刻。``use`` 操作给取用过的笔记记一次使用：只认调用方在这个范围里看得到的笔记。
+
+请求里的 ``redact`` 是要隐去的内容（比如误发进对话的密钥）：这个范围里已经存下的事件、笔记和页面里
+出现的先换成 ``core.shared.text.REDACTED``，这次一起提交的事件和操作也照样换掉；只有能往这个范围
+写事件的调用方可以带。
 """
 
 from __future__ import annotations
@@ -12,8 +16,11 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from core.shared.text import MIN_REDACT_CHARS, redact
+
 from .events import clean_event
 from .model import DAY, GLOBAL, SELF_KINDS, Event, Note, actor_id, new_note_id, text_limit
+from .recall import visible_notes
 from .scopes import (
     CHAT,
     EVENT_ORIGINS,
@@ -337,14 +344,27 @@ def apply_record(
     with store._lock:
         moment                         = time.time() if now is None else now
         rejected: list[dict[str, Any]] = []
-        raw_events                     = payload.get("events", ())
-        raw_ops                        = payload.get("ops", ())
+        secrets                        = payload.get("redact", [])
+        if (
+            not isinstance(secrets, list)
+            or any(not isinstance(item, str) or len(item) < MIN_REDACT_CHARS for item in secrets)
+            or (secrets and caller.name not in EVENT_WRITERS)
+        ):
+            return {"error": "bad_redact"}
+        raw_events = redact(payload.get("events", ()), secrets)
+        raw_ops    = redact(payload.get("ops", ()), secrets)
         if len(raw_ops) > _MAX_OPS or len(raw_events) > _MAX_EVENTS:
             return {"error": "batch_too_large"}
+        redacted = store.redact(scope, secrets) if secrets else 0
         seqs = _append_events(store, caller, scope, raw_events, moment, rejected, task_keep_days)
         ids: list[str | None] = []
         for index, op in enumerate(raw_ops):
             name = op.get("op")
+            if name == "use":
+                seen = visible_notes(store, scope)
+                store.mark_used((seen[i] for i in op.get("ids", ()) if i in seen), moment)
+                ids.append(None)
+                continue
             if name in ("update", "close"):
                 failure = _change(store, caller, scope, op, moment)
                 if failure:
@@ -387,7 +407,7 @@ def apply_record(
                 continue
             store.put_notes(note.scope, [note])
             ids.append(note.id)
-        return {"seqs": seqs, "ids": ids, "rejected": rejected}
+        return {"seqs": seqs, "ids": ids, "rejected": rejected, "redacted": redacted}
 
 
 def forget(store: MemoryStore, scope: str, target: str) -> int:

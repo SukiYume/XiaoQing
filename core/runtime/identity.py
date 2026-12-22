@@ -406,8 +406,11 @@ class AppIdentityService:
             group_role   = role,
         )
 
-    def issue_unattended_principal(self, user_id: PeerId, channel: str) -> PluginPrincipal:
-        """这个人自己的定时任务到点：没有入站消息，签发他在私聊里的主体，标着无人值守。
+    def issue_unattended_principal(
+        self, user_id: PeerId, channel: str, group_id: PeerId | None = None
+    ) -> PluginPrincipal:
+        """这个人自己的定时任务到点：没有入站消息，签发他在私聊里的主体，标着无人值守；
+        群里排的任务给 ``group_id``，签发他在那个群里的主体（没有入站消息，群角色未知）。
 
         Bot 管理员身份按此刻的配置判断，和他此刻亲自发消息时一样，不沿用排任务时的身份。
         """
@@ -415,9 +418,10 @@ class AppIdentityService:
         return self.issue(
             kind         = "user",
             user_id      = user_id,
+            group_id     = group_id,
             channel_id   = channel,
             is_bot_admin = self.is_admin(user_id, channel),
-            is_private   = True,
+            is_private   = group_id is None,
             unattended   = True,
         )
 

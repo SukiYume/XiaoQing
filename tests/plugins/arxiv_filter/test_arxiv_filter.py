@@ -8,6 +8,7 @@ import pytest
 
 from core.sdk.interfaces import DeliveryTarget, PluginCapabilities, PluginPrincipal
 from core.sdk.message import PluginRequest
+from core.sdk.router import resolve_catalog_invocation
 from tests.helpers import group_scope, private_scope
 from tests.helpers.arxiv_filter_test_support import (
     ArxivWorld,
@@ -269,9 +270,14 @@ async def test_feedback_reranks_only_its_own_ledger(mock_context, tmp_path, monk
     harness = CompanionHarness(tmp_path, group_scope(GROUP), private_scope(ME))
     event   = {"user_id": ME, "message_type": "private"}
 
-    # 私聊里看过今天的列表，标第 2 篇相关、第 3 篇不相关；agent 代办时原话由 Core 交来
+    # 私聊里看过今天的列表，标第 2 篇相关、第 3 篇不相关；agent 代办时原话由 Core 交来。
+    # 看列表声明为查询，不留下反馈；记反馈声明为写入。
+    root = mock_context.get_command_catalog()[0]
+    assert resolve_catalog_invocation(root, "").node.effect == "read"
+    assert resolve_catalog_invocation(root, "feedback 2 相关").node.effect == "write"
     mock_context.principal = PluginPrincipal(kind="user", user_id=ME, is_private=True)
     await arxiv_filter.handle(PluginRequest(command="arxiv", event=event), mock_context)
+    assert not (mock_context.data_dir / "feedback").exists()
     liked = await arxiv_filter.handle(
         PluginRequest(command="arxiv", args="feedback 2 相关", event=event), mock_context
     )

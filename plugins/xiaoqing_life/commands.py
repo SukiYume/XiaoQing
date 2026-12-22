@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from core.sdk.delivery import CommandOutcome
+from core.sdk.persona import day_key
 
 from . import chat_topics, dossier, resonance, stats, watch_requests
 from . import threads as thread_ops
@@ -14,7 +15,7 @@ from .knowledge import HYPOTHESIS
 from .lifecycle import is_experience
 from .persona_bridge import Presence
 from .safety import normalize_for_match
-from .stats import DAY, day_key
+from .stats import DAY
 from .stores import OWN_CALLS, WATCH_CALLS, LifeStore, calls_today
 from .works import FORMS
 

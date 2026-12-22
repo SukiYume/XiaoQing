@@ -7,13 +7,13 @@
   "commands": [
     {
       "name": "link", "triggers": ["link"], "contexts": ["private"], "effect": "write",
-      "help": "绑定同一人的平台账号，绑定后共享主账号的全部权限。认领码 10 分钟内有效。primary 把已绑定的账号换成主账号，定时任务、提醒和主动消息以后发给它。",
+      "help": "绑定同一人的平台账号，绑定后共享主账号的全部权限。只接受本人直接发送，不能由小青代办。认领码 10 分钟内有效。primary 把已绑定的账号换成主账号，定时任务、提醒和主动消息以后发给它。",
       "usage": "/link [code|status|primary [账号]|<认领码> [--merge]]",
       "examples": ["/link", "/link status", "/link primary"], "invalid_examples": ["/link code extra"]
     },
     {
       "name": "unlink", "triggers": ["unlink"], "contexts": ["private"], "effect": "delete",
-      "help": "解除当前平台账号的自助绑定。主账号写明副账号时解除那个副账号。已合并数据留在主账号。",
+      "help": "解除当前平台账号的自助绑定，只接受本人直接发送，不能由小青代办。主账号写明副账号时解除那个副账号。已合并数据留在主账号。",
       "usage": "/unlink [账号]", "examples": ["/unlink", "/unlink telegram:987654321"], "invalid_examples": ["/unlink other"]
     },
     {
@@ -57,7 +57,7 @@
       "help": "查看插件与配置文件变更的重启生效说明",
       "permission": "bot_admin",
       "usage": "/reload",
-      "effect": "write",
+      "effect": "read",
       "examples": ["/reload"],
       "invalid_examples": ["/reload extra"]
     },
@@ -73,10 +73,10 @@
     {
       "name": "闭嘴",
       "triggers": ["闭嘴", "shutup", "mute", "安静"],
-      "help": "在当前群临时暂停 Bot 主动回复",
+      "help": "在当前群暂停普通聊天和链接解析，命令照常。不写时长是 10 分钟；只写数字按分钟算，也可以写 30m、1.5h、2小时，最长 24 小时。/说话 提前恢复。",
       "permission": "bot_admin",
       "contexts": ["group"],
-      "usage": "/闭嘴 [分钟|Nh|N小时]",
+      "usage": "/闭嘴 [时长]",
       "effect": "write",
       "examples": ["/闭嘴", "/闭嘴 30m", "/闭嘴 1.5h"],
       "invalid_examples": ["/闭嘴 -1", "/闭嘴 forever"]
@@ -95,18 +95,19 @@
     {
       "name": "set_secret",
       "triggers": ["set_secret", "setsecret", "设置密钥"],
-      "help": "在管理员私聊中修改密钥",
+      "help": "在管理员私聊中修改密钥文件里已有的一项。路径用 . 逐级写到要改的那一项，拿不准时先用 /get_secret 逐级查看现有的键。路径之后到行尾都是值，可以带空格；能按 JSON 解析的按 JSON 保存（数字、布尔、列表、对象、带引号的字符串），其余按原文保存为字符串。",
       "permission": "bot_admin",
       "contexts": ["private"],
       "usage": "/set_secret <路径> <值>",
       "effect": "delete",
-      "examples": ["/set_secret plugins.signin.token new-value"],
+      "secret_args": 2,
+      "examples": ["/set_secret plugins.signin.token new-value", "/set_secret admin_user_ids [\"qq:123456\",\"telegram:789012\"]"],
       "invalid_examples": ["/set_secret", "/set_secret bad path value"]
     },
     {
       "name": "get_secret",
       "triggers": ["get_secret", "getsecret", "查看密钥"],
-      "help": "在管理员私聊中查看遮罩后的密钥或目录",
+      "help": "在管理员私聊中查看密钥文件：路径指向一组配置时列出下一级的键名，指向一项时显示打码后的值。从 plugins 这样的上级写起逐级往下看。",
       "permission": "bot_admin",
       "contexts": ["private"],
       "usage": "/get_secret <路径>",

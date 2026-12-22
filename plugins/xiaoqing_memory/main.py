@@ -115,7 +115,11 @@ def make_deps(context: Any) -> Deps:
 # ───────────────────────────── 服务回调 ─────────────────────────────
 
 
-async def _serve(name: str, payload: Any, context: Any, work: Any) -> dict[str, Any] | None:
+async def _serve(
+    name: str, payload: Any, context: Any, work: Any, *, failed: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """记忆关着时返回 ``None``；处理出错时返回 ``failed``，读取类服务不给，和关着一样是 ``None``。"""
+
     try:
         cfg = load_memory_config(context)
         if not cfg.enabled:
@@ -141,7 +145,7 @@ async def _serve(name: str, payload: Any, context: Any, work: Any) -> dict[str, 
         return result
     except Exception as exc:
         log.warning(LogEvent(f"{name}.failed", error=exc))
-        return None
+        return failed
 
 
 async def record(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any] | None:
@@ -152,6 +156,9 @@ async def record(payload: dict[str, Any], context: PluginContextProtocol) -> dic
             result = await to_thread_owned(
                 apply_record, runtime.store, data, caller, scope, task_keep_days=cfg.task_note_days
             )
+        if "error" in result:
+            # 整批被拒（条数太多，或要隐去的内容格式不对）：原因原样交回调用方。
+            return result
         day = _today(context)
         runtime.store.bump(
             day,
@@ -159,6 +166,7 @@ async def record(payload: dict[str, Any], context: PluginContextProtocol) -> dic
                 "record.events"  : sum(1 for seq in result["seqs"] if seq),
                 "record.notes"   : sum(1 for note_id in result["ids"] if note_id),
                 "record.rejected": len(result["rejected"]),
+                "record.redacted": result["redacted"],
             },
         )
         if result["rejected"]:
@@ -172,7 +180,8 @@ async def record(payload: dict[str, Any], context: PluginContextProtocol) -> dic
             )
         return result
 
-    return await _serve("record", payload, context, work)
+    # 写入出错要让调用方分得清：隐去凭据没成时，agent 得告诉发起人。
+    return await _serve("record", payload, context, work, failed={"error": "failed"})
 
 
 async def _current_items(context: PluginContextProtocol, scope: str) -> list[dict[str, Any]]:

@@ -1,4 +1,4 @@
-"""插件运行时访问：配置热加载、AI 路由上下文、屏蔽规则、会话锁，以及私聊对象排着的定时任务。"""
+"""插件运行时访问：配置热加载、AI 路由上下文、屏蔽规则、会话锁，以及说话人排着的定时任务。"""
 
 from __future__ import annotations
 
@@ -46,15 +46,16 @@ def optional_service(context: Any, name: str) -> Any:
     return (optional_capability(context, "services") or {}).get(name)
 
 
-# 取私聊对象排着的定时任务最多等多久；取不到就当没有。
+# 取说话人排着的定时任务最多等多久；取不到就当没有。
 _SCHEDULES_TIMEOUT_SECONDS = 2.0
 
 
 async def scheduled_lines(context: Any, chat_id: str) -> list[str]:
-    """私聊对象自己排着、到时候由她去办的事（agent 的定时任务），每条一行“- 时间（怎么重复）：要做的事”。
+    """说话人在这个会话里排着、到时候由她去办的事（agent 的定时任务：私聊里是他的全部，群里是他在
+    这个群排的），每条一行“- 时间（怎么重复）：要做的事”。
 
     她答应以后再办，有它撑着才算数：私聊的回复、办事回复的抽取都用这一份；取到的同时记成这个
-    会话最近一次的（``recent_scheduled_lines``）。agent 不在、关着、群里或没排着的事时为空。
+    会话最近一次的（``recent_scheduled_lines``）。agent 不在、关着或没排着的事时为空。
     """
 
     agent = optional_service(context, "agent.schedules")
@@ -223,13 +224,16 @@ class HandlerContext:
 
     @classmethod
     def from_event(cls, event: dict[str, Any], context: Any) -> HandlerContext:
-        runtime = load_runtime(context)
-        state   = bound_state(context)
-        chat_id = event_chat_id(event)
+        return cls.for_chat(event_chat_id(event), context)
+
+    @classmethod
+    def for_chat(cls, chat_id: str, context: Any) -> HandlerContext:
+        """``chat_id`` 这个会话的请求上下文；没有入站事件的服务调用直接用它。"""
+
         return cls(
             chat_id = chat_id,
-            runtime = runtime,
-            state   = state,
+            runtime = load_runtime(context),
+            state   = bound_state(context),
             secrets=ai_route_context(context, chat_id=chat_id),
             data_dir = context.data_dir,
             bot_name = configured_bot_name(context),

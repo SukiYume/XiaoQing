@@ -1,6 +1,6 @@
 """记忆插件的存储：事件日志、按范围的笔记与页面文件、状态文件（编号、代际、水位、预算、统计）。
 
-笔记和页面按范围懒加载进内存，写入用 Core 的原子写入。取用时记下的使用次数只改内存，
+笔记和页面按范围懒加载进内存，写入用 Core 的原子写入。调用方报上来的使用次数只改内存，
 随定时检查和关闭时一起落盘。所有内存结构由一把可重入锁保护；跨步骤的整理另用按范围的异步锁。
 """
 
@@ -10,7 +10,8 @@ import copy
 import json
 import threading
 import time
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +19,10 @@ from core.sdk.address import is_group_scope
 from core.sdk.interfaces import OwnerMigration
 from core.sdk.plugin_base import load_json, write_json
 from core.shared.lifecycle import AsyncKeyedLockPool
+from core.shared.text import redact
 
 from .events import EventLog, month_of
-from .model import GLOBAL, Note, Page
+from .model import GLOBAL, Note, Page, PageLine
 from .scopes import valid_scope
 
 STATS_DAYS = 14
@@ -360,6 +362,43 @@ class MemoryStore:
                     pages[subject] = kept
             if changed:
                 self._write_pages(scope, pages)
+
+    # ── 隐去 ──
+
+    def redact(self, scope: str, secrets: Sequence[str]) -> int:
+        """把这个范围里已经存下的 ``secrets`` 隐去：事件、笔记的文字、摘录和附加字段、页面的简介和各行。
+        返回改写的记录数。"""
+
+        with self._lock:
+            count = self.events.redact(scope, secrets)
+            notes = []
+            for note in self._notes_locked(scope).values():
+                hidden = note.with_changes(
+                    text  = redact(note.text, secrets),
+                    quote = redact(note.quote, secrets),
+                    data  = redact(note.data, secrets),
+                )
+                if hidden != note:
+                    notes.append(hidden)
+            self.put_notes(scope, notes)
+            pages: dict[str, Page] = {}
+            for subject, page in self._pages_locked(scope).items():
+                shown = replace(
+                    page,
+                    brief    = redact(page.brief, secrets),
+                    sections = {
+                        name: tuple(
+                            PageLine(redact(line.text, secrets), line.note_ids) for line in lines
+                        )
+                        for name, lines in page.sections.items()
+                    },
+                )
+                if shown != page:
+                    pages[subject] = shown
+            if pages:
+                self._pages_locked(scope).update(pages)
+                self._write_pages(scope, self._pages_locked(scope))
+            return count + len(notes) + len(pages)
 
     # ── 清空 ──
 

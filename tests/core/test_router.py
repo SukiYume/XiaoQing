@@ -22,6 +22,7 @@ from core.sdk.router import (
     CommandSpec,
     build_command_catalog_node,
     resolve_catalog_invocation,
+    resolve_command_text,
 )
 from tests.helpers.plugin_manager_test_support import load_production_catalog
 from tests.helpers.settings_snapshot import plugin_test_context
@@ -245,6 +246,59 @@ class TestCommandRouter:
         assert invocation.arguments == "abc123 today"
         assert invocation.remainder_after(1) == "提醒 确认 abc123 today"
 
+    def test_a_shortcut_word_reaches_the_node_its_full_path_reaches(self, router: CommandRouter):
+        """子命令声明的顶层快捷词：路由交给处理器的是规范写法，解析到的节点、权限和性质就是那个子命令的；
+        快捷词和别的命令的触发词撞了，注册时就拒绝。"""
+
+        notes = CommandSpec.from_manifest(
+            "notes",
+            {
+                "name"       : "notes",
+                "triggers"   : ["notes"],
+                "help"       : "记事",
+                "effect"     : "read",
+                "subcommands": [
+                    {
+                        "name"       : "todo",
+                        "shortcuts"  : ["待办"],
+                        "help"       : "待办",
+                        "usage"      : "/notes todo <操作>",
+                        "contexts"   : ["private"],
+                        "subcommands": [
+                            {
+                                "name"   : "drop",
+                                "aliases": ["删"],
+                                "help"   : "删一条",
+                                "usage"  : "/notes todo drop <编号>",
+                                "effect" : "delete",
+                            }
+                        ],
+                    }
+                ],
+            },
+            dummy_handler,
+            PluginExecutionGate("parallel", plugin_name="notes"),
+        )
+        router.replace_plugin("notes", [notes])
+
+        for text, args in (("待办 删 a1 b2", "todo 删 a1 b2"), ("待办", "todo")):
+            assert router.resolve(text) == (notes, args)
+        short, full = (
+            resolve_command_text(router.get_command_catalog(), text)
+            for text in ("待办 删 a1 b2", "notes todo 删 a1 b2")
+        )
+        assert short is not None and short == full
+        assert (short.node.code, short.node.effect, short.node.contexts, short.arguments) == (
+            "notes.notes.todo.drop",
+            "delete",
+            ("private",),
+            "a1 b2",
+        )
+        assert resolve_command_text(router.get_command_catalog(), "记事 待办") is None
+
+        with pytest.raises(CommandConflictError, match="待办"):
+            router.replace_plugin("other", [make_spec("other", ["待办"], plugin="other")])
+
     def test_catalog_invocation_stops_before_dynamic_business_arguments(self):
         child = CommandCatalogNode(
             code       = "chat.chat.help",
@@ -339,6 +393,24 @@ def test_every_plugin_exposes_a_complete_recursive_command_contract():
                 spec, invocation = _resolve_example(fixture.router, example)
                 assert spec.catalog is root, f"{node.code} 的错误样例路由到了其他根命令"
                 assert invocation.root is root
+
+
+def test_every_shipped_shortcut_runs_the_same_command_as_its_full_path():
+    """发行的每个快捷词（``/日程`` 这类）接上子命令，和写出完整路径解析到同一个节点、同样的参数。"""
+
+    fixture   = load_production_catalog()
+    shortcuts = [
+        (node, word) for root in fixture.roots for node in root.walk() for word in node.shortcuts
+    ]
+    assert shortcuts
+    for node, word in shortcuts:
+        full = "/" + " ".join(node.path)
+        for target in node.walk():
+            for example in target.examples:
+                assert example.startswith(full), example
+                spec, short = _resolve_example(fixture.router, f"/{word}{example[len(full) :]}")
+                same, canonical = _resolve_example(fixture.router, example)
+                assert spec is same and short == canonical, example
 
 
 def test_sensitive_command_surfaces_declare_their_boundaries():
@@ -446,7 +518,7 @@ def test_agent_exact_help_preserves_every_published_parameter_and_example():
     admin = PluginPrincipal(kind="user", user_id=1, is_private=True, is_bot_admin=True)
     context = SimpleNamespace(get_command_catalog=lambda: fixture.roots, principal=admin)
     for root in fixture.roots:
-        if root.plugin in {"xiaoqing_agent", "xiaoqing_chat"}:
+        if not root.list_in_agent:
             continue
         for node in root.walk():
             text = "\n".join(catalog_lines(context, " ".join(node.path)))
@@ -475,6 +547,9 @@ async def test_mobile_help_progressively_discloses_real_pendo_catalog(tmp_path):
     assert "/pendo todo add" in branch and "pendo.pendo.todo.add" not in branch
     detail = await help_text("pendo todo add")
     assert "/pendo todo add [内容]" in detail and "pendo.pendo.todo.add" in detail
+    # 快捷词打开的是它所在的那个模块，模块的菜单和插件菜单里都看得到这个快捷词。
+    shortcut = await help_text("待办")
+    assert shortcut == branch and "/待办" in branch and "/待办" in overview
     for root in roots:
         for node in root.walk():
             if not node.children:
@@ -536,6 +611,10 @@ def test_every_shipped_command_declares_its_effect():
         {"effect": "remove"},
         # 命令声明里没有定义的字段（例如专用工具的结构化参数）会被拒绝。
         {"structured_input": {"name": "demo_record", "parameters": {"type": "object"}}},
+        # 凭据从第几个参数起：从 1 数的整数。
+        {"secret_args": True},
+        {"secret_args": 0},
+        {"shortcuts": ["两个 词"]},
     ],
 )
 def test_invalid_command_declarations_are_rejected(node):

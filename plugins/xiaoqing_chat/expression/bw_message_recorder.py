@@ -1,8 +1,8 @@
-"""按会话推进表达学习水位，并防止同一会话重复抽取。
+"""按会话推进表达学习水位，把水位之后的新发言交给表达和黑话两个学习器。
 
-持久化水位表示“上一次已经纳入抽取快照的最晚墙钟时刻”，进程内活动集合则只负责
-合并同一会话的并发后台任务。两者不能混用：前者需要跨重启保存，后者必须在任务结束时
-无条件释放。
+每记下一条群友的新发言就看一次：水位之后群友的新发言攒够了，就取这一段作一批来学，学完把水位
+推到这一批的末尾。持久化水位是“已经学过的发言到哪一刻为止”，跨重启保存。同一会话同时只有一个
+学习任务，由后台任务的单飞登记保证。
 """
 
 from __future__ import annotations
@@ -16,9 +16,14 @@ from typing import Any
 from core.shared.log import LogEvent
 
 from ..config.config import PersonalityConfig
+from ..constants import (
+    EXPRESSION_LEARN_MIN_INTERVAL,
+    EXPRESSION_LEARN_MIN_MESSAGES,
+    MESSAGE_CLOCK_LEAD_SECONDS,
+)
 from ..llm.gateway import LLMCallConfig
 from ..memory.memory import MemoryStore, StoredMessage
-from ..message_parts import build_text_message_parts
+from ..message_parts import build_text_message_parts, render_stored_message
 from ..store_base import StoreBase
 from .bw_expression_learner import learn_from_messages, upsert_learned
 from .bw_expression_store import ExpressionStore
@@ -29,12 +34,11 @@ log = logging.getLogger(__name__)
 
 
 class MessageRecorder(StoreBase):
-    """保存各会话的抽取水位，并提供无等待的进程内去重门。"""
+    """保存各会话的抽取水位。"""
 
     def __init__(self) -> None:
         super().__init__()
         self._times: dict[str, float] | None = None
-        self._active_chats: set[str]         = set()
 
     def _drop_cache(self) -> None:
         self._times = None
@@ -59,49 +63,36 @@ class MessageRecorder(StoreBase):
         self._last_times()[chat_id] = ts
         self._save()
 
-    def try_begin(self, chat_id: str) -> bool:
-        if chat_id in self._active_chats:
-            return False
-        self._active_chats.add(chat_id)
-        return True
-
-    def end(self, chat_id: str) -> None:
-        self._active_chats.discard(chat_id)
-
     def clear(self, chat_id: str) -> None:
-        """删除一个会话的抽取水位及进程内占用标记。"""
+        """删除一个会话的抽取水位。"""
 
         self._last_times().pop(chat_id, None)
-        self._active_chats.discard(chat_id)
         self._save()
 
 
-async def _learning_window(
-    step,
-    *,
-    chat_id: str,
-    memory_store: MemoryStore,
-    recorder: MessageRecorder,
-    min_interval_seconds: float,
-    min_messages: int,
-) -> tuple[list[StoredMessage], float] | None:
-    """冻结本轮水位并取出水位之后的新消息；间隔或条数不足时返回 None。"""
+# 一批最多学这么多条消息：窗口更长时只学最近的这些。
+_WINDOW_MESSAGES = 60
 
-    last_ts   = recorder.get_last_time(chat_id)
-    cutoff_ts = time.time()
-    if last_ts > cutoff_ts:
-        # 系统墙钟回拨后不能让未来水位永久封死该会话；回到零水位重新取快照。
+
+async def _learning_window(
+    *, chat_id: str, before_ts: float, memory_store: MemoryStore, recorder: MessageRecorder
+) -> list[StoredMessage] | None:
+    """水位到 ``before_ts``（不含这一刻）之间的聊天消息；离上一批太近或群友的新发言不够时返回 None。
+
+    只取群友的话和她在聊天里的回复：命令、交给办事的请求和其它插件的输出不学。
+    """
+
+    last_ts = recorder.get_last_time(chat_id)
+    if last_ts > time.time() + MESSAGE_CLOCK_LEAD_SECONDS:
+        # 水位是消息时间，正常最多比本机时钟快这么多；再往后只能是系统墙钟被回拨过，
+        # 不能让它一直封着这个会话：回到零水位重新取快照。
         last_ts = 0.0
         recorder.set_last_time(chat_id, last_ts)
-    if last_ts and cutoff_ts - last_ts < min_interval_seconds:
-        step("bw.learn.skip.interval", {"elapsed_since_last_s": round(cutoff_ts - last_ts, 3)})
+    if before_ts - last_ts < EXPRESSION_LEARN_MIN_INTERVAL:
         return None
-    # 水位在 await 之前冻结；读取期间及模型调用期间新到的消息时间戳会大于它，
-    # 因而留给下一轮，不会因为本轮耗时而被跨过去。
-    history = await memory_store.get_async(chat_id)
-    window  = []
-    for message in history:
-        if not last_ts < message.ts <= cutoff_ts or message.source_plugin not in (
+    window = []
+    for message in await memory_store.get_async(chat_id):
+        if not last_ts <= message.ts < before_ts or message.source_plugin not in (
             "",
             "xiaoqing_chat",
         ):
@@ -110,10 +101,9 @@ async def _learning_window(
         plain = re.sub(r"\[(?:图片|表情包)[：:][^\]]*\]", "", plain).strip()
         if plain and not plain.startswith("/"):
             window.append(replace(message, parts=build_text_message_parts(plain)))
-    if len(window) < min_messages:
-        step("bw.learn.skip.messages", {"window_count": len(window), "minimum": min_messages})
+    if sum(message.role == "user" for message in window) < EXPRESSION_LEARN_MIN_MESSAGES:
         return None
-    return window, cutoff_ts
+    return window[-_WINDOW_MESSAGES:]
 
 
 async def extract_and_learn(
@@ -121,74 +111,60 @@ async def extract_and_learn(
     secrets: dict[str, Any],
     bot_name: str,
     chat_id: str,
+    before_ts: float,
     memory_store: MemoryStore,
     expr_store: ExpressionStore,
     jargon_store: JargonStore,
     recorder: MessageRecorder,
     personality: PersonalityConfig,
-    min_interval_seconds: float,
-    min_messages: int,
     max_store: int,
     llm: LLMCallConfig,
 ) -> None:
-    """抽取一个冻结的消息窗口，并把表达、黑话和水位作为同轮结果推进。"""
+    """取一批还没学过的发言，把表达、黑话和水位作为同轮结果推进。
 
-    def step(name: str, fields: dict[str, Any] | None = None) -> None:
-        log.info(LogEvent(name, chat_id=chat_id, **(fields or {})))
+    ``before_ts`` 是刚记下的那条发言的时刻：它自己留给下一批，到那时它交没交给办事已经有了结果。
+    """
+
+    generation = recorder.generation(chat_id)
+    window     = await _learning_window(
+        chat_id=chat_id, before_ts=before_ts, memory_store=memory_store, recorder=recorder
+    )
+    if window is None:
+        return
+
+    def step(name: str, **fields: Any) -> None:
+        log.info(LogEvent(name, chat_id=chat_id, **fields))
 
     t0 = time.monotonic()
-    step("bw.learn.start")
-    if not recorder.try_begin(chat_id):
-        step("bw.learn.skip.inflight")
-        return
-    try:
-        generation = recorder.generation(chat_id)
-        frozen     = await _learning_window(
-            step,
-            chat_id              = chat_id,
-            memory_store         = memory_store,
-            recorder             = recorder,
-            min_interval_seconds = min_interval_seconds,
-            min_messages         = min_messages,
-        )
-        if frozen is None:
+    step("bw.learn.extract.start", window_count=len(window))
+    learned = await learn_from_messages(
+        secrets=secrets, messages=window, llm=llm, bot_name=bot_name
+    )
+    changed = await upsert_learned(
+        store               = expr_store,
+        chat_id             = chat_id,
+        learned             = learned,
+        said                = [render_stored_message(m) for m in window if m.role == "user"],
+        max_store           = max_store,
+        secrets             = secrets,
+        bot_name            = bot_name,
+        personality         = personality,
+        llm                 = llm,
+        expected_generation = generation,
+    )
+    step("bw.learn.upsert.done", learned_count=len(learned), changed_count=changed)
+
+    changed += await mine_jargon(
+        secrets             = secrets,
+        store               = jargon_store,
+        chat_id             = chat_id,
+        messages            = window,
+        llm                 = llm,
+        bot_name            = bot_name,
+        expected_generation = generation,
+    )
+    with recorder.generation_guard(chat_id, generation) as current:
+        if not current:
             return
-        window, cutoff_ts = frozen
-
-        step("bw.learn.extract.start", {"window_count": len(window)})
-        learned = await learn_from_messages(secrets=secrets, messages=window[-80:], llm=llm)
-        if not learned:
-            step("bw.learn.extract.empty", {"elapsed_s": round(time.monotonic() - t0, 3)})
-
-        step("bw.learn.upsert.start", {"learned_count": len(learned)})
-        changed = await upsert_learned(
-            store               = expr_store,
-            chat_id             = chat_id,
-            learned             = learned,
-            max_store           = max_store,
-            secrets             = secrets,
-            bot_name            = bot_name,
-            personality         = personality,
-            llm                 = llm,
-            expected_generation = generation,
-        )
-        step("bw.learn.upsert.done", {"changed_count": changed})
-
-        step("bw.jargon.mine.start")
-        changed += await mine_jargon(
-            secrets             = secrets,
-            store               = jargon_store,
-            chat_id             = chat_id,
-            messages            = window[-60:],
-            llm                 = llm,
-            bot_name            = bot_name,
-            expected_generation = generation,
-        )
-        step("bw.jargon.mine.done", {"total": changed})
-        with recorder.generation_guard(chat_id, generation) as current:
-            if not current:
-                return
-            recorder.set_last_time(chat_id, cutoff_ts)
-        step("bw.learn.done", {"total": changed, "elapsed_s": round(time.monotonic() - t0, 3)})
-    finally:
-        recorder.end(chat_id)
+        recorder.set_last_time(chat_id, before_ts)
+    step("bw.learn.done", total=changed, elapsed_s=round(time.monotonic() - t0, 3))

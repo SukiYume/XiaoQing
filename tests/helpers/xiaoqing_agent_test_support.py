@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 from core.runtime.context import PluginContext
 from core.sdk.ai import AICompletionResult
@@ -85,6 +85,9 @@ def agent_context(
     model   = ai or FakeAI()
     if is_admin:
         capabilities.setdefault("local_tools", Mock(return_value=None))
+    # Core 给每个用户主体都签发执行命令和定时任务的能力；默认是没有回复的命令和一份空的日程表。
+    capabilities.setdefault("command_runner", AsyncMock(return_value=[]))
+    capabilities.setdefault("user_schedules", SimpleNamespace(entries=AsyncMock(return_value=[])))
     history  = capabilities.pop("chat_history", None)
     services = capabilities.pop("services", {})
     if history:
@@ -134,26 +137,36 @@ def sent_texts(context: PluginContext) -> list[str]:
     return [text_segments_text(message_parts(action)) for action in context.actions]
 
 
-async def run_unattended_schedule(
-    app: Any, monkeypatch: Any, owner: int, commands: list[str]
-) -> list[Any]:
-    """Core 到点替 ``owner`` 跑一条定时任务，交给 ``app`` 里装着的真 agent（配置里要开着）。
+def script_model(app: Any, monkeypatch: Any, script: list[Scripted]) -> FakeAI:
+    """把真实应用 ``app`` 的模型边界换成按 ``script`` 依次回答的假模型，返回它。"""
 
-    模型边界换成脚本：第一步执行 ``commands``，第二步交代完。等这次运行结束，返回这个人还有效的待批准项。
-    """
-
-    model = FakeAI(
-        [
-            ai_response(calls=[tool_call("xiaoqing_command", {"commands": commands})]),
-            ai_response(calls=[tool_call("final_answer", {"text": "查好了"})]),
-        ]
-    )
+    model = FakeAI(script)
 
     async def scripted(**request: Any) -> AICompletionResult:
         return await model.complete(request["route_name"], request["messages"])
 
     monkeypatch.setattr("core.app.plugin_context.complete_configured_route", scripted)
     monkeypatch.setattr(app, "http_session", SimpleNamespace(closed=False))
+    return model
+
+
+async def run_unattended_schedule(
+    app: Any, monkeypatch: Any, owner: int, commands: list[str], group_id: int | None = None
+) -> list[Any]:
+    """Core 到点替 ``owner`` 跑一条定时任务，交给 ``app`` 里装着的真 agent（配置里要开着）；
+    给了 ``group_id`` 时这条是他在那个群里排的。
+
+    模型边界换成脚本：第一步执行 ``commands``，第二步交代完。等这次运行结束，返回这个人还有效的待批准项。
+    """
+
+    model = script_model(
+        app,
+        monkeypatch,
+        [
+            ai_response(calls=[tool_call("xiaoqing_command", {"commands": commands})]),
+            ai_response(calls=[tool_call("final_answer", {"text": "查好了"})]),
+        ],
+    )
     task = "每周一帮我处理一下"
     data = {
         "kind"         : "task",
@@ -163,7 +176,14 @@ async def run_unattended_schedule(
         "on_time"      : True,
         "repeat"       : "once",
     }
-    entry = await app.create_user_schedule(f"qq:{owner}", {"at": time.time() + 3600}, task, data)
+    group = (
+        {"channel_id": "qq", "group_id": str(group_id), "user_id": str(owner)}
+        if group_id is not None
+        else None
+    )
+    entry = await app.create_user_schedule(
+        f"qq:{owner}", {"at": time.time() + 3600}, task, data, group
+    )
     await run_user_schedule(app, entry["id"])
     context = app.plugin_manager.build_context("xiaoqing_agent")
     runtime = app.plugin_manager.get("xiaoqing_agent").module.get_runtime(context)

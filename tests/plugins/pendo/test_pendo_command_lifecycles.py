@@ -696,6 +696,13 @@ async def test_chat_command_books_expense_and_income_with_recoverable_inputs(pen
     )
     assert income.title in await send("ledger list month type:income")
 
+    # 跳过分类这一步时，沿用同摘要记过的分类。
+    await send("ledger add")
+    for answer in ("30", "车票", "1", "跳过"):
+        await send(answer, followup=True)
+    expenses = db.get_all_items("qq:1001", {"type": "ledger", "transaction_type": "expense"})
+    assert [item.ledger_category for item in expenses] == ["交通", "交通"]
+
 
 async def test_chat_command_edits_a_series_reminder_without_losing_other_occurrences(
     pendo_chat, db

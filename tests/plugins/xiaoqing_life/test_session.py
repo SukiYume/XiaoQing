@@ -278,9 +278,11 @@ async def test_research_reading_becomes_a_cited_finding_in_the_evening_dossier(t
         make_cfg(),
         at(23),
         reflection.complete_text,
+        day          = "2026-11-05",
         persona      = "",
         moment_line  = "",
         reasoning_ok = True,
+        happened     = (),
     )
     assert night.done == 1
     reopened = new_store(tmp_path)

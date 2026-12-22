@@ -1,7 +1,9 @@
 """用户自己的定时任务：持久化的日程表、下次运行时刻、上限检查和停机错过后的补跑。
 
 日程表是 ``<data_root>/user_schedules.json``。
-每一项属于一个人（``owner``，规范身份），到点时在他的私聊里替他办事：
+每一项属于一个人（``owner``，规范身份），到点时回到排它的那个会话替他办事：``group`` 为 ``None``
+是在私聊里排的，到点在他主身份的私聊里办；群里排的记着通道、群和他在那个通道的账号
+（``{"channel_id", "group_id", "user_id"}``），到点以他在那个群里的身份办。
 
 - ``trigger`` 是 ``{"at": Unix 秒}``（跑一次，跑过就删）或 ``{"cron": {...}}``（APScheduler 的
   cron 字段，按配置时区重复）。``next_run_at`` 是下一次该跑的时刻，到点、重启和补跑都以它为准。
@@ -21,7 +23,7 @@ import json
 import logging
 import secrets
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, fields
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -125,6 +127,13 @@ def _checked_trigger(
     return {"cron": dict(spec)}, times[0]
 
 
+def scheduled_in(entry: Mapping[str, Any], channel_id: str, group_id: str) -> bool:
+    """这一条是不是在这个通道的这个群里排的。"""
+
+    place = entry["group"]
+    return place is not None and (place["channel_id"], place["group_id"]) == (channel_id, group_id)
+
+
 class UserScheduleBook:
     """日程表的读改写：同一进程里的读改写由锁串行，每次都整份读、整份写回。"""
 
@@ -145,11 +154,15 @@ class UserScheduleBook:
         task: Any,
         data: Any,
         *,
+        group: Mapping[str, str] | None = None,
         now: float,
         limits: UserScheduleLimits,
         timezone: str,
     ) -> dict[str, Any]:
-        """给 ``owner`` 新排一条，返回这一条；不合规定时抛出 ``ValueError``。"""
+        """给 ``owner`` 新排一条，返回这一条；不合规定时抛出 ``ValueError``。
+
+        ``group`` 是排它的群（见模块说明），私聊里排的为 ``None``。
+        """
 
         checked, first = _checked_trigger(trigger, now=now, limits=limits, timezone=timezone)
         if not isinstance(task, str) or not task.strip() or len(task) > MAX_TASK_CHARS:
@@ -170,6 +183,7 @@ class UserScheduleBook:
             entry = {
                 "id"         : secrets.token_hex(4),
                 "owner"      : owner,
+                "group"      : dict(group) if group is not None else None,
                 "trigger"    : checked,
                 "task"       : task.strip(),
                 "data"       : json.loads(encoded),
@@ -218,10 +232,18 @@ class UserScheduleBook:
     def remove_owner(self, owner: str) -> list[str]:
         """删掉 ``owner`` 的全部定时任务（忘掉这个人时），返回删掉的编号。"""
 
+        return self._remove(lambda item: item["owner"] == owner)
+
+    def remove_group(self, channel_id: str, group_id: str) -> list[str]:
+        """删掉在这个群里排的全部定时任务（忘掉这个群时），返回删掉的编号。"""
+
+        return self._remove(lambda item: scheduled_in(item, channel_id, group_id))
+
+    def _remove(self, gone: Callable[[dict[str, Any]], bool]) -> list[str]:
         with self._lock:
             book              = self._load()
-            removed           = [item["id"] for item in book["schedules"] if item["owner"] == owner]
-            book["schedules"] = [item for item in book["schedules"] if item["owner"] != owner]
+            removed           = [item["id"] for item in book["schedules"] if gone(item)]
+            book["schedules"] = [item for item in book["schedules"] if not gone(item)]
             write_json(self._path, book)
         return removed
 

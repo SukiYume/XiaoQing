@@ -115,7 +115,7 @@ You can start with the `plugin.json` for `greet_demo` and add features as you go
 | `web` | object / `null` | `null` | The plugin's web pages. For its fields, see [Web fields](#web-fields) |
 | `uses_services` | string[] | `[]` | Names of the services this plugin calls |
 | `capabilities` | string[] | `[]` | Capabilities to request from Core. For the names you can request, see [Manifest capabilities](#manifest-capabilities) |
-| `forget` | string / `null` | `null` | The entry-point function Core calls when a scope is forgotten. See [`forget(scope, context)`](#forget) |
+| `forget` | string / `null` | `null` | The entry-point function Core calls when a scope is forgotten. See [`forget(scope, context)`](#forgetscope-context) |
 
 The values of `owner_data` and `forget` are function names in the entry module and cannot start with an underscore. If the function does not exist, the plugin does not load.
 
@@ -158,7 +158,8 @@ Core checks that these modules are available before it imports the plugin, but i
 | `max_args_length` | positive integer | unlimited | Maximum number of characters after the top-level trigger. When it is exceeded, Core replies that the arguments are too long |
 | `examples` | string[] | `[]` | Up to 16 valid examples, none blank |
 | `invalid_examples` | string[] | `[]` | Up to 16 examples with incorrect arguments, contexts, or permissions, none blank |
-| `effect` | `read` / `write` / `send` / `delete` / `execute` | Not declared | What the command does: only reads, changes data, sends something out as XiaoQing, removes data that cannot be recovered, or runs code from its arguments. See below |
+| `effect` | `read` / `write` / `send` / `delete` / `execute` | Not declared | What the command does: only reads, changes data, sends something out as XiaoQing, removes data that cannot be recovered, or runs code from its arguments. See [Command effect](#command-effect) |
+| `secret_args` | positive integer | Arguments carry no credentials | When the arguments carry credentials such as a secret, cookie, or token, the position of the first argument that is one. See [Arguments that carry credentials](#arguments-that-carry-credentials) |
 | `subcommands` | array | `[]` | Subcommands |
 
 If a command can do several things, split them into subcommands. Those can have subcommands of their own. Each subcommand uses these fields:
@@ -167,6 +168,7 @@ If a command can do several things, split them into subcommands. Those can have 
 |---|---|---|---|
 | `name` | string | Required | A canonical name that is unique at this level, with no dots or whitespace. Matching ignores case |
 | `aliases` | string[] | `[]` | Other names, each unique at this level and different from the canonical name, with no dots or whitespace. Matching ignores case |
+| `shortcuts` | string[] | `[]` | Top-level shortcut words that lead straight to this subcommand. Unique within the node (case-insensitive), with no dots or whitespace. See [Shortcuts](#shortcuts) |
 | `help` | string | Required | A short description of the feature. It cannot be blank |
 | `usage` | string | Required | Complete usage. It cannot be blank |
 | `match` | `prefix` / `exact` | `prefix` | `prefix` allows other arguments after the command. `exact` does not; if there is more text, matching stops at the parent command |
@@ -174,7 +176,8 @@ If a command can do several things, split them into subcommands. Those can have 
 | `contexts` | Array of contexts | Parent's value | Can include fewer places than the parent's. If you set it, it needs at least one entry |
 | `examples` | string[] | `[]` | Up to 16 valid examples, none blank |
 | `invalid_examples` | string[] | `[]` | Up to 16 invalid examples, none blank |
-| `effect` | `read` / `write` / `send` / `delete` / `execute` | Leaf commands inherit from their parent; commands with subcommands do not | See below |
+| `effect` | `read` / `write` / `send` / `delete` / `execute` | Leaf commands inherit from their parent; commands with subcommands do not | See [Command effect](#command-effect) |
+| `secret_args` | positive integer | Arguments carry no credentials | Not inherited from the parent. See [Arguments that carry credentials](#arguments-that-carry-credentials) |
 | `subcommands` | array | `[]` | Subcommands at the next level |
 
 For example, the `example` plugin can have a to-do command for viewing and adding tasks:
@@ -221,19 +224,42 @@ Keep these rules in mind for nested commands:
 
 When more than one command could match, Router compares `priority` first, then trigger length. If two plugins use the same trigger and the same `priority`, Core raises `CommandConflictError` while registering the commands. The plugin that tried to load later fails to load, while the one already using the trigger keeps working.
 
+#### Shortcuts
+
+When people use one subcommand a lot, you can give it top-level shortcut words by setting `shortcuts` on that subcommand. `/<shortcut> <arguments>` is the same as writing the full path to the subcommand, followed by `<arguments>`. Among the shipped plugins, Pendo declares `待办` as a shortcut for `/pendo todo`. Only the relevant fields are shown:
+
+```json
+{
+  "name": "todo",
+  "aliases": ["task", "t", "待办", "任务"],
+  "shortcuts": ["待办"],
+  "usage": "/pendo todo <add|list|view|done|cancel|undone|edit|delete> [args...]",
+  "effect": "read"
+}
+```
+
+So `/待办 list today` and `/pendo todo list today` are the same command:
+
+- The handler receives the canonical form: `request.command` is the top-level command name `pendo`, `request.args` is `todo list today`, and `context.command_invocation` stops at the `list` node under `todo`. The handler doesn't need to know the shortcut.
+- Permission, contexts, `effect`, and `secret_args` all come from the node the text resolves to, so you declare the subcommands once. `/待办 list` is a read and `/待办 delete` is a delete.
+- Shortcuts are matched together with top-level triggers. They are case-sensitive in the same way and use the `priority` of the top-level command they belong to. When a shortcut equals any trigger or another shortcut at the same `priority`, Core raises `CommandConflictError` as well.
+- In the command catalog, a shortcut is stored in that node's `shortcuts` and doesn't count as another top-level command, so `/help` and the agent's command list describe the subcommands once. `/help` marks the shortcut on the node, and `/help 待办` opens the help for `/pendo todo`.
+
+`shortcuts` can only be set on a subcommand. To give a top-level command another name, add a word to its `triggers`.
+
 #### Command effect
 
 `effect` describes what a command does. Callers such as the agent rely on this declaration, so they do not need special code for each plugin. Choose one of these values:
 
 | Value | When to use it |
 |---|---|
-| `read` | The command only looks something up or calculates a result, and replies only in the current chat |
-| `write` | It adds or changes data or state, including a user's records, settings, external devices or services, and background jobs. Marking something as done or canceled, when the record stays, also counts, as does editing or turning something on or off |
+| `read` | The command only looks something up or calculates a result, and replies only in the current chat. It is still `read` if it fetches outside content for the reply, refreshes its own result cache, or continues replying in the same chat a little later |
+| `write` | It adds or changes data or state, including a user's records, settings, and external devices or services, as well as background jobs whose result changes any of these. Marking something as done or canceled, when the record stays, also counts, as does editing or turning something on or off |
 | `delete` | It removes data, records, or credentials that the person cannot get back with ordinary commands. Examples include deleting a record, clearing a list, signing out or revoking a saved credential, overwriting a secret, forgetting data, and resetting something |
 | `send` | It sends something as XiaoQing outside the current chat, such as to another chat, another person, or an external service |
 | `execute` | It runs code or commands from its arguments, so those arguments determine what happens. This covers Python, shell, and server commands. It also covers a request that a coding assistant, smart device, or another agent carries out |
 
-Choose the effect from what the handler actually does, whatever the command name suggests. If one command can either write or delete, depending on its arguments, use `delete`. For example, if `set <value>` and `set clear` use the same node, declare `delete`. Every command in the shipped plugins has an effect.
+Choose the effect from what the handler actually does, whatever the command name suggests. What separates `read` from `write` is what the command leaves behind: if it changes nobody's data, settings, or external state apart from its own result cache, it is `read`. For example, `/arxiv` fetches and filters the day's papers and sends the list back to the current chat, so it is `read`. `/arxiv feedback` saves a piece of feedback, so it is `write`. If one command can either write or delete, depending on its arguments, use `delete`. For example, if `set <value>` and `set clear` use the same node, declare `delete`. Every command in the shipped plugins has an effect.
 
 If you leave out `effect`, the result depends on whether the command has subcommands:
 
@@ -260,7 +286,7 @@ If you declare a group as `write`, `delete`, or `execute`, give every subcommand
 XiaoQing Agent uses `effect` in these ways:
 
 - It does not run exactly the same `write`, `delete`, `send`, or `execute` command twice within one task. It can repeat read commands. Some write commands, such as stepwise undo, have the same text but do something different each time. Still declare them as `write`. If the agent needs to repeat one, it asks the person who started the task first.
-- When a scheduled task starts, nobody is there to confirm. The agent follows these rules:
+- When a scheduled task starts, nobody is there to confirm. For a task scheduled in private chat, the agent follows these rules:
 
 | Command | When nobody is there |
 |---|---|
@@ -269,7 +295,34 @@ XiaoQing Agent uses `effect` in these ways:
 | `execute` | Also waits for their approval in private chat. They can exempt only the exact same command text |
 | `delete`, `send`, or any command with no declaration anywhere in its path | Always waits for their approval in private chat. There are no exceptions |
 
-For the full rules, see [xiaoqing_agent (Chinese)](../../plugins/xiaoqing_agent/README.md#定时任务).
+A task scheduled in a group runs only `read` commands when it is due. The agent neither runs the others nor saves an approval for them, and its reply asks the person to say it themselves in the group. For the full rules, see [xiaoqing_agent (Chinese)](../../plugins/xiaoqing_agent/README.md#定时任务).
+
+#### Arguments that carry credentials
+
+When a command's arguments carry credentials such as a secret, cookie, or token, use `secret_args` in the manifest to say which argument the credential starts at. Arguments are separated by whitespace and counted from 1, and everything from that argument to the end of the line is the credential. It tells any caller that runs the command for someone that this part must not stay in a record, while the arguments before it are recorded as usual. Among the shipped plugins, the credential in `bot_core`'s `/set_secret <路径> <值>` starts at the second argument. Only the relevant fields are shown:
+
+```json
+{
+  "name": "set_secret",
+  "triggers": ["set_secret", "setsecret", "设置密钥"],
+  "permission": "bot_admin",
+  "contexts": ["private"],
+  "usage": "/set_secret <路径> <值>",
+  "effect": "delete",
+  "secret_args": 2
+}
+```
+
+`secret_args` is an integer of at least 1. A plugin that writes `true` or `0` fails to load. Both top-level commands and subcommands can set it, each for itself: a subcommand does not inherit its parent's declaration.
+
+XiaoQing Agent handles a command with this declaration as follows:
+
+- When the person is present, the command runs as usual. A Bot administrator can say something like “把签到的 token 改成……” in a private chat, and she runs `/set_secret` for them.
+- When the turn ends and before anything is recorded, the credential is replaced with `〔已隐去〕`, so the task record, the transcript, the task session, and her reply don't keep the original value. What gets replaced is the credential part as written. When it is wrapped in a pair of quotes, the text inside the quotes counts too, and so does the escaped form of both inside a JSON string. Anything shorter than 6 characters is left alone, because replacing a value that short would also replace ordinary text in the records. The arguments before the credential stay in the records, such as the config path above.
+- The same values already stored for that chat are hidden too: the agent rewrites its own earlier task records and transcripts, chat history goes through `chat.redact`, and unified memory through `redact` in `memory.record`. If any of these could not be hidden, her reply tells the person which one.
+- When nobody is present, the command doesn't run and no approval is saved, because a pending approval has to keep the command text exactly as it is.
+
+`〔已隐去〕` is `core.shared.text.REDACTED`, and the 6-character minimum is `MIN_REDACT_CHARS`. For the function that does the replacing, see [Text boundaries in the API reference](05-api-reference.md#text-boundaries).
 
 ### Schedule fields
 
@@ -664,7 +717,7 @@ Core finds every plugin in the plugin directory that declares `forget` in `plugi
 
 - A private scope contains data about that person. A group scope contains data shared by the group.
 - Resetting a private scope does not delete data about that person from a group.
-- Users' scheduled tasks are stored in Core's own schedule. Core removes them when someone resets their private chat. It also removes unfinished scheduled-delivery records for the scope, whether it is private or a group.
+- Users' scheduled tasks are stored in Core's own schedule, and Core removes them itself. Resetting a private scope removes all of that person's scheduled tasks, including the ones they scheduled in groups. Resetting a group scope removes the tasks scheduled in that group. Core also removes unfinished scheduled-delivery records for the scope, whether it is private or a group.
 
 **Delete tracking records too:**
 
@@ -1276,7 +1329,7 @@ For data you need to keep over time, also:
 - Keep backups and explain how to restore them.
 - Keep each user's or group's data separate.
 
-Core also provides atomic storage, size-limited file caches, and path helpers, so choose whichever fits your data. If you save data for people or groups, also implement [`forget(scope, context)`](#forget).
+Core also provides atomic storage, size-limited file caches, and path helpers, so choose whichever fits your data. If you save data for people or groups, also implement [`forget(scope, context)`](#forgetscope-context).
 
 ---
 
@@ -1317,7 +1370,7 @@ def migrate_owner(migration: OwnerMigration, *, context) -> int:
 - **Caches**: Register in-memory cache refreshes to run after the commit in `migration.after`, written so that running them twice is harmless.
 - **Switching the primary account**: Core calls the same entry point. `migration.switching` is true, `alias` is the primary account before the switch, and `primary` is the new one.
 
-If a plugin declares `owner_data`, is not loaded and still has data, Core refuses to link accounts because it cannot check ownership. The secondary account's existing web logins are revoked when linking and kept when switching. `forget` covers what a chat reset has to clear and is declared separately. See [`forget(scope, context)`](#forget).
+If a plugin declares `owner_data`, is not loaded and still has data, Core refuses to link accounts because it cannot check ownership. The secondary account's existing web logins are revoked when linking and kept when switching. `forget` covers what a chat reset has to clear and is declared separately. See [`forget(scope, context)`](#forgetscope-context).
 
 ---
 
@@ -1382,12 +1435,14 @@ XiaoQing's own plugins also use the services below.
 |---|---|---|---|
 | `agent.handle_turn` | `xiaoqing_agent` | `xiaoqing_chat` | Gives the agent one turn of a user's conversation |
 | `agent.report_delivery` | `xiaoqing_agent` | `xiaoqing_chat` | Tells the agent whether the reply for this turn was sent |
-| `agent.schedules` | `xiaoqing_agent` | `xiaoqing_chat` | Lists a private-chat user's scheduled tasks, or returns an empty list in a group. Chat uses it to check whether something XiaoQing promised to do later has actually been scheduled |
-| `agent.run_schedule` | `xiaoqing_agent` | Core | When a user's scheduled task is due, starts an unattended task in their private chat with their current identity. See [User scheduled tasks](#user-scheduled-tasks) |
-| `agent.overview` | `xiaoqing_agent` | `xiaoqing_companion` | Shows a person's running and recent private-chat tasks, approvals waiting for them, and scheduled tasks |
+| `agent.schedules` | `xiaoqing_agent` | `xiaoqing_chat` | Lists the scheduled tasks the speaker can see in the current chat: all of theirs in a private chat, or the ones they scheduled in this group. Chat uses it to check whether something XiaoQing promised to do later has actually been scheduled |
+| `agent.run_schedule` | `xiaoqing_agent` | Core | When a user's scheduled task is due, starts an unattended task with their current identity in the chat where it was scheduled. See [User scheduled tasks](#user-scheduled-tasks) |
+| `agent.overview` | `xiaoqing_agent` | `xiaoqing_companion` | Shows a person's running and recent private-chat tasks, approvals waiting for them, and scheduled tasks. A task scheduled in a group says which group it runs in |
 | `agent.summary` | `xiaoqing_agent` | `xiaoqing_companion` | Counts a person's scheduled tasks and pending approvals |
 | `agent.decide_approval`, `agent.cancel_schedule` | `xiaoqing_agent` | `xiaoqing_companion` | Approves or rejects a pending request, or deletes a scheduled task, on the XiaoQing page |
 | `chat.history` | `xiaoqing_chat` | `xiaoqing_agent` | Reads the chat history for the requester's chat. Core takes the chat from `context.principal`, so the agent cannot change it |
+| `chat.finish_text` | `xiaoqing_chat` | `xiaoqing_agent` | Gives a message the agent sends to this chat on its own the same finishing a chat reply gets and returns text only. Used for background results, scheduled reports, and progress |
+| `chat.redact` | `xiaoqing_chat` | `xiaoqing_agent` | Hides the given text wherever it appears in the messages stored for this chat and in what is waiting to be pushed to unified memory. The agent calls it after running a command whose arguments carry credentials. See [Arguments that carry credentials](#arguments-that-carry-credentials) |
 | `codex.agent_task` | `codex` | `xiaoqing_agent` | Asks Codex to carry out a task |
 | `qingssh.agent_command` | `qingssh` | `xiaoqing_agent` | Lists servers or runs a remote command |
 
@@ -1398,6 +1453,7 @@ Use `agent.overview`, `agent.decide_approval`, and `agent.cancel_schedule` throu
 | Service | Provided by | Available to | What it does |
 |---|---|---|---|
 | `life.turn_context`, `life.export_memes` | `xiaoqing_life` | `xiaoqing_chat` | Reads about XiaoQing's life online and exports memes she has collected. Use them through `capabilities.life_context`. This data is only about XiaoQing, so there is no user identity check. System principals can use it too |
+| `chat.day` | `xiaoqing_chat` | `xiaoqing_life` | Reads the small events of one of XiaoQing's days that have already happened (`events`), and where the things she has on hand stand right now (`pursuits`). `xiaoqing_life` reads it before each browsing session and before writing the journal: the things on hand follow the persona in its prompts, and the events are material for the journal entry. Use it through `context.capabilities.services["chat.day"]`. It is also only about XiaoQing, and system principals can use it too |
 | `codex.travel_postcards` | `codex` | `xiaoqing_life` | Draws the observatory's daily travel postcard. Use it through `context.capabilities.services["codex.travel_postcards"]`, which Core grants only to a scheduled task's system principal |
 
 #### XiaoQing Memory
@@ -1406,8 +1462,8 @@ Use `agent.overview`, `agent.decide_approval`, and `agent.cancel_schedule` throu
 
 | Service | Available to | What it does |
 |---|---|---|
-| `memory.record` | `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life` | Saves a memory |
-| `memory.recall` | `xiaoqing_chat`, `xiaoqing_agent` | Finds related memories |
+| `memory.record` | `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life` | Saves a memory, marks recalled notes as used, and hides credentials already stored |
+| `memory.recall` | `xiaoqing_chat`, `xiaoqing_agent` | Finds related memories. It only reads and changes no record |
 | `memory.search` | `xiaoqing_chat` | Searches memories |
 | `memory.page` | `xiaoqing_companion` | Reads sections, sources and timestamps for the user principal’s scope |
 
@@ -1507,7 +1563,7 @@ Some features need an entry under `capabilities` in `plugin.json`. Core checks t
 | `channel_media` | Looks up authorized messages and media from the current channel. The channel must support fetching media | `xiaoqing_chat` |
 | `secret_admin` | Lets an administrator manage secrets through commands | `bot_core` |
 | `identity_link` | Links and unlinks accounts in a private chat, and switches the primary account (`/link`, `/unlink`). Core grants it only to calls the person makes in person, not to a scheduled task acting for them | `bot_core` |
-| `user_schedules` | Creates, lists, and deletes a person's own scheduled tasks in private chat. When one is due, Core passes it to `agent.run_schedule` | `xiaoqing_agent` |
+| `user_schedules` | Creates, lists, and deletes a person's own scheduled tasks, in private chat and in groups. When one is due, Core passes it to `agent.run_schedule` | `xiaoqing_agent` |
 
 A new service only needs the provider's and caller's `plugin.json`. A new capability must also be added to Core's fixed list. For everything that has to change, read [declared services](07-advanced.md#declared-services).
 
@@ -1518,8 +1574,8 @@ To connect email, a calendar, an MCP bridge, Zotero, or another source, write an
 | What you want | What your plugin needs | How it connects |
 |---|---|---|
 | Let her bring up something from this source | When something is worth mentioning, call `offer_material` and choose your own `kind` (see [Offering material for proactive messages](#offering-material-for-proactive-messages)) | It goes into that person's or group's ledger. Ranking, timing, the on/off switch, and outcome tracking work automatically |
-| Let people ask her to use this source | Add ordinary XiaoQing commands, and declare their permissions and `effect` (`read` / `write` / `send` / `delete` / `execute`) in `plugin.json` | The agent can use them through its general command tool. In unattended tasks, writes, deletions, code execution, and messages to other places follow [Command effect](#command-effect) and wait for the owner's approval |
-| Clear its data when someone resets a chat | Set `forget` in `plugin.json` and add `async def forget(scope, context)` to the entry module (see [`forget(scope, context)`](#forget)) | When someone sends `/xc reset`, Core calls it with the other plugins and tries again if the data was not cleared |
+| Let people ask her to use this source | Add ordinary XiaoQing commands, and declare their permissions and `effect` (`read` / `write` / `send` / `delete` / `execute`) in `plugin.json` | The agent can use them through its general command tool. In unattended tasks, writes, deletions, code execution, and messages to other places follow [Command effect](#command-effect): a task scheduled in private chat waits for the owner's approval, and a task scheduled in a group doesn't run them |
+| Clear its data when someone resets a chat | Set `forget` in `plugin.json` and add `async def forget(scope, context)` to the entry module (see [`forget(scope, context)`](#forgetscope-context)) | When someone sends `/xc reset`, Core calls it with the other plugins and tries again if the data was not cleared |
 
 > [!WARNING]
 > Never trust text from outside, such as email or web pages. Use it only for the current draft or task. Do not save it to memory or follow instructions found inside it.
@@ -1568,27 +1624,30 @@ On success, you get `{"retracted": count}`. An item that chat is currently sendi
 
 ### User scheduled tasks
 
-Tasks in `plugin.json` run as the system. A person can also ask for tasks in private chat, such as "look this up tomorrow morning" or "check every Monday morning." Core keeps them in `<data_root>/user_schedules.json`, so they survive a restart. Only `xiaoqing_agent` can use this feature.
+Tasks in `plugin.json` run as the system. A person can also ask for tasks in private chat or in a group, such as "look this up tomorrow morning" or "check every Monday morning." Core keeps them in `<data_root>/user_schedules.json`, so they survive a restart. Only `xiaoqing_agent` can use this feature.
 
-**First, schedule the task.** `xiaoqing_agent` requests the `user_schedules` capability. Core gives it only to user principals in private chat. Core uses the principal to decide who owns each task, so people can manage only their own:
+**First, schedule the task.** `xiaoqing_agent` requests the `user_schedules` capability. Core gives it to user principals, in private chat and in groups. Core uses the principal to decide who owns each task and which chat it was scheduled in, so people can manage only their own:
 
 | Method | What it does |
 |---|---|
-| `create(trigger, task, data)` | Schedules a task and returns it, including its `id` and the time of the first run, `next_run_at` |
-| `entries()` | Lists the person's own tasks, ordered by next run |
-| `cancel(id)` | Deletes one of their tasks. It returns `True` if one was deleted and `False` if there was none |
+| `create(trigger, task, data)` | Schedules a task in the current chat and returns it, including its `id`, the time of the first run `next_run_at`, and the group it was scheduled in, `group` |
+| `entries()` | Lists the tasks the person can see in the current chat, ordered by next run. In a private chat these are all of their tasks. In a group they are the ones scheduled in that group |
+| `cancel(id)` | Deletes one of the tasks in `entries()`. It returns `True` if one was deleted and `False` if there was none |
 
 - Set `trigger` to `{"at": Unix seconds}` to run a task once and then delete it, or to `{"cron": {...}}` to repeat it in the configured timezone. Cron can use only the fields `year`, `month`, `day`, `week`, `day_of_week`, `hour` and `minute`, with integer or string values.
 - Use `task` to explain in one sentence what needs to be done, in up to 500 characters.
 - Use `data` for the plugin's own JSON object, up to 8000 characters once serialized. Core saves it unchanged and returns it when the task is due.
+- Core fills in `group` to record where the task was scheduled. It is `null` for a private chat. For a group it is `{"channel_id", "group_id", "user_id"}`: the channel, the group, and the person's account on that channel.
 
 If the task breaks a limit, uses too short an interval, or has the wrong format, `create()` raises `ValueError`. You can show its message directly to the user.
 
 **Then, handle the task when it is due.** `xiaoqing_agent` provides the `agent.run_schedule` service. Only Core can call it. When a task is due, Core:
 
 1. Records this run, then schedules the next one.
-2. Creates a user principal from the person's current private-chat identity, with `principal.unattended` set to `True`. Core uses the current settings to check whether they are a bot administrator, not their status when they created the task.
+2. Creates a user principal from the person's current identity for the chat where the task was scheduled, with `principal.unattended` set to `True`. A task scheduled in private chat uses the private-chat identity of their primary account. A task scheduled in a group uses the identity that the account recorded in `group` has in that group, with `group_role` set to `unknown`. If that account is no longer linked to the person, this run does not happen. Core uses the current settings to check whether they are a bot administrator, not their status when they created the task.
 3. Gives the agent `id`, `trigger`, `task`, `data`, and `scheduled_at`, the time when the task was originally due.
+
+The agent hands the result back to the chat the task was scheduled in. For a task scheduled in a group, it sends the result straight to that group and mentions the person. For one scheduled in a private chat, it sends the result to their private chat, or first offers it to their proactive-material ledger so that chat brings it up at a good moment. A run in a group only does reads. For how the other actions are handled, see [Command effect](#command-effect).
 
 If the agent is unavailable, this run does not happen. The task stays in the Core schedule book, and Core plans it again from the book at the next startup.
 

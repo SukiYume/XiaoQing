@@ -679,7 +679,7 @@ def test_deployed_life_persona_reaches_scoped_settings(temp_app_root):
     ctx      = plugin_context_for(XiaoQingApp(temp_app_root), "xiaoqing_life")
     settings = ctx.get_settings_snapshot()
     assert Path(settings.config["persona_file"]) == card
-    assert "曾观测过木星" in persona_facts(ctx)
+    assert "曾观测过木星" in persona_facts(ctx, ())
     assert "another_plugin" not in settings.config["plugins"]
     assert "admin_user_ids" not in settings.config and "onebot_token" not in settings.secrets
 

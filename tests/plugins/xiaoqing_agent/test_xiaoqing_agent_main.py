@@ -24,7 +24,8 @@ from plugins.xiaoqing_agent.config import AgentConfig
 from plugins.xiaoqing_agent.sessions import Session, SessionStore, settle_turn
 from plugins.xiaoqing_agent.tasks import Actor, AgentTask, ChatRef
 from tests.helpers import private_scope
-from tests.helpers.assertions import text_segments_text
+from tests.helpers.app_test_support import configured_app, load_shipped_plugin, say
+from tests.helpers.assertions import message_parts, text_segments_text
 from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.pendo_test_support import managed_pendo_database, pendo_catalog
 from tests.helpers.plugin_manager_test_support import shipped_commands
@@ -35,6 +36,8 @@ from tests.helpers.xiaoqing_agent_test_support import (
     FakeAI,
     agent_context,
     ai_response,
+    run_unattended_schedule,
+    script_model,
     sent_texts,
     tool_call,
 )
@@ -243,11 +246,16 @@ async def test_a_member_cannot_stop_or_steer_the_admins_task(tmp_path):
         tmp_path, user_id=MEMBER_ID, group_id=GROUP_ID, is_admin=False, catalog=_catalog()
     )
     member.state = admin.state
-    member.ai.script = [_triage("cancel"), _triage("update", task_id=task_id)]
+    member.ai.script = [_triage("cancel"), _triage("update", task_id=task_id), _triage("status")]
     # 即使输入携带任务发起人的 ID，成员仍只拥有 Core 签发的身份。
     said = {"user_id": ADMIN_ID, "sender_name": "路人"}
     await agent_main.handle_turn(_turn("别跑了", **said), member)
     await agent_main.handle_turn(_turn("顺便把服务器关了", **said), member)
+    # 群里谁都能问进度：她说是哪件事还在弄，不给带任务 ID 的状态清单。
+    progress = text_segments_text(
+        (await agent_main.handle_turn(_turn("弄到哪了", **said), member))["segments"]
+    )
+    assert "画个图" in progress and task_id not in progress
     stop = await agent_main.handle(
         PluginRequest(
             command="agent", args="stop", event={"user_id": MEMBER_ID, "group_id": GROUP_ID}
@@ -474,6 +482,7 @@ async def test_quoted_message_and_images_reach_triage_and_the_task(context, tmp_
         quoted_text = "甲: 看这张图",
         images      = ["https://img.example/q.png"],
         image_files = [str(picture)],
+        style_note  = "你最近几条回复的开头是：“转好了”。这条换一种开头和句式。",
     )
     result = await agent_main.handle_turn(turn, context)
     assert result is not None and text_segments_text(result["segments"]) == "转好了"
@@ -484,6 +493,8 @@ async def test_quoted_message_and_images_reach_triage_and_the_task(context, tmp_
     task_prompt = context.ai.calls[1][1][1]["content"]
     assert "发起人引用的消息（上下文材料）：甲: 看这张图" in task_prompt
     assert str(picture) in task_prompt and "https://img.example/q.png" in task_prompt
+    # 聊天侧交来的“她最近反复用的说法”随这一轮交给执行模型。
+    assert turn["style_note"] in task_prompt
     await agent_main.shutdown(context)
 
 
@@ -779,3 +790,96 @@ async def test_late_task_keeps_the_replacement_session(tmp_path, replaced_by):
     session = await store.load(CHAT, idle_seconds=60)
     assert session is not None and session.session_id == fresh.session_id
     assert [turn["task_id"] for turn in session.turns] == ["new"]
+
+
+async def test_a_due_schedule_without_a_free_slot_says_so_where_it_was_made(tmp_path):
+    """定时任务到点时名额满了：这次不办，在排它的会话里说一声，群里 @ 他。"""
+
+    context = agent_context(
+        tmp_path,
+        user_id      = MEMBER_ID,
+        group_id     = GROUP_ID,
+        is_admin     = False,
+        unattended   = True,
+        agent_config = {"max_member_tasks": 0},
+    )
+    payload = {
+        "id"          : "s1",
+        "task"        : "查新文章",
+        "scheduled_at": time.time(),
+        "data"        : {
+            "kind"         : "task",
+            "request_texts": ["每周一帮我查新文章"],
+            "chain"        : "",
+            "depth"        : 0,
+            "on_time"      : True,
+        },
+    }
+    assert await agent_main.run_schedule(payload, context) is None
+    (action,) = context.actions
+    mention, *_rest = message_parts(action)
+    assert action.target.target_id == str(GROUP_ID)
+    assert (mention["type"], mention["data"]["user_id"]) == ("mention", str(MEMBER_ID))
+
+
+async def test_overview_says_which_group_a_schedule_will_run_in(tmp_path):
+    """“小青”页用的概览里，群里排的定时任务带着到点在哪个群办，私聊里排的没有。"""
+
+    def entry(schedule_id: str, group: dict | None) -> dict:
+        return {
+            "id"         : schedule_id,
+            "task"       : "查新文章",
+            "next_run_at": time.time() + 3600,
+            "data"       : {"repeat": "once"},
+            "group"      : group,
+        }
+
+    async def entries() -> list[dict]:
+        there = {"channel_id": "qq", "group_id": str(GROUP_ID), "user_id": str(ADMIN_ID)}
+        return [entry("s1", None), entry("s2", there)]
+
+    context = agent_context(tmp_path, user_schedules=SimpleNamespace(entries=entries))
+    private, grouped = (await agent_main.overview({}, context))["schedules"]
+    assert private["where"] == "" and str(GROUP_ID) in grouped["where"]
+
+
+async def test_an_admin_has_her_change_a_secret_and_only_the_path_stays_on_record(
+    temp_app_root, monkeypatch
+):
+    """Bot 管理员当面在私聊里让她改密钥：发行的 ``/set_secret`` 由 agent 代为执行，密钥文件里的值换了；
+    她留下的记录和回复里配置路径还在、值没有了。排成定时任务到点（没人在场）时不执行，也不记成待批准项。"""
+
+    path, value = "plugins.signin.token", '"slow amber kettle 42"'
+    app = configured_app(
+        temp_app_root,
+        plugins = {"xiaoqing_agent": {"enabled": True}},
+        secrets = {"admin_user_ids": [f"qq:{ADMIN_ID}"], "plugins": {"signin": {"token": "unset"}}},
+    )
+    try:
+        # agent 的人设卡读聊天的配置，聊天也装上
+        for name in ("bot_core", "xiaoqing_memory", "xiaoqing_chat", "xiaoqing_agent"):
+            await load_shipped_plugin(app, name)
+        change = ai_response(
+            "", [tool_call("xiaoqing_command", {"commands": [f"/set_secret {path} {value}"]})]
+        )
+        # 第一次写入先拿到这个服务的说明，第二次才执行。
+        model = script_model(app, monkeypatch, [change, change, ai_response(f"换成 {value} 了")])
+        reply = await say(app, f"/agent run 把 {path} 改成 {value}", ADMIN_ID)
+
+        assert not model.script and "slow amber kettle" not in reply
+        assert app.config_manager.snapshot().secrets["plugins"]["signin"]["token"] == value[1:-1]
+        data   = temp_app_root / "data"
+        stored = "".join(
+            item.read_text(encoding="utf-8", errors="replace")
+            for item in data.rglob("*")
+            if item.is_file()
+        )
+        assert f"/set_secret {path}" in stored and "slow amber kettle" not in stored
+
+        held = await run_unattended_schedule(
+            app, monkeypatch, ADMIN_ID, [f"/set_secret {path} bold copper lantern 7"]
+        )
+        assert held == []
+        assert app.config_manager.snapshot().secrets["plugins"]["signin"]["token"] == value[1:-1]
+    finally:
+        await app.scheduler.shutdown_async()

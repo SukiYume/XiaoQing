@@ -1,7 +1,7 @@
 """第 1 层：只追加的原始记录。每个范围按月一个 JSONL 文件，读取时容忍损坏的行。
 
 读取走内存缓存（按范围懒加载）；检索直接顺序扫描，不建索引。一个范围一把线程锁，追加在锁内
-完成文件写入和缓存更新。
+完成文件写入和缓存更新。已写下的记录只在隐去指定内容时改写（``redact``），整月文件原子替换。
 """
 
 from __future__ import annotations
@@ -9,14 +9,16 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from core.sdk.address import is_group_scope
-from core.shared.atomic_store import keyed_path_lock
+from core.shared.atomic_store import atomic_write_text, keyed_path_lock
+from core.shared.text import redact
 
 from .model import DAY, GLOBAL, Event, actor_id
 from .text import clip, plain_fields
@@ -191,6 +193,37 @@ class EventLog:
                 if event_result is not None:
                     log.add(event_result)
         return results, next_seq
+
+    def redact(self, scope: str, secrets: Sequence[str]) -> int:
+        """把这个范围的事件里出现的 ``secrets`` 隐去（文字和附加字段），返回改写的条数。
+
+        有改动的月份文件整份重写：先写同目录的临时文件再替换。
+        """
+
+        with self._lock(scope):
+            log    = self._load_locked(scope)
+            events = [
+                replace(event, text=redact(event.text, secrets), refs=redact(event.refs, secrets))
+                for event in log.events
+            ]
+            changed = {
+                new.seq: new for old, new in zip(log.events, events, strict=True) if new != old
+            }
+            try:
+                for month in {month_of(event.ts) for event in changed.values()}:
+                    lines = [
+                        json.dumps(event.to_json(), ensure_ascii=False) + "\n"
+                        for event in events
+                        if month_of(event.ts) == month
+                    ]
+                    atomic_write_text(self._dir(scope) / f"{month}.jsonl", "".join(lines))
+            except OSError:
+                # 可能只换掉了一部分月份，下次在锁内按文件恢复索引。
+                self._logs.pop(scope, None)
+                raise
+            log.events = events
+            log.by_seq.update(changed)
+        return len(changed)
 
     def forget(self, scope: str) -> None:
         with self._lock(scope):
