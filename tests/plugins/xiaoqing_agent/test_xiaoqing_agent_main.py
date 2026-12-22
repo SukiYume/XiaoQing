@@ -488,15 +488,22 @@ async def test_quoted_message_and_images_reach_triage_and_the_task(context, tmp_
 
 
 async def test_undelivered_inline_reply_is_reported_into_history(context):
-    context.ai.script = [_triage("task"), _final("好了")]
+    context.ai.script = [_triage("task"), _final("合计 2468 条")]
     result            = await agent_main.handle_turn(_turn("算一下"), context)
-    assert result is not None and text_segments_text(result["segments"]) == "好了"
+    assert result is not None and text_segments_text(result["segments"]) == "合计 2468 条"
 
     with pytest.raises(TypeError):
         await agent_main.report_delivery({"task_id": result["task_id"], "delivered": "no"}, context)
     assert "结果没发出去" not in await _command(context, "history")
     await agent_main.report_delivery({"task_id": result["task_id"], "delivered": False}, context)
-    assert "结果没发出去" in await _command(context, "history")
+    history = await _command(context, "history")
+    assert "结果没发出去" in history and "合计 2468 条" in history
+    await _command(context, "new")
+    context.ai.script = [_triage("task"), _final("重新算过了")]
+    await agent_main.handle_turn(_turn("再算一次"), context)
+    for _, messages, _ in context.ai.calls[-2:]:
+        assert "算一下" in str(messages) and "结果没发出去" in str(messages)
+        assert "合计 2468 条" not in str(messages)
     await agent_main.shutdown(context)
 
 

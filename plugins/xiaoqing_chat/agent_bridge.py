@@ -105,7 +105,8 @@ async def _recent_history(
 ) -> tuple[list[dict[str, Any]], StoredMessage | None]:
     """最近的聊天（图片带识图描述），以及发起人引用的那条记录。
 
-    更早的、没有明确引用的内容由 agent 需要时用 chat_history 自己查，这里不猜指代。
+    办事回复已在 agent 自己的会话里。只有明确引用时才从聊天记录再带过去。
+    更早的内容由 agent 按需用 chat_history 查。
     """
 
     current   = event.get("message_id")
@@ -156,6 +157,7 @@ async def _recent_history(
             **({"referenced": True} if item is referenced else {}),
         }
         for item in recent
+        if item is referenced or item.role != "assistant" or item.source_plugin != AGENT_PLUGIN
     ], referenced
 
 

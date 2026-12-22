@@ -987,9 +987,7 @@ class AgentRuntime:
         records = await self.store.recent(chat.key, 10)
         if not records:
             return "这个会话还没有 agent 任务记录。"
-        return "\n".join(
-            describe_record(item, result_chars=80, full_paths=False) for item in reversed(records)
-        )
+        return "\n".join(describe_record(item, for_model=False) for item in reversed(records))
 
     async def result_message(
         self, context: Any, chat: ChatRef, task_id: str

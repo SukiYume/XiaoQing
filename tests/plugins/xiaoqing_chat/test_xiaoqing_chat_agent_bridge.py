@@ -193,6 +193,8 @@ async def test_handled_turn_returns_agent_reply_and_records_both_sides(mock_cont
     await result.delivery_receipt.record(True)
     reply = bot_replies(CHAT_ID)[-1]
     assert (reply.source_plugin, reply.content) == ("xiaoqing_agent", "画好了")
+    history, _ = await agent_bridge._recent_history(hctx, _event())
+    assert "画好了" not in [item["text"] for item in history]
 
 
 @pytest.mark.parametrize(("delivered", "recorded"), [(True, True), (False, False), (None, True)])
@@ -603,12 +605,12 @@ async def test_quotes_reach_the_agent_from_the_whole_archive_with_both_images(mo
     new_image.write_bytes(b"fixture")
     store.append(
         CHAT_ID,
-        role       = "user",
-        name       = "甲",
-        user_id    = 1,
-        message_id = 12,
-        ts         = 1.0,
-        parts      = ({"kind": "image", "description": "旧版公告", "file_path": str(old_image)},),
+        role          = "assistant",
+        name          = "小青",
+        source_plugin = "xiaoqing_agent",
+        message_id    = 12,
+        ts            = 1.0,
+        parts         = ({"kind": "image", "description": "旧版公告", "file_path": str(old_image)},),
     )
     for index in range(150):
         store.append(CHAT_ID, role="user", name="乙", content=f"消息 {index}", ts=2.0 + index)
