@@ -179,6 +179,7 @@ async def test_memory_gets_an_errand_record_only_for_turns_that_did_something(ru
     events = memory.store.events.events(CHAT.key)
     notes  = [note for note in memory.store.notes(CHAT.key).values() if note.kind == "work.task"]
     assert [event.kind for event in events] == ["task"] and "预约甲" in events[0].text
+    assert events[0].speaker_text == "预约甲" and "约好了。" in events[0].text
     assert len(notes) == 1 and notes[0].subject == f"person:qq:{ADMIN_ID}"
 
 

@@ -125,14 +125,22 @@ def task_event(
         rows.append(f"回复：{_short(outcome.text, _MAX_REPLY_CHARS)}")
     rows.append(f"结局：{status}")
     summary = _short(f"{task.request_text}（{status}）", 80)
+    # 完整经过留给检索。只有发起人自己的请求和补充可用于整理个人记忆。
+    request = task.request_text if task.source in {"chat", "command"} else ""
+    words   = "\n".join((request, *task.updates)).strip()[:_MAX_TEXT_CHARS]
     return {
         "kind"  : "task",
         "ts"    : task.finished_at,
         "actor" : {"role": "user", "user_id": task.chat.user_id, "name": task.sender},
         "origin": "tool",
         "text"  : "\n".join(rows)[:_MAX_TEXT_CHARS],
-        "refs"  : {"task_id": task.task_id, "status": task.status, "summary": summary},
-        "key"   : f"task:{task.task_id}",
+        "refs"  : {
+            "task_id": task.task_id,
+            "status" : task.status,
+            "summary": summary,
+            "request": words,
+        },
+        "key": f"task:{task.task_id}",
     }
 
 

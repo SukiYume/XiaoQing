@@ -13,7 +13,7 @@ from ..model import Event
 from ..text import clip
 
 # 提示词改版时加一；笔记和页面记下版本，改版后可以只重建旧版本的内容。
-PROMPT_VERSION = 2
+PROMPT_VERSION = 3
 
 Complete = Callable[[list[dict[str, str]]], Awaitable[str]]
 
@@ -55,7 +55,7 @@ def event_line(event: Event, zone: ZoneInfo, bot_name: str) -> str:
     when = local_time(event.ts, zone)
     if event.kind == "task":
         who = f"{event.name or '有人'}<{event.user_id}>" if event.user_id else "有人"
-        return f"e{event.seq} [{when}] （你帮{who}办的一件事）\n{clip(event.text, 800)}"
+        return f"e{event.seq} [{when}] {who}（办事请求）：{clip(event.speaker_text, 800)}"
     if event.role == "assistant":
         return f"e{event.seq} [{when}] {bot_name}（你）：{clip(event.text, 400)}"
     who = f"{event.name or '有人'}<{event.user_id}>" if event.user_id else (event.name or "有人")

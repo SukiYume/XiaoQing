@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -76,10 +77,11 @@ async def test_one_flow_for_reads_and_writes_with_a_persona_reply(tmp_path, writ
             )
         )
     )
-    context = agent_context(tmp_path, catalog=(root,), command_runner=runner.run)
+    catalog = [root]
+    context = agent_context(tmp_path, catalog=catalog, command_runner=runner.run)
 
     def act(_route, messages, kwargs):
-        assert "本轮所用服务的命令说明" in messages[1]["content"]
+        assert root.children[0].usage in messages[0]["content"]
         assert {item["function"]["name"] for item in kwargs["tools"]} >= {
             "xiaoqing_command",
             "final_answer",
@@ -108,6 +110,15 @@ async def test_one_flow_for_reads_and_writes_with_a_persona_reply(tmp_path, writ
         "甲记上了，1 个。" if write else "库存里就一样：甲，1 个。"
     )
     assert len(context.ai.calls) == 3 and runner.run.await_count == 1
+    # 同一会话换了插件声明，旧结果仍能引用，参数用法来自当前目录。
+    revised = replace(root.children[0], usage=root.children[0].usage + " [位置]")
+    catalog[0] = replace(root, children=(revised,))
+    context.ai.script = [_triage("task"), ai_response("可以指定位置")]
+    await agent_main.handle_turn(_turn("这个还能指定位置吗"), context)
+    messages = context.ai.calls[-1][1]
+    assert revised.usage in messages[0]["content"]
+    assert "库存：甲，数量 1" in str(messages[1:])
+    assert root.children[0].usage not in messages[1]["content"]
     assert not context.ai.script
     await agent_main.shutdown(context)
 
@@ -675,11 +686,11 @@ async def test_turns_append_per_initiator_and_trim_oldest(tmp_path):
     base  = Session({"role": "system", "content": "系统"})
     for index in range(4):
         turn            = _session_turn(f"t{index}", f"第{index}件")
-        turn["plugins"] = ["pendo"] if index == 0 else []
+        turn["plugins"] = ["inventory"] if index == 0 else []
         await store.append(CHAT, base, turn, max_turns=3)
         if index == 0:
             loaded = await store.load(CHAT, idle_seconds=60)
-            assert loaded.plugins == ["pendo"]
+            assert loaded.plugins == ["inventory"]
     session = await store.load(CHAT, idle_seconds=60)
     assert session is not None and [turn["task_id"] for turn in session.turns] == ["t1", "t2", "t3"]
     assert session.plugins == [] and session.messages()[0]["content"] == "系统"

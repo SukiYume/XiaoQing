@@ -132,6 +132,14 @@ class Event:
         name: str = self.actor.get("name", "")
         return name
 
+    @property
+    def speaker_text(self) -> str:
+        """能归给说话人的原文。办事经过还包含工具输出和助手回复，只取发起人原话。"""
+
+        if self.kind == "task":
+            return str(self.refs.get("request") or "")
+        return self.text
+
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
 

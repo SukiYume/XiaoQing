@@ -420,6 +420,19 @@ class AgentRuntime:
         memory                       = session.memory if session is not None else ""
         if session is None and config.use_memory:
             memory = await recall_for_session(context, task)
+        # 续聊沿用服务选择，说明按当前目录和权限重新生成，随系统提示一起替换。
+        catalog  = context.get_command_catalog()
+        selected = set(task.plugins)
+        if session is not None:
+            selected.update(session.plugins)
+        contracts: list[str] = []
+        for root in catalog:
+            if root.list_in_agent and root.plugin in selected:
+                lines = catalog_lines(context, root.name)
+                if lines:
+                    env.selected_plugins.add(root.plugin)
+                    contracts.extend(lines)
+        env.catalog_plugins.update(env.selected_plugins.intersection(task.plugins))
         system = build_system_message(
             bot_name     = configured_bot_name(context),
             sender       = task.sender,
@@ -430,7 +443,8 @@ class AgentRuntime:
             shell        = env.shell.label,
             workspace    = str(env.workspace),
             tool_names   = tuple(tools),
-            capabilities = capability_summary(context.get_command_catalog(), context.principal),
+            capabilities = capability_summary(catalog, context.principal),
+            contracts    = contracts,
             memory       = memory,
             self_text    = self_description(context) if task.admin else "",
         )
@@ -446,21 +460,8 @@ class AgentRuntime:
         if task.unattended is not None:
             # 他排这件事时说的前几句也是原话；最后一句就是这一轮的“本轮原话”。
             env.session_requests = (*task.unattended.words[:-1], *env.session_requests)
-        answered             = await self._answer_pending(context, task, env)
-        known                = set(session.plugins)
-        contracts: list[str] = []
-        for root in context.get_command_catalog():
-            if not root.list_in_agent:
-                continue
-            if root.plugin in known:
-                env.selected_plugins.add(root.plugin)
-            elif root.plugin in task.plugins:
-                lines = catalog_lines(context, root.name)
-                if lines:
-                    env.selected_plugins.add(root.plugin)
-                    env.catalog_plugins.add(root.plugin)
-                    contracts.extend(lines)
-        turn = build_turn_message(
+        answered = await self._answer_pending(context, task, env)
+        turn     = build_turn_message(
             task       = task,
             now        = now,
             timezone   = zone,
@@ -470,7 +471,6 @@ class AgentRuntime:
             recent     = recent,
             images     = images,
             image_refs = image_refs,
-            contracts  = contracts,
             pending    = pending_block(answered, env.pending, zone),
         )
         ai = context.capabilities.ai
@@ -629,7 +629,7 @@ class AgentRuntime:
         messages: list[dict[str, Any]],
         outcome: Outcome | None,
     ) -> None:
-        """把这一轮接到会话后面：下一句话接着这里说，前面的结果和服务说明都在。"""
+        """把这一轮接到会话后面，保留执行结果和本轮选用的服务名。"""
 
         if not messages:
             return

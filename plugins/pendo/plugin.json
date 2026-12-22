@@ -51,7 +51,7 @@
                 {
                     "name": "event",
                     "aliases": ["e", "calendar", "日程", "事件"],
-                    "help": "日历事件与预约，event 管理单次、重复和多节点日程，支持开始时间、地点和多次提醒",
+                    "help": "日历事件与预约，event 管理单次、重复和多节点日程，支持开始时间、地点和多次提醒。代办后按结果说明事项和实际安排的时间。",
                     "usage": "/pendo event <add|record|list|view|edit|delete|reminders> [args...]",
                     "effect": "read",
                     "examples": ["/pendo event"],
@@ -386,7 +386,7 @@
                 {
                     "name": "ledger",
                     "aliases": ["bill", "finance", "记账", "账单"],
-                    "help": "管理个人账目。add 带金额和描述或 quick 可一次完成；list/search 找记录，view 查看返回的 ID，edit 原地修改。省略字段使用默认值。",
+                    "help": "管理个人账目。add 带金额和描述或 quick 可一次完成。list/search 找记录，view 查看返回的 ID，edit 原地修改。记账成功后按回报简述交易摘要和金额，用户要求的其他明细按实际结果提供。",
                     "usage": "/pendo ledger <add|quick|record|list|view|edit|delete|summary> [参数]",
                     "effect": "read",
                     "examples": ["/pendo ledger"],

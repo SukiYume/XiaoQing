@@ -258,9 +258,10 @@ def build_system_message(
     shell: str,
     workspace: str,
     tool_names: Sequence[str],
-    capabilities: str = "",
-    memory: str       = "",
-    self_text: str    = "",
+    capabilities: str        = "",
+    contracts: Sequence[str] = (),
+    memory: str              = "",
+    self_text: str           = "",
 ) -> dict[str, Any]:
     """执行阶段的系统提示：身份、环境、原则、记忆和人设。配置稳定时保持相同前缀。
 
@@ -274,6 +275,8 @@ def build_system_message(
         extra.append(
             _COMMAND_HINT.format(capabilities=capabilities or "（用 xiaoqing_commands 查看）")
         )
+        if contracts:
+            extra.append("当前服务的命令说明（可直接执行）：\n" + "\n\n".join(contracts))
     if task.admin:
         requester   = f"Bot 管理员{sender}"
         environment = _LOCAL_ENVIRONMENT.format(
@@ -338,11 +341,10 @@ def build_turn_message(
     since: float,
     recent: Sequence[dict[str, Any]],
     images: Sequence[str],
-    contracts: Sequence[str],
     image_refs: Sequence[str] = (),
     pending: str              = "",
 ) -> dict[str, Any]:
-    """会话里的一轮请求：新加载的服务说明、近况和近期聊天，末尾放当前时间与发起人的原话。
+    """会话里的一轮请求：近况和近期聊天，末尾放当前时间与发起人的原话。
 
     ``since`` 是上一轮结束的时刻。聊天包含这之后的消息和发起人引用的那条。
     ``recent`` 在新会话里提供近期任务。``image_refs`` 是本轮附图在 read_image 里的编号。
@@ -351,8 +353,6 @@ def build_turn_message(
     """
 
     sections: list[str] = []
-    if contracts:
-        sections.append("本轮所用服务的命令说明（可直接执行）：\n" + "\n\n".join(contracts))
     if task.unattended is not None:
         sections.append(_unattended_section(task.unattended, timezone))
     if pending:

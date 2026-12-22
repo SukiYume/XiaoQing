@@ -78,7 +78,7 @@ flowchart TD
 | `follow_ups.py` | 用 `inbound_backlog` 检查同一个人后面有没有聊天消息。命令、单独的链接、`@` 别人和空消息不算。`yields_to_follow_up` 决定这一轮让不让，`carry_turn` 把没回答的话和“仍在跟她说”的状态交给下一条，45 秒内有效；生成前和投递前都用它们 |
 | `frequency_control.py` | 检查间隔、冷却、每分钟上限和参与概率，返回这一轮的参与决定（`ReplyGateDecision`）。接她话的消息（`follows_own_reply`）用较短的间隔、不算每分钟上限、不抽签。找出只有内置表情、没有内容的图片和标点的群消息，按低信息群消息处理 |
 | `generation_limiter.py` | 限制所有聊天、单个会话和单个用户同时生成多少回复，以及每个用户每天最多生成多少次。同一会话的下一轮会先等上一条回复保存结果 |
-| `persona.py` | 找到这个插件用的人设卡文件：`personality.persona_file`、插件 `config/` 目录下的 `persona.md`（如果存在）或默认的 `core/persona.md`。卡片由 `core/sdk/persona.py` 解析，按标记取出人物事实、聊天方式、示例、办事规则、心情和作息 |
+| `persona.py` | 按配置找到人设卡，路径优先级见 [人设卡的写法](README.md#人设卡的写法)。`core/sdk/persona.py` 按标记取出人物事实、聊天方式、闲聊示例、办事口吻、心情和作息 |
 | `turn_generation.py` | 在会话锁内写入用户消息，获准后在锁外请求草稿；没有可发的回复而又是直接回复时，从 `fallback_idle_replies` 挑一句 |
 | `reply_plan.py` | 汇集当轮资料：统一记忆、近期对话、人设、网上生活、反应规则和可发素材，生成 `ReplyGenerationPlan` 供每次尝试复用 |
 | `reply_generator.py` | 请求生成并解析草稿、核对依据，必要时携带具体原因修正一次。既不是 `forced`、也不是接她话（`follows_up`）的一轮，模型输出里有 `SKIP_TURN_RE` 认出的不接标记时记 `reply.skip`，不发也不重新生成。整理分段，并把图片接到回复里；每次模型返回后核对这一轮是否已经作废 |

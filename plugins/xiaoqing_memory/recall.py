@@ -400,11 +400,12 @@ def _hits_block(
     for event in store.events.after(req.scope, store.scope_state(req.scope)["watermark"]):
         if not event_visible(event, req.scope) or now - event.ts > _EVENT_HIT_DAYS * DAY:
             continue
-        if any(event.text[:40] in line or line[:40] in event.text for line in req.recent if line):
+        text = event.speaker_text
+        if not text or any(text[:40] in line or line[:40] in text for line in req.recent if line):
             continue
-        score = overlap(query_tokens, event.text)
+        score = overlap(query_tokens, text)
         if score >= _MIN_HIT_OVERLAP + 1:
-            line = f"- {ago(now - event.ts)}{speaker(event)}说过：{clip(event.text, 80)}"
+            line = f"- {ago(now - event.ts)}{speaker(event)}说过：{clip(text, 80)}"
             rows.append((score, (line, (), f"e{event.seq}")))
 
     rows.sort(key=lambda item: -item[0])

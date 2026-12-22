@@ -1,7 +1,7 @@
 """发起人和小青的办事会话：同一个人在同一个会话里接着说，就接在同一份消息记录后面。
 
 一个会话是一条系统提示加若干轮：每轮从发起人的一句话开始，到这次任务结束为止，包括模型的调用和
-工具的回报。下一句话接在最后一轮后面继续跑，前面的结果、ID 和服务说明都还在，不用从任务记录里重新拼。
+工具的回报。下一句话接在最后一轮后面继续跑，沿用前面的结果和 ID，按保留的服务名加载当前说明。
 隔了 ``idle_seconds`` 没说话就开新会话；轮数和总字数超过上限时从最早的一轮开始丢。
 """
 
@@ -224,7 +224,7 @@ class SessionStore:
             turns = [*previous, turn][-max_turns:]
             while len(turns) > 1 and sum(_size(item) for item in turns) > _MAX_SESSION_CHARS:
                 turns.pop(0)
-            # 工具说明随所在轮次一起保留；裁掉该轮后，下一次使用时重新加载说明。
+            # 只保留这些轮次里选用或查过的服务。
             plugins = dict.fromkeys(plugin for item in turns for plugin in item["plugins"])
             payload = {
                 "revision"  : revision + 1,

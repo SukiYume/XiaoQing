@@ -190,7 +190,7 @@
         {
           "name": "say",
           "aliases": ["说", "发"],
-          "help": "以小青的身份把内容原样发到一个群或私聊，发出后记成她在那个会话里的发言。内容就是要发出去的那句话；群里要 @ 人时写 @账号",
+          "help": "以小青的身份把内容原样发到一个群或私聊，发出后记成她在那个会话里的发言。群里要 @ 人时写 @账号。按回报说明目标会话和送达状态，发起人要求时再引用原话。",
           "usage": "/channel say <范围键> <内容>",
           "effect": "send",
           "examples": ["/channel say g-4-demo-gezdgnbvgy3tqoi 这张图好可爱", "/channel say u-4-demo-geydambr 我到了"],

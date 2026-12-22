@@ -208,8 +208,8 @@ def schedule_tools(env: ToolEnv) -> dict[str, Tool]:
     tools    = [
         Tool(
             "schedule_task",
-            "替发起人排一件以后某个时候去办的事（他说明天、下周一、每天早上帮他办什么时）：到点时你自己去办，"
-            "办完告诉他。只是提醒他自己去做某件事时用命令里现成的提醒功能，不用这个。"
+            "安排你自己在指定时间执行一项任务，办完告诉发起人。"
+            "现有命令能直接满足请求时按该命令的说明办理。"
             "at 写第一次去办的时刻，格式 YYYY-MM-DD HH:MM，按“当前时间”里的时区。"
             "repeat 不填就是只办一次；要重复写 daily、weekdays、weekly（按 at 那天是周几）或 monthly（按 at 那天是几号）。"
             "task 用一句话写清到时候要做什么、怎么交代给他。on_time 为 true 时结果一出来就发给他"

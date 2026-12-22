@@ -2,7 +2,7 @@
 
 模型读一批带编号的原始记录，给出新笔记、再次印证的旧笔记和说法变了的旧笔记，每条都引用事件编号
 并附逐字摘录。这里逐条核对：编号在这一批里；摘录是那条原文里的连续片段；关于某人的笔记，引用的
-必须是这个人自己说的话（或者替他办的事）；类型在白名单里。和已有笔记说的是同一件事时只更新印证
+必须是这个人自己说的话或本人提出的办事要求；类型在白名单里。和已有笔记说的是同一件事时只更新印证
 时间，不新增。
 
 群聊里顺带给出这段在聊的话题词（``topics``），只核对出处编号在这一批里，见 ``topics.py``。
@@ -31,13 +31,14 @@ _SAME_NOTE    = 0.6
 _MAX_NOTES    = 30
 _MAX_TOPICS   = 6
 
-SYSTEM = """你是{bot}。下面是你最近在{place}里的一段聊天记录（还有你帮人办事的经过），每条前面有编号 e<数字>。
+SYSTEM = """你是{bot}。下面是你最近在{place}里的聊天记录和办事请求，每条前面有编号 e<数字>。
 
 这份记忆是给以后的你用的：下次和这个人聊天、帮他办事时，哪些事不记下来就会忘，记得就能接得上。聊天记录本身会留着，可以再查，所以不用复述发生了什么，记的是他们当真告诉你的、以后用得上的那部分——这个人是什么样的人、他的情况和近况、他手头在做的事、他在意什么、你们之间的约定和梗、办事时他习惯怎么做；群里的话，还有这个群是什么样的、大家一起在做的事、常聊什么、群里的梗。问你记不记得、考你、开玩笑或打比方时顺带说出的情况，你没法确认，不算他告诉你的事。
 
-已经记过的事在“已有记忆”里。同一件事又被提到，放进 same；说法变了（搬家了、换工作了、改主意了），或者他不想再让你提起这件事了，放进 changed，写新的说法和 usage；用户明确说已完成或取消的事在 changed 里填 ended=true 和完成依据。你办事时替他记进 Pendo 的日程、待办和回执由 Pendo 留着，从办事经过里只摘他的长期习惯和持续在做的事。只有真正新的事才放进 notes。没什么值得记的就都给空数组。
+同一件事又被提到，放进 same。说法变了或他要求以后别再提，放进 changed，写新的说法和 usage。用户明确说已完成或取消的事在 changed 里填 ended=true 和完成依据。只有真正新的事才放进 notes。没什么值得记的就都给空数组。
 
-每条都要给出处：source 是那条记录的编号，quote 是从那条原文里原样摘的一小段（不改字、不拼接，10 到 30 字）。关于某个人的事，出处必须是他本人说的话，或者你替他办的那件事。
+办事请求里只摘本人说明的个人情况、持续在做的事和明确适用于以后的习惯。单次参数、插件用法和执行结果留在办事记录里。
+每条都要给出处。source 是那条记录的编号，quote 从原文里逐字摘取连续的 10 到 30 字。关于某个人的事只能引用他本人的发言和请求。
 
 只输出一个 JSON 对象：
 {{"notes":[{{"kind":"person.fact","about":"demo:123","text":"...","attribute":"","usage":"normal","until":"","source":"e12","quote":"..."}}],
@@ -72,7 +73,7 @@ def batches(events: Sequence[Event], max_chars: int) -> list[list[Event]]:
     current: list[Event]       = []
     size                       = 0
     for event in events:
-        cost = min(len(event.text), 800) + 30
+        cost = min(len(event.speaker_text), 800) + 30
         if current and size + cost > max_chars:
             groups.append(current)
             current, size = [], 0
@@ -99,7 +100,7 @@ def build_messages(
 ) -> list[dict[str, str]]:
     group      = is_group_scope(scope)
     place      = "这个群" if group else "这段私聊"
-    lines      = [event_line(event, zone, bot_name) for event in batch]
+    lines      = [event_line(event, zone, bot_name) for event in batch if event.speaker_text]
     known_rows = [
         {"id": note.id, "about": note.subject, "kind": note.kind, "text": note.text}
         for note in known
@@ -130,8 +131,10 @@ def _cited(batch_by_seq: Mapping[int, Event], item: Mapping[str, Any]) -> tuple[
     event = batch_by_seq.get(seq_of(item.get("source")))
     if event is None:
         return None, "source_not_in_batch"
+    if event.role != "user":
+        return None, "not_speaker"
     quote = squash(item.get("quote"))
-    if not quote_in(quote, event.text):
+    if not quote_in(quote, event.speaker_text):
         return None, "quote_not_found"
     return event, ""
 
@@ -162,10 +165,8 @@ def _resolve_subject(
             return "group_note_outside_group"
         return group_subject(scope), "reported", event.origin
     about = item.get("about")
-    # 关于某人的事，出处必须是他本人说的话，或者替他办的那件事。
+    # 关于某人的事，出处必须是他本人说的话或提出的请求。
     if not about or about != event.user_id:
-        return "not_speaker"
-    if event.kind == "message" and event.role != "user":
         return "not_speaker"
     return person_subject(about), "stated", "user" if event.kind == "message" else "tool"
 
@@ -252,7 +253,7 @@ def parse(
             observed_at = event.ts,
             expires_at  = ends + ENDED_KEEP_DAYS * DAY if ends else 0.0,
         )
-        # 同一时间只有一个答案的属性：旧说法被替换，页面里留一句“以前是……”。
+        # 同一时间只有一个答案的属性用新说法替换旧说法。
         if attribute:
             for earlier in chain(known.values(), result.added):
                 if (

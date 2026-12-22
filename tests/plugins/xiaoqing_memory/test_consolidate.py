@@ -470,12 +470,20 @@ async def test_budget_is_reserved_before_calls_and_failures_keep_watermark(store
 
 @pytest.mark.unit
 async def test_facts_learned_while_doing_an_errand_stay_facts(store):
+    request = "订了周五去成都的高铁，以后行程按时间排序"
     record(
         store,
         agent_user(GROUP),
         GROUP,
         events=[
-            task_event("订了周五去成都的高铁，记账默认用微信", ALI, "阿梨", "t1", task_id="t1")
+            task_event(
+                f"原话：{request}\n回复：默认按车次分组",
+                ALI,
+                "阿梨",
+                "t1",
+                task_id = "t1",
+                request = request,
+            )
         ],
         now=T0 + 10,
     )
@@ -492,9 +500,16 @@ async def test_facts_learned_while_doing_an_errand_stay_facts(store):
                 {
                     "kind"  : "person.pref",
                     "about" : f"qq:{ALI}",
-                    "text"  : "记账默认用微信",
+                    "text"  : "行程按时间排序",
                     "source": "e1",
-                    "quote" : "记账默认用微信",
+                    "quote" : "以后行程按时间排序",
+                },
+                {
+                    "kind"  : "person.pref",
+                    "about" : f"qq:{ALI}",
+                    "text"  : "按车次分组",
+                    "source": "e1",
+                    "quote" : "默认按车次分组",
                 },
             ]
         }
@@ -502,7 +517,8 @@ async def test_facts_learned_while_doing_an_errand_stay_facts(store):
     await consolidate_scope(store, CFG, deps(model), GROUP, force=True, rewrites=0)
     kinds = {note.text: note.kind for note in store.notes(GROUP).values()}
     assert kinds["周五去成都"] == "person.fact"
-    assert kinds["记账默认用微信"] == "person.pref"
+    assert kinds["行程按时间排序"] == "person.pref"
+    assert "按车次分组" not in kinds
 
 
 class _HeldModel:

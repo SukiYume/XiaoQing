@@ -75,7 +75,7 @@ def _context(events: EventLog, cited: Sequence[Event]) -> tuple[Event, ...]:
     return tuple(
         event
         for scope, seq in sorted(nearby - cited_keys)
-        if (event := events.get(scope, seq)) is not None
+        if (event := events.get(scope, seq)) is not None and event.speaker_text
     )[-_CONTEXT_BEFORE * 2 :]
 
 
@@ -101,7 +101,9 @@ def candidates(
                 if source["type"] == "event" and source["scope"] == page.scope
             )
             evidence = tuple(
-                event for seq in keys if (event := events.get(page.scope, seq)) is not None
+                event
+                for seq in keys
+                if (event := events.get(page.scope, seq)) is not None and event.speaker_text
             )
             if evidence:
                 found.append(
@@ -116,7 +118,7 @@ def build_messages(
 ) -> list[dict[str, str]]:
     def said(event: Event, limit: int) -> str:
         who = event.name or ("你" if event.role == "assistant" else "有人")
-        return f"[{local_time(event.ts, zone)}] {who}：{clip(event.text, limit)}"
+        return f"[{local_time(event.ts, zone)}] {who}：{clip(event.speaker_text, limit)}"
 
     rows = []
     for number, candidate in enumerate(batch, start=1):

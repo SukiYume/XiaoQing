@@ -122,7 +122,7 @@ class ToolEnv:
     writes: dict[str, str] = field(default_factory=dict)
     # 本轮可直接执行命令的服务：分流选定或用 xiaoqing_commands 查过用法的；其他服务先查再用。
     selected_plugins: set[str] = field(default_factory=set)
-    # 本轮实际提供了命令说明的服务，随该轮保存和裁剪。
+    # 本轮选用或查过的服务，随该轮保存和裁剪。
     catalog_plugins: set[str] = field(default_factory=set)
     # 每项未决写入以命令码和参数区分，插件给出的确认命令指向原写入。
     unresolved_commands: dict[str, str] = field(default_factory=dict)
@@ -1391,7 +1391,7 @@ def _command_tools(add: Callable[..., None]) -> None:
     add(
         "xiaoqing_commands",
         _xiaoqing_commands,
-        "查询 XiaoQing 已有命令及用法。上下文里已经有某个服务的命令说明时直接用，不必再查；"
+        "查询 XiaoQing 已有命令及用法。本轮已经提供的命令说明可直接使用。"
         "要用其他服务或用法不明时再查，查过的服务随后可以直接执行。"
         "不带 query 列顶层命令；query 可填完整路径、别名或空格分隔关键词："
         "完整路径（如“插件名 子命令”）给出该命令的参数、默认值和全部示例，关键词搜索相关命令。按 page 翻页。",
@@ -1403,16 +1403,11 @@ def _command_tools(add: Callable[..., None]) -> None:
         _xiaoqing_command,
         "以发起人的身份按顺序执行一组 XiaoQing 命令，查询和写入都用它；权限和场景限制与发起人本人发送时相同，"
         "只支持单次调用的命令。\n"
-        "- 参数按上下文里的命令说明填写。还没有说明的服务：查询可以直接执行，写入会先返回该服务的说明。\n"
-        "- 参数、默认值和确认方式由命令说明定义。接受自然语言的参数保留用户的具体要求，指代补成明确对象；"
-        "结构化参数按说明对应字段。\n"
+        "- 还没有说明的服务可直接查询，写入会先返回该服务的说明。按命令说明填写参数。\n"
         "- 参数已齐备的多条命令放进同一个 commands，按请求的顺序执行；依赖前一条结果的命令在拿到结果后组织。"
         "某条写入失败、待确认或重复时停在那一条，后面的不执行。\n"
         "- 单项写入报错后，修正参数时用 retry_of 指明原失败命令。\n"
-        "- 修改作用于原记录；删除限定到指定对象和数量。\n"
-        "- 需要完整分页清单时带 all_pages。\n"
-        "- 需要提及时写 @用户编号。代码执行、远端命令和编程任务在本轮提供时改用 run_python、ssh_run、codex_run；"
-        "插件的会话列表、配置、历史等管理功能通过对应命令查询。",
+        "- 操作限定在发起人指定的对象和数量内。需要完整分页清单时带 all_pages。",
         "commands",
         commands={
             "type"       : "array",

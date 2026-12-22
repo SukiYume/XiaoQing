@@ -128,7 +128,7 @@ async def extract_scope(
         cited      = set().union(
             *(page.note_ids() for subject in subjects if (page := store.page(scope, subject)))
         )
-        keywords = tokens(" ".join(event.text for event in batch))
+        keywords = tokens(" ".join(event.speaker_text for event in batch))
         others   = sorted(
             (note for note in known.values() if note.id not in cited),
             key     = lambda note: (overlap(keywords, note.text), note.observed_at),
@@ -448,9 +448,9 @@ def in_night(cfg: MemoryConfig, moment: datetime) -> bool:
 
 
 def from_people(event: Event) -> bool:
-    """别人说的话，或者她替人办的事；她自己的消息和推送不算。"""
+    """群友或私聊对象的发言和办事请求。"""
 
-    return (event.kind == "message" and event.role == "user") or event.kind == "task"
+    return event.role == "user" and bool(event.speaker_text)
 
 
 async def nightly_pass(store: MemoryStore, cfg: MemoryConfig, deps: Deps, moment: datetime) -> None:
