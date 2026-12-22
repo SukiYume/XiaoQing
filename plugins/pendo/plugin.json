@@ -386,7 +386,7 @@
                 {
                     "name": "ledger",
                     "aliases": ["bill", "finance", "记账", "账单"],
-                    "help": "管理个人账目。add 带金额和描述或 quick 可一次完成。list/search 找记录，view 查看返回的 ID，edit 原地修改。记账成功后按回报简述交易摘要和金额，用户要求的其他明细按实际结果提供。",
+                    "help": "管理个人账目。用 add、quick 或 record 代记时，分类优先用本次指定的，其次用本人明确说过的分类偏好。两者都没有时，保存前先用 /pendo search <摘要> type:ledger transaction_type:<expense|income> 查本人历史。只看摘要完全相同、收支方向一致的账目，分类一致就沿用。没有稳定匹配时按摘要选明显的常用分类（午饭→餐饮、打车→交通），拿不准用其他。记账成功后按回报简述交易摘要和金额，分类、编号等明细在用户询问或需要核对时再说。用 list 或 /pendo search 找记录，凭返回的 ID 用 view 查看、edit 原地修改。",
                     "usage": "/pendo ledger <add|quick|record|list|view|edit|delete|summary> [参数]",
                     "effect": "read",
                     "examples": ["/pendo ledger"],
@@ -394,7 +394,7 @@
                     "subcommands": [
                         {
                             "name": "add",
-                            "help": "带金额和描述一次保存；空参数进入真人交互。Agent 使用带参数形式。金额为正数，以元填写。type:expense 表示支出（默认），type:income 表示收入，也可用 out 或 in。保留完整的交易摘要，含空格的字段值用双引号。cat 或 category 填分类，支持自定义。按用户指定的分类记账，省略时按摘要选明显对应的常用分类（午饭→餐饮、打车→交通），其余用其他。date 填 YYYY-MM-DD，默认用户当地今天，摘要中的时间词原样保留。",
+                            "help": "带金额和描述一次保存。空参数进入真人交互，Agent 使用带参数形式。金额为正数，以元填写。type:expense 表示支出（默认），type:income 表示收入，也可用 out 或 in。保留完整的交易摘要，含空格的字段值用双引号。cat 或 category 填选定的分类，支持自定义，省略时存为其他。date 填 YYYY-MM-DD，默认用户当地今天，摘要中的时间词原样保留。",
                             "usage": "/pendo ledger add <金额> <描述> [type:expense|income] [cat:分类] [date:YYYY-MM-DD]",
                             "effect": "write",
                             "examples": ["/pendo ledger add 32 打车 cat:交通", "/pendo ledger add 68 订阅费 cat:服务 date:2026-10-27", "/pendo ledger add 1000 奖金 type:income cat:奖金"],
@@ -410,7 +410,7 @@
                         },
                         {
                             "name": "quick",
-                            "help": "单条命令保存账目，参数与 add 相同。金额为正数，以元填写。type:expense 表示支出（默认），type:income 表示收入，也可用 out 或 in。保留完整的交易摘要，含空格的字段值用双引号。cat 或 category 填分类，支持自定义。按用户指定的分类记账，省略时按摘要选明显对应的常用分类（午饭→餐饮、打车→交通），其余用其他。date 填 YYYY-MM-DD，默认用户当地今天，摘要中的时间词原样保留。",
+                            "help": "单条命令保存账目，参数与 add 相同。金额为正数，以元填写。type:expense 表示支出（默认），type:income 表示收入，也可用 out 或 in。保留完整的交易摘要，含空格的字段值用双引号。cat 或 category 填选定的分类，支持自定义，省略时存为其他。date 填 YYYY-MM-DD，默认用户当地今天，摘要中的时间词原样保留。",
                             "usage": "/pendo ledger quick <金额> <描述> [type:expense|income] [cat:分类] [date:YYYY-MM-DD]",
                             "effect": "write",
                             "examples": ["/pendo ledger quick 32 打车 cat:交通", "/pendo ledger quick 68 订阅费 cat:服务 date:2026-10-27", "/pendo ledger quick 1000 奖金 type:income cat:奖金"],
