@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -370,6 +371,8 @@ async def test_random_image_advances_posted_state_only_after_delivery_ack(contex
     image_dir = context.data_dir / "images"
     image_dir.mkdir()
     (image_dir / "retry.jpg").write_bytes(_image_bytes("JPEG"))
+    # 抓下来很久的图照样留着、照样能发。
+    os.utime(image_dir / "retry.jpg", (0, 0))
     monkeypatch.setattr(twitter.random, "shuffle", lambda values: None)
 
     first = await twitter.handle(PluginRequest(command="twimg"), context)

@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import random
 import re
 from collections.abc import Mapping
@@ -135,8 +136,9 @@ MAX_CURSOR_CHARS         = 4096
 MEME_OFFER_IMPORTANCE    = 0.4  # 递进账本的趣图重要度，低于日程和论文（账本默认的 0.5）
 MEME_OFFER_FRESH_SECONDS = 3 * 24 * 3600  # 递出去的趣图过了这么久（秒）还没说就不再说
 
+# 抓下来的图长期留着，不按时间过期：只在超过张数或总大小时删最旧的。
 IMAGE_CACHE_LIMITS = FileCacheLimits(
-    max_entries=5_000, max_bytes=MAX_IMAGE_CACHE_BYTES, ttl_seconds=90 * 24 * 60 * 60
+    max_entries=5_000, max_bytes=MAX_IMAGE_CACHE_BYTES, ttl_seconds=math.inf
 )
 
 _TIMELINE_URL                 = "https://x.com/i/api/graphql/mF05yo9gtSsl1tFPPHNEgQ/UserTweets"
