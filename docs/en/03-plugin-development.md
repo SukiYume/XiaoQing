@@ -778,7 +778,7 @@ secrets  = settings.plugin_secrets(context.plugin_name)
 revision = settings.revision
 ```
 
-- `settings.config` contains only the shared fields (`bot_name`, `persona_file`, `command_prefixes`, `timezone`, and `require_bot_name_in_group`) and the current plugin's public namespace.
+- `settings.config` has three parts: the shared fields (`bot_name`, `persona_file`, `command_prefixes`, `timezone`, and `require_bot_name_in_group`), the current plugin's public namespace, and the part of `ai` needed to resolve the plugin's routes, which is `ai.models` and the `ai.routes` entries that are global or belong to the plugin. It never contains `ai.providers` or routes specific to another plugin.
 - `settings.secrets` contains only sensitive business settings from the current plugin's namespace.
 - `plugin_config()` and `plugin_secrets()` return the plugin's business settings directly from those two views.
 
@@ -1249,7 +1249,7 @@ If an image fails validation, the function raises `ImageValidationError`. Decodi
 
 ### AI routes
 
-To use an AI model, first give the task a route name, such as `chat` for ordinary conversation. Choose its models under `config.plugins.<plugin_name>.ai.routes.<route_name>`, then call it through the plugin's AI capability:
+To use an AI model, first give the task a route name, such as `chat` for ordinary conversation. Choose its models under `ai.routes` in `config.json`, then call it through the plugin's AI capability:
 
 ```python
 # Call a configured plugin route through the AI capability and declare required modalities
@@ -1265,11 +1265,11 @@ result = await ai.complete(
 reply = result.content
 ```
 
-In `config.json`, the value of `plugins.greet_demo.ai.routes.chat` can be a model name, a list of model names, or the name of an `ai.chains` entry. Core resolves shared profiles and credentials for the caller. Each plugin owns its task defaults. See the [AI/VLM registry](06-configuration.md#aivlm-registry).
+When `greet_demo` calls `chat`, Core looks in `ai.routes` for `greet_demo.chat` first, then for the global `chat`. A route name used by a plugin contains no dot; a call with a dotted name fails with a configuration error. The value of a route is one model reference, or a list of model references in the order Core should try them. Core resolves models and credentials for the caller. Each plugin owns its task defaults. See the [AI/VLM registry](06-configuration.md#aivlm-registry).
 
 - To diagnose a problem, an administrator can use `pinned_model` to choose a specific model on the route.
-- `list_models()` returns available profiles that support the required input types. A profile is the model's name in the settings, and each entry has `name`, `provider`, `model` and `modalities`.
-- The result has `content` (the reply text), `profile` (the model name actually used), `finish_reason` and the full `response`.
+- `list_models()` returns the available models that support the required input types. Each entry has `name` (the model reference as written in the route), `provider`, `model` and `modalities`.
+- The result has `content` (the reply text), `profile` (the model actually used, written like `name`), `finish_reason` and the full `response`.
 
 For the full parameters and return values, see [AI Capability in the API reference](05-api-reference.md#ai-capability).
 

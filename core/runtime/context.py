@@ -15,6 +15,7 @@ import aiohttp
 
 from core.runtime.config import freeze_config_mapping
 from core.sdk.address import PeerId, current_channel
+from core.sdk.ai import plugin_ai_view
 from core.sdk.execution import current_callback_deadline
 from core.sdk.interfaces import (
     PluginCapabilities,
@@ -44,11 +45,16 @@ _PLUGIN_PUBLIC_CONFIG_KEYS = (
 def plugin_view(
     plugin: str, source: Mapping[str, Any], *, secrets: bool = False
 ) -> Mapping[str, Any]:
-    """只含这个插件的配置或密钥（配置另带几项公开的全局项）的只读视图。"""
+    """只含这个插件的配置或密钥的只读视图。
 
-    view = (
-        {} if secrets else {key: source[key] for key in _PLUGIN_PUBLIC_CONFIG_KEYS if key in source}
-    )
+    配置另带几项公开的全局项，以及 ``ai`` 里它解析自己的 route 用得到的部分（见 ``plugin_ai_view``）。
+    """
+
+    view: dict[str, Any] = {}
+    if not secrets:
+        view = {key: source[key] for key in _PLUGIN_PUBLIC_CONFIG_KEYS if key in source}
+        if "ai" in source:
+            view["ai"] = plugin_ai_view(source, plugin)
     view["plugins"] = {plugin: plugin_namespace(source, plugin)}
     return freeze_config_mapping(view)
 

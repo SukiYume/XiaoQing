@@ -19,7 +19,7 @@ from pydantic import (
 )
 
 from core.sdk.address import parse_owner_id
-from core.sdk.ai import declare_route_defaults, resolve_route_config
+from core.sdk.ai import declare_route_defaults, resolve_route_config, route_in_config
 from core.sdk.persona import PersonaCard
 
 from ..constants import DEFAULT_BOT_NAME_ONLY_REPLIES, DEFAULT_FALLBACK_IDLE_REPLIES
@@ -417,7 +417,7 @@ def load_xiaoqing_chat_config(
     if behavior_path.exists():
         behavior = json.loads(behavior_path.read_text(encoding="utf-8"))
         if "ai" in behavior:
-            raise ValueError("AI routes belong in config.plugins.xiaoqing_chat.ai")
+            raise ValueError("AI routes belong in config.ai.routes")
         data = dict(behavior)
     data = _merge_config_mappings(data, deployment)
 
@@ -427,11 +427,9 @@ def load_xiaoqing_chat_config(
     personality["card"] = PersonaCard.load(persona_card_path(plugin_dir, persona_file))
     data["personality"] = personality
     cfg: XiaoQingChatConfig = XiaoQingChatConfig.model_validate(data)
-    # 模型路由从部署配置读取，防止插件行为文件覆盖已选的提供方。
-    plugin_ai = deployment.get("ai")
-    routes    = plugin_ai.get("routes", {}) if isinstance(plugin_ai, Mapping) else {}
-    for name in routes:
-        if name not in cfg._llm_configs:
+    # 模型路由从主配置的 ai.routes 读取，插件行为文件改不了已选的模型。
+    for name in cfg._llm_configs:
+        if not route_in_config(context_config, "xiaoqing_chat", name):
             continue
         route                  = resolve_route_config(context_config, "xiaoqing_chat", name)
         defaults               = LLMCallConfig()

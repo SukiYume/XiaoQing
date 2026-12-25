@@ -332,6 +332,38 @@ def test_agent_interruption_releases_the_session(context, fake_codex, stop):
     context.send_action.assert_not_awaited()
 
 
+@pytest.mark.parametrize("sandbox", ["workspace-write", "danger-full-access"])
+def test_agent_task_starts_only_where_codex_can_work(tmp_path, fake_codex, sandbox):
+    context = codex_context(tmp_path, sandbox=sandbox)
+    context.principal = PluginPrincipal(kind="user", user_id=1, is_private=True)
+    project, other = tmp_path / "project", tmp_path / "other"
+    (project / "src").mkdir(parents=True)
+    other.mkdir()
+
+    async def run(cwd: Path) -> dict:
+        request = {"prompt": "修", "cwd": str(cwd), "timeout_seconds": 30}
+        return await (await codex_main.agent_task_service(request, context))
+
+    async def exercise():
+        # 会话的工作目录在第一次任务时定下，之后指到它里面的目录照常执行
+        assert (await run(project))["status"] == "done"
+        assert (await run(project / "src"))["status"] == "done"
+        # 允许范围之外的目录不启动 Codex
+        assert (await run(tmp_path.parent))["status"] == "error"
+        assert len(fake_codex.calls()) == 2
+        # 沙盒只让写会话工作目录时，指到别处的任务不启动，回报里有会话的工作目录；不限制写入时照常执行
+        elsewhere = await run(other)
+        if sandbox == "workspace-write":
+            assert elsewhere["status"] == "error" and str(project) in elsewhere["error"]
+        else:
+            assert elsewhere["status"] == "done"
+        await wait_manager_idle(await get_manager(context))
+
+    run_with_subprocess_loop(exercise)
+    started_in = [call.args[call.args.index("-C") + 1] for call in fake_codex.calls()]
+    assert started_in == [str(project)] * (2 if sandbox == "workspace-write" else 3)
+
+
 def test_queue_controls_and_restart_recover_sessions(tmp_path, fake_codex):
     context = codex_context(tmp_path)
 

@@ -544,7 +544,7 @@ def test_behavior_file_rejects_a_second_ai_registry(tmp_path):
     (tmp_path / "config" / "xiaoqing_config.json").write_text(
         '{"ai": {"routes": {}}}', encoding="utf-8"
     )
-    with pytest.raises(ValueError, match="AI routes belong in config.plugins.xiaoqing_chat.ai"):
+    with pytest.raises(ValueError, match="AI routes belong in config.ai.routes"):
         load_xiaoqing_chat_config(context_config={}, plugin_dir=tmp_path)
 
 

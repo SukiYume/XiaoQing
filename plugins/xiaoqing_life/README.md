@@ -175,18 +175,22 @@
 ## 开启
 
 1. 在 `config/config.json` 中打开插件。
-2. 配置 `reasoning` 模型路由，也就是上网和整理时依次尝试的模型列表。没有配置时，小青不会产生经历，只记录“模型未配置”，过一段时间再试。
-3. 如果要处理梗图、视频画面或语音，再配置对应路由：
+2. 在顶层的 `ai.routes` 里配置 `reasoning` 路由，也就是上网和整理时依次尝试的模型列表。没有配置时，小青不会产生经历，只记录“模型未配置”，过一段时间再试。
+3. 如果要处理梗图、视频画面或语音，再配置 `vision` 和 `transcription` 路由。
 
-下面的路由引用 `config/config.json.example` 中的 `ai.models` 和 `ai.chains`。主备顺序统一在 `ai.chains` 修改，单个任务也可以直接指定模型名或候选列表。
+下面的模型简称来自 `config/config.json.example` 的 `ai.models`。三条都是全局 route，其他插件里同名的任务也用它们；只给本插件换模型时，把键写成 `xiaoqing_life.<route>`。route 的完整写法见[插件 route](../../docs/06-configuration.md#插件-route)。
 
 ```json
 {
-  "plugins": {
-    "xiaoqing_life": {
-      "enabled": true,
-      "ai": {"routes": {"reasoning": "general", "vision": "vision", "transcription": "gpt-transcribe"}}
+  "ai": {
+    "routes": {
+      "reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"],
+      "vision": ["gpt-terra", "glm-4.6v"],
+      "transcription": "openai/gpt-transcribe"
     }
+  },
+  "plugins": {
+    "xiaoqing_life": {"enabled": true}
   }
 }
 ```
@@ -197,7 +201,7 @@
 | 读取视频画面或音频 | 在 PATH 中提供 `ffmpeg` 和 `ffprobe`。缺少时，只读字幕和文字 |
 | 语音转写 | `transcription` 路由，使用统一 AI 能力的 OpenAI 兼容 `/audio/transcriptions` 接口。没有配置时，没有字幕的片段不转写 |
 
-要启用语音转写，在主配置的 `ai.models` 中加入 `"gpt-transcribe": {"provider": "openai", "modalities": ["audio"]}`。再在本插件的 `ai.routes` 中加入 `"transcription": "gpt-transcribe"`。它会使用 `secrets.ai.providers.openai.api_key`、供应商地址和代理。示例配置已包含此路由。
+`transcription` 路由直接写模型标识，如上面的 `"openai/gpt-transcribe"`。它使用 `secrets.ai.providers.openai.api_key` 和 `ai.providers.openai` 的地址与代理。示例配置已包含此路由。
 
 ### 配置字段
 

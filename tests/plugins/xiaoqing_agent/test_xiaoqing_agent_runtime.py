@@ -1,4 +1,4 @@
-"""任务运行时：当轮交付、后台主动发送、停止、并发上限、关闭与重启收尾。"""
+"""任务运行时：当轮交付、后台主动发送、长任务的上下文压缩与失败后接续、停止、并发上限、关闭与重启收尾。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -16,6 +17,7 @@ import pytest
 from PIL import Image
 
 from core.runtime.context import PluginContext
+from core.sdk.ai import REASONING_ITEMS, AIRequestError
 from core.sdk.delivery import CommandOutcome, DeliveryReceipt, DeliverySegments
 from core.sdk.plugin_base import load_json
 from core.sdk.router import build_command_catalog_node
@@ -246,13 +248,19 @@ def _records(data_dir: Path, chat: ChatRef = CHAT) -> list[dict]:
     return records
 
 
-async def test_budget_stop_delivers_partial_result(runtime, tmp_path):
+@pytest.mark.parametrize(
+    ("budget", "steps", "error"),
+    [({"max_steps": 1}, 1, "超出步数预算"), ({"task_timeout_seconds": 0.0}, 0, "超出时间预算")],
+)
+async def test_budget_stop_delivers_partial_result(runtime, tmp_path, budget, steps, error):
+    """步数或时间用完：再做一次不带工具的调用交代进度。时间已经用完时，这次调用另有自己的时限。"""
+
     step = tool_call("update_plan", {"steps": [{"step": "查两页", "status": "in_progress"}]})
-    ai   = FakeAI([ai_response("", [step]), ai_response("查完了第一页，第二页还没查。")])
+    ai   = FakeAI([*[ai_response("", [step])] * steps, ai_response("查完了第一页，第二页还没查。")])
     context = agent_context(tmp_path, ai=ai)
     task = runtime.start(
         context,
-        AgentConfig(enabled=True, max_steps=1),
+        AgentConfig(enabled=True, **budget),
         CHAT,
         request_text = "查两页记录",
         source       = "chat",
@@ -260,10 +268,318 @@ async def test_budget_stop_delivers_partial_result(runtime, tmp_path):
     )
     await task.runner
 
-    assert task.status == "failed" and task.error == "超出步数预算"
+    assert task.status == "failed" and task.error == error
     assert ai.calls[-1][2]["tools"] is None
     assert any("第二页还没查" in text for text in sent_texts(context))
     assert _record(tmp_path, task.task_id)["status"] == "failed"
+
+
+# 上下文上限压到最低，几组网页的回报就能超过它。压缩时保留的原文是上限的四分之一（5000 字）：
+# 每页 1500 字、两页一组时，装得下最近一整组，再往前只够半组。
+LOW_LIMIT = AgentConfig(enabled=True, context_chars=20_000)
+PAGE_CHARS = 1500
+GROUPS     = "甲乙丙丁戊己庚辛"
+
+
+def _pages(*names: str) -> dict:
+    """一步里每页各发一个调用，调用 ID 各不相同。"""
+
+    return ai_response(
+        "",
+        [
+            {**tool_call("xiaoqing_command", {"commands": [f"/page {name}"]}), "id": f"call-{name}"}
+            for name in names
+        ],
+    )
+
+
+def _page_groups() -> list[dict]:
+    """每组两页，一步看一组。"""
+
+    return [_pages(f"{group}1", f"{group}2") for group in GROUPS]
+
+
+def _page_runner(seen: Callable[[str], object] = str) -> AsyncMock:
+    """每条命令回 ``PAGE_CHARS`` 字的正文，开头写着是哪条命令；执行前先把命令交给 ``seen``。"""
+
+    def run(command, **_kwargs):
+        seen(command)
+        return DeliverySegments(
+            [{"type": "text", "data": {"text": f"{command} 的正文：" + "页" * PAGE_CHARS}}],
+            outcome=CommandOutcome("completed"),
+        )
+
+    return AsyncMock(side_effect=run)
+
+
+def _worker(steps: list, summary: str | Exception) -> FakeAI:
+    """执行模型按 ``steps`` 依次回答（是异常就抛出）；压缩上下文时那次不带工具的调用回 ``summary``。"""
+
+    remaining = list(steps)
+
+    def answer(_route, _messages, kwargs):
+        reply = summary if kwargs["tools"] is None else remaining.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return ai_response(reply) if isinstance(reply, str) else reply
+
+    return FakeAI([answer] * (3 * len(steps)))
+
+
+def _unpaired(messages: list[dict]) -> list[str]:
+    """没配上对的调用 ID：发出后没有紧跟着回报的调用，和前面没有对应调用的回报。"""
+
+    waiting: list[str] = []
+    stray  : list[str] = []
+    for message in messages:
+        if message["role"] != "tool":
+            stray.extend(waiting)
+            waiting = [call["id"] for call in message.get("tool_calls") or ()]
+        elif message["tool_call_id"] in waiting:
+            waiting.remove(message["tool_call_id"])
+        else:
+            stray.append(message["tool_call_id"])
+    return stray + waiting
+
+
+def _read_pages(runtime, context: PluginContext, text: str, config: AgentConfig = LOW_LIMIT):
+    return runtime.start(context, config, CHAT, request_text=text, source="chat", plugins=("web",))
+
+
+@pytest.mark.parametrize("summary", ["进度：前几组核对过了，都没有错字", AIRequestError("timeout")])
+async def test_a_long_context_gives_way_to_a_summary_without_splitting_calls_from_results(
+    runtime, tmp_path, summary
+):
+    """上下文超过上限：较早的对话换成一份进度摘要，系统提示、本轮请求和最近一组往返的原文留着，
+    一次调用和它的回报不拆开；摘要没写出来时任务照常做完。执行记录里仍是全部原文，没有摘要。
+    发起人中途改过要求：本轮请求排在摘要前面，改的那句交给了写摘要的调用；摘要没写出来时，
+    那句原话留在摘要的位置上。"""
+
+    changed = "错字不用找了，只数每页有几段"
+
+    def change_midway(command: str) -> None:
+        if command == "/page 乙2":
+            runtime.add_note(CHAT, "", changed, ADMIN)
+
+    steps  = [*_page_groups(), ai_response("都看完了")]
+    ai     = _worker(steps, summary)
+    runner = _page_runner(change_midway)
+    context = agent_context(tmp_path, catalog=(_page_root(),), command_runner=runner, ai=ai)
+    task = _read_pages(runtime, context, "把这几组网页都看一遍，找出错字")
+    await task.runner
+    assert task.status == "done" and task.steps == len(steps)
+
+    # 只压缩了一次，写摘要的那次调用不带工具；紧接着的请求就是压缩后的上下文。
+    (at,) = [index for index, call in enumerate(ai.calls) if call[2]["tools"] is None]
+    system, turn = ai.calls[0][1]
+    kept    = ai.calls[at + 1][1]
+    results = [item["content"] for item in kept if item["role"] == "tool"]
+    assert kept[:2] == [system, turn] and _unpaired(kept) == []
+    assert len(kept) < len(ai.calls[at - 1][1])
+    assert results and all(len(text) > PAGE_CHARS for text in results)
+    record = (tmp_path / "transcripts" / f"{task.task_id}.json").read_text(encoding="utf-8")
+    assert all(f"/page {group}{side} 的正文" in record for group in GROUPS for side in "12")
+    assert changed in str(ai.calls[at][1]) and kept[2]["role"] == "user"
+    if isinstance(summary, str):
+        assert [index for index, item in enumerate(kept) if summary in str(item["content"])] == [2]
+        assert summary not in record
+    else:
+        assert [index for index, item in enumerate(kept) if changed in str(item["content"])] == [2]
+
+
+async def test_reasoning_goes_back_to_the_model_each_step_and_stays_out_of_the_records(
+    runtime, tmp_path
+):
+    """思考模式的模型每一步的推理都原样带回下一步：加密的推理项和空的 ``reasoning_content`` 都算。
+    密文再长也不算进上下文长度，不会引来压缩；执行记录里留着推理项、没有密文，办事会话里不存推理项。"""
+
+    cipher    = "密" * (2 * LOW_LIMIT.context_chars)
+    item      = {"id": "rs_1", "type": "reasoning", "summary": [], "encrypted_content": cipher}
+    reasoning = {"model": "thinking-model", "items": [item]}
+    calls     = _pages("甲1")["choices"][0]["message"]["tool_calls"]
+    look      = ai_response("", calls, **{"reasoning_content": "", REASONING_ITEMS: reasoning})
+    ai        = FakeAI([look, ai_response("看完了")])
+    context = agent_context(tmp_path, catalog=(_page_root(),), command_runner=_page_runner(), ai=ai)
+
+    task = _read_pages(runtime, context, "看一页")
+    await task.runner
+
+    assert task.status == "done"
+    assert [call[2]["tools"] is None for call in ai.calls] == [False, False]
+    step = ai.calls[1][1][2]
+    assert (step["reasoning_content"], step[REASONING_ITEMS]) == ("", reasoning)
+    record = (tmp_path / "transcripts" / f"{task.task_id}.json").read_text(encoding="utf-8")
+    assert "rs_1" in record and cipher not in record
+    session = await runtime.sessions.load(CHAT, idle_seconds=60)
+    assert _unpaired(session.messages()[1:]) == []
+    assert all(REASONING_ITEMS not in message for message in session.messages())
+
+
+async def test_a_service_looked_up_midway_is_explained_again_after_its_briefing_is_compacted_away(
+    runtime, tmp_path
+):
+    """任务中途才拿到命令说明的服务：说明随较早的对话移出上下文以后，再写入时先重新拿到说明，
+    看过说明的那一次才执行。"""
+
+    # 命令码只写在命令说明里，系统提示的服务概览里没有。
+    usage   = _reservation_root().code
+    reserve = _command(_RESERVE)
+    ai      = _worker([reserve, *_page_groups(), reserve, reserve, ai_response("约好了")], "进度")
+    runner  = _page_runner()
+    context = agent_context(
+        tmp_path, catalog=(_page_root(), _reservation_root()), command_runner=runner, ai=ai
+    )
+    task = _read_pages(runtime, context, "看完这几组网页，再约一个组会")
+    await task.runner
+
+    asked     = [call for call in ai.calls if call[2]["tools"] is not None]
+    compacted = [index for index, call in enumerate(ai.calls) if call[2]["tools"] is None]
+    assert task.status == "done" and compacted
+    # 第一次写入拿到说明；压缩以后说明不在上下文里，再写入时又拿到一次，然后才执行。
+    assert usage in asked[1][1][-1]["content"]
+    assert usage not in str(ai.calls[compacted[-1] + 1][1])
+    assert usage in asked[-2][1][-1]["content"]
+    assert [call.args[0] for call in runner.await_args_list if "/reserve" in call.args[0]] == [
+        _RESERVE
+    ]
+
+
+async def test_a_compacted_turn_stands_in_for_the_earlier_turns_of_the_session(runtime, tmp_path):
+    """压缩过的一轮带着进度摘要存进办事会话：下一轮从系统提示和摘要接着做，更早各轮的消息不再带上，
+    它们的原话还留在会话里。"""
+
+    said    = ["等会儿看网页时只看正文", "把这几组网页都看一遍", "刚才哪页有错字"]
+    summary = "进度：几组网页核对过了，只有乙2 有一处错字"
+    ai      = _worker(
+        [
+            ai_response("记下了，广告我不看"),
+            *_page_groups(),
+            ai_response("都看完了"),
+            ai_response("错字在乙2"),
+        ],
+        summary,
+    )
+    context = agent_context(tmp_path, catalog=(_page_root(),), command_runner=_page_runner(), ai=ai)
+    for text in said:
+        await _read_pages(runtime, context, text).runner
+
+    resumed = ai.calls[-1][1]
+    assert resumed[0]["role"] == "system" and said[1] in resumed[1]["content"]
+    assert summary in resumed[2]["content"]
+    assert _unpaired(resumed) == [] and "都看完了" in str(resumed)
+    assert "记下了，广告我不看" not in str(resumed) and "/page 甲1 的正文" not in str(resumed)
+    session = await runtime.sessions.load(CHAT, idle_seconds=60)
+    assert [turn["request"] for turn in session.turns] == said
+    assert [bool(turn["messages"]) for turn in session.turns] == [False, True, True]
+
+
+@pytest.mark.parametrize("overflows", [1, 2, 3])
+async def test_a_context_the_model_rejects_as_too_long_is_compacted_and_retried(
+    runtime, tmp_path, overflows
+):
+    """接口报上下文超长：较早的对话压成摘要后在同一步里重试，不多占步数；压过两次还是超长，任务失败。"""
+
+    summary = "进度：前几页都看过了"
+    steps   = [
+        *(_pages(f"{group}1") for group in GROUPS),
+        *[AIRequestError("request_too_large")] * overflows,
+        ai_response("都看完了"),
+    ]
+    ai = _worker(steps, summary)
+    context = agent_context(tmp_path, catalog=(_page_root(),), command_runner=_page_runner(), ai=ai)
+    task = _read_pages(runtime, context, "把这几页都看一遍")
+    await task.runner
+
+    answered = [messages for _route, messages, kwargs in ai.calls if kwargs["tools"] is not None]
+    assert task.steps == len(GROUPS) + 1 and len(ai.calls) > len(answered)
+    if overflows > 2:
+        assert task.status == "failed" and len(answered) < len(steps)
+        return
+    assert task.status == "done" and _unpaired(answered[-1]) == []
+    # 重试的那次请求带着摘要；只压一次时最近的回报还是原文。
+    assert summary in answered[-1][2]["content"]
+    assert overflows > 1 or answered[-1][-1]["role"] == "tool"
+
+
+@pytest.mark.parametrize(
+    ("said", "calling", "times"),
+    [("先把第一页存下来", True, 1), ("", True, 3), ("第一页讲的是", False, 1), ("先存", True, 4)],
+)
+async def test_output_cut_off_by_the_length_limit_runs_nothing_and_is_asked_again(
+    runtime, tmp_path, said, calling, times
+):
+    """输出被长度上限截断：其中的调用一个都不执行（参数可能只有半截），它们留在上下文里、参数换成合法
+    JSON，各有一条回报，执行记录里留着模型的原始输出；只有正文时正文不当作交付，另给模型一条提示。
+    连续截断超过三次，任务失败。"""
+
+    whole = tool_call("xiaoqing_command", {"commands": ["/page 甲1"]})
+    half  = tool_call("write_file", '{"path": "notes.md", "content": "第一页写到')
+    cut = ai_response(said, [whole, half] if calling else None, finish_reason="length")
+    runner = _page_runner()
+    ai     = FakeAI([*[cut] * times, ai_response("分两段存好了")])
+    context = agent_context(tmp_path, catalog=(_page_root(),), command_runner=runner, ai=ai)
+    task = _read_pages(runtime, context, "把第一页存成笔记", CONFIG)
+    await task.runner
+
+    assert runner.await_count == 0 and not list((tmp_path / "workspaces").rglob("notes.md"))
+    if times > 3:
+        assert task.status == "failed" and ai.script
+        return
+    assert task.status == "done" and sent_texts(context) == ["分两段存好了"]
+    retry = ai.calls[1][1]
+    assert _unpaired(retry) == []
+    if not calling:
+        # 重来的那次请求：说到一半的话留着，后面是给模型的提示。
+        assert retry[-2] == {"role": "assistant", "content": said} and retry[-1]["role"] == "user"
+        return
+    # 重来的那次请求：两个调用都在，半截的参数也成了合法 JSON，各跟着一条回报。
+    asked, *reports = retry[-3:]
+    assert [call["function"]["name"] for call in asked["tool_calls"]] == [
+        "xiaoqing_command",
+        "write_file",
+    ]
+    assert all(json.loads(call["function"]["arguments"]) for call in asked["tool_calls"])
+    assert asked["content"] == said and [item["role"] for item in reports] == ["tool", "tool"]
+    record = (tmp_path / "transcripts" / f"{task.task_id}.json").read_text(encoding="utf-8")
+    assert json.dumps(half["function"]["arguments"], ensure_ascii=False) in record
+
+
+async def test_truncations_count_only_while_they_come_in_a_row(runtime, tmp_path):
+    """两次截断之间有一步正常做完就重新数：分段写长内容时偶尔再被截断，任务照常做完。"""
+
+    half = tool_call("write_file", '{"path": "notes.md", "content": "写到')
+    cut = ai_response("", [half], finish_reason="length")
+    ai = FakeAI([*[cut, _pages("甲1")] * 5, ai_response("存好了")])
+    context = agent_context(tmp_path, catalog=(_page_root(),), command_runner=_page_runner(), ai=ai)
+    task = _read_pages(runtime, context, "把第一页存成笔记", CONFIG)
+    await task.runner
+
+    assert task.status == "done" and task.steps == 11 and sent_texts(context) == ["存好了"]
+
+
+@pytest.mark.parametrize("hangs", [False, True])
+async def test_a_model_failure_midway_says_how_far_it_got_and_the_next_turn_carries_on(
+    runtime, tmp_path, hangs
+):
+    """做了几步以后模型调用失败，或者一直不回、拖到了任务的时限：回复交代停在第几步，这一轮的往返和
+    这句回复都存进办事会话；他说“继续”，下一轮接着这些往下做。"""
+
+    # 时限给 6 秒：还剩 5 秒以上才开始下一步，前两步用掉一点以后第三步照样开始，然后停在时限上。
+    failure = _gate(asyncio.Event(), {}) if hangs else AIRequestError("timeout")
+    config = replace(CONFIG, task_timeout_seconds=6.0) if hangs else CONFIG
+    ai = FakeAI([_pages("甲1"), _pages("乙1"), failure, ai_response("剩下的也看完了")])
+    context = agent_context(tmp_path, catalog=(_page_root(),), command_runner=_page_runner(), ai=ai)
+    stalled = _read_pages(runtime, context, "把这几页都看一遍", config)
+    await stalled.runner
+    (reply,) = sent_texts(context)
+    assert stalled.status == "failed" and stalled.steps == 3 and "3" in reply
+
+    resumed = _read_pages(runtime, context, "继续", CONFIG)
+    await resumed.runner
+    carried = ai.calls[-1][1]
+    assert resumed.status == "done" and _unpaired(carried) == []
+    assert all(f"/page {name} 的正文" in str(carried) for name in ("甲1", "乙1"))
+    assert {"role": "assistant", "content": reply} in carried
 
 
 async def test_stop_cancels_without_delivering_and_records_it(runtime, tmp_path):
@@ -516,7 +832,7 @@ def _owner_here(tmp_path: Path, runner: SimpleNamespace, script: list) -> Plugin
         tmp_path,
         catalog        = (_reservation_root(), _page_root()),
         command_runner = runner.run,
-        agent_config   = {"ai": {"routes": {"triage": ["fake"]}}},
+        routes         = {"xiaoqing_agent.triage": "fake"},
         ai             = FakeAI(script),
     )
 
@@ -675,6 +991,38 @@ async def test_the_credential_of_a_secret_command_stays_out_of_every_record(
     assert [event["kind"] for event in events] == ["message", "task"] and events[0][
         "text"
     ] == hidden
+
+
+async def test_a_credential_copied_into_the_progress_summary_is_hidden_too(runtime, tmp_path):
+    """压缩上下文时模型把凭据抄进了进度摘要：摘要随这一轮存进办事会话，里面的凭据一样隐去。"""
+
+    value   = "slow amber kettle 42"
+    summary = f"进度：邮箱的新密钥 {value} 存好了，网页还没看完"
+    steps   = [
+        _command(f"/vault mailbox.key {value}"),
+        *_page_groups(),
+        ai_response("都办好了"),
+    ]
+    context = agent_context(
+        tmp_path,
+        catalog        = (_vault_root(), _page_root()),
+        command_runner = _page_runner(),
+        ai             = _worker(steps, summary),
+    )
+    task = runtime.start(
+        context,
+        LOW_LIMIT,
+        CHAT,
+        request_text = "把密钥存好，再把这几组网页看一遍",
+        source       = "chat",
+        admin        = True,
+        plugins      = ("vault", "web"),
+    )
+    await task.runner
+    await runtime.shutdown()
+
+    stored = "".join(path.read_text(encoding="utf-8") for path in tmp_path.rglob("*.json"))
+    assert task.status == "done" and "进度：邮箱的新密钥" in stored and value not in stored
 
 
 async def test_the_reply_names_the_place_that_could_not_hide_a_credential(tmp_path):

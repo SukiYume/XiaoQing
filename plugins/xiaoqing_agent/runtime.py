@@ -43,7 +43,7 @@ from .delivery import (
     outcome_message,
     upload_each,
 )
-from .loop import run_agent_loop
+from .loop import WRAP_UP_SECONDS, run_agent_loop
 from .memory import mark_used, recall_for_session, record_task, redact_scope
 from .prompts import (
     MEDIA_HISTORY_CHARS,
@@ -84,8 +84,8 @@ from .triage import read_answers
 
 log = logging.getLogger(__name__)
 
-# 硬超时在任务预算之外再留一点收尾时间，只兜住卡死的模型或工具调用。
-_HARD_TIMEOUT_GRACE         = 120.0
+# 硬超时比收尾调用的时限再晚半分钟，只兜住卡死的模型或工具调用。
+_HARD_TIMEOUT_GRACE         = WRAP_UP_SECONDS + 30.0
 _STOP_WAIT_SECONDS          = 10.0
 _UPLOAD_AFTER_REPLY_SECONDS = 1.5
 _DELIVERY_STATES            = {True: "sent", False: "failed", None: "unknown"}
@@ -466,6 +466,7 @@ class AgentRuntime:
             if lines:
                 env.selected_plugins.add(plugin)
                 contracts.extend(lines)
+        env.system_plugins = frozenset(env.selected_plugins)
         env.catalog_plugins.update(env.selected_plugins.intersection(task.plugins))
         system = build_system_message(
             bot_name     = configured_bot_name(context),
@@ -584,6 +585,7 @@ class AgentRuntime:
         env       : ToolEnv | None       = None
         outcome   : Outcome | None       = None
         session   : Session | None       = None
+        messages  : list[dict[str, Any]] = []
         transcript: list[dict[str, Any]] = []
         try:
             await self.store.save(task)
@@ -592,7 +594,8 @@ class AgentRuntime:
                 env, tools, messages, session = await self._prepare(
                     context, config, task, history, images
                 )
-                # 执行循环会压缩较早的输出；执行记录另存一份完整的模型与工具往返。
+                # 上下文过长时，执行循环把 messages 里较早的部分换成进度摘要；执行记录另存一份完整的
+                # 模型与工具往返。
                 transcript = list(messages)
                 outcome = await run_agent_loop(env, tools, messages, transcript=transcript)
             task.status = outcome.status
@@ -617,14 +620,16 @@ class AgentRuntime:
             self._remove_empty_output(task)
             task.note_blocker = None
             if env is not None and env.secrets:
-                await asyncio.shield(self._redact_turn(context, task, env, transcript, outcome))
+                await asyncio.shield(
+                    self._redact_turn(context, task, env, messages, transcript, outcome)
+                )
             # 执行记录只存系统提示和这一轮：前面的轮次在各自任务的执行记录里。
             start = len(session.messages()) if session is not None else 0
             await asyncio.shield(self._persist(task, transcript[:1] + transcript[start:]))
             if session is not None and env is not None and not task.forgotten:
-                await asyncio.shield(
-                    self._remember_turn(config, task, session, env, transcript[start:], outcome)
-                )
+                # 压缩过的一轮存整段上下文：进度摘要、本轮请求和留下的原文，接替更早各轮的消息。
+                kept = messages[1:] if env.compacted else messages[start:]
+                await asyncio.shield(self._remember_turn(config, task, session, env, kept, outcome))
                 if config.use_memory:
                     await asyncio.shield(
                         record_task(context, task, env.user_updates, transcript[start:], outcome)
@@ -665,18 +670,22 @@ class AgentRuntime:
         context: Any,
         task: AgentTask,
         env: ToolEnv,
+        messages: list[dict[str, Any]],
         transcript: list[dict[str, Any]],
         outcome: Outcome | None,
     ) -> None:
-        """这一轮执行过带凭据的命令：写记录之前把凭据从这一轮的原话、补充、往返消息和回复里隐去，
-        这个会话已经存下的同样的值也隐去：更早的任务记录和执行记录在这里，办事会话在追加这一轮时
-        （见 ``_remember_turn``），聊天记录和统一记忆交给它们各自的插件。哪一处没隐掉，在回复里告诉他。"""
+        """这一轮执行过带凭据的命令：写记录之前把凭据从这一轮的原话、补充、往返消息和回复里隐去。
+        往返消息有两份：要存进办事会话的上下文 ``messages``（压缩过时带着进度摘要）和执行记录
+        ``transcript``。这个会话已经存下的同样的值也隐去：更早的任务记录和执行记录在这里，办事会话的
+        前几轮在追加这一轮时（见 ``_remember_turn``），聊天记录和统一记忆交给它们各自的插件。
+        哪一处没隐掉，在回复里告诉他。"""
 
         secrets             = sorted(env.secrets)
         missed: list[str]   = []
         task.request_text   = redact(task.request_text, secrets)
         task.updates[:]     = redact(task.updates, secrets)
         env.user_updates[:] = redact(env.user_updates, secrets)
+        messages[:]         = redact(messages, secrets)
         transcript[:]       = redact(transcript, secrets)
         if outcome is not None:
             outcome.text = redact(outcome.text, secrets)
@@ -707,7 +716,8 @@ class AgentRuntime:
         messages: list[dict[str, Any]],
         outcome: Outcome | None,
     ) -> None:
-        """把这一轮接到会话后面，保留执行结果和本轮选用的服务名。"""
+        """把这一轮接到会话后面，保留执行结果和本轮选用的服务名；这次任务里上下文压缩过时，
+        ``messages`` 是带着进度摘要的整段上下文，更早各轮的消息由它接替。"""
 
         if not messages:
             return
@@ -727,6 +737,7 @@ class AgentRuntime:
                 turn,
                 max_turns = config.session_max_turns,
                 redact    = sorted(env.secrets),
+                absorbs   = env.compacted,
             )
         except Exception as exc:
             log.warning(LogEvent("session.save.failed", task=task.task_id, error=exc))

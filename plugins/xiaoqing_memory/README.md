@@ -189,17 +189,17 @@ Core 会写明谁在调用、用户在哪个会话，调用方自己填写的身
 
 ## 开启
 
-插件默认开启。要自动整理，还要在 `config/config.json` 里配置 `reasoning` 模型路由，也就是夜间整理依次尝试的模型列表。没有配置时，插件仍会记录和取用，但不整理：
+插件默认开启。要自动整理，还要在 `config/config.json` 顶层的 `ai.routes` 里配置 `reasoning` 路由，也就是夜间整理依次尝试的模型列表。没有配置时，插件仍会记录和取用，但不整理。
 
-下面的路由引用 `config/config.json.example` 中的 `ai.models` 和 `ai.chains`。主备顺序统一在 `ai.chains` 修改，单个任务也可以直接指定模型名或候选列表。
+下面的模型简称来自 `config/config.json.example` 的 `ai.models`。`reasoning` 是全局 route，其他插件里同名的任务也用它；只给本插件换模型时，把键写成 `xiaoqing_memory.reasoning`。route 的完整写法见[插件 route](../../docs/06-configuration.md#插件-route)。
 
 ```json
 {
+  "ai": {
+    "routes": {"reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"]}
+  },
   "plugins": {
-    "xiaoqing_memory": {
-      "enabled": true,
-      "ai": {"routes": {"reasoning": "general"}}
-    }
+    "xiaoqing_memory": {"enabled": true}
   }
 }
 ```

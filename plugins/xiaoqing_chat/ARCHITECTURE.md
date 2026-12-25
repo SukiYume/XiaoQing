@@ -311,7 +311,8 @@ flowchart TD
 | 从哪里读取 | 放什么 |
 |---|---|
 | `config/config.json` → `bot_name` | 她的名字 |
-| `config/config.json` → `plugins.xiaoqing_chat` | 在 `ai.routes` 引用共享模型或模型链，也可以写聊天行为设置 |
+| `config/config.json` → `ai.routes` | 各项模型任务用的模型：全局的 `chat`、`reasoning`、`vision`、`embedding`，或只给聊天用的 `xiaoqing_chat.<route>` |
+| `config/config.json` → `plugins.xiaoqing_chat` | 聊天行为设置在这个部署里的覆盖值，以及 `/xc model` 的短名称 `ai.model_aliases` |
 | `plugins/xiaoqing_chat/config/xiaoqing_config.json` | 随包的聊天行为覆盖值。代码默认值、此文件和部署配置依次生效，部署配置优先 |
 | `core/persona.md`（或 `personality.persona_file`、顶层 `persona_file`） | 人设卡：事实、说话方式、例子和心情 |
 | `config/secrets.json` | 模型服务的 API Key |
@@ -328,7 +329,7 @@ Core 只在启动时读 `config/config.json`，配置快照的版本只在写入
 
 读文件、转换数据等已知错误，会在发生的模块里处理。模型服务、Core 能力、图片处理、后台任务和插件启停是隔离边界：意外错误会记录成脱敏的类型，再按功能停止或使用已有方案。
 
-聊天途中没有处理的错误，包括整条模型链都失败，都交给 `handlers._reply_after_failure`。它用 `log_public_error` 记录 `public_error`，不会把“操作失败：…”发进聊天。没人叫她时不说话；私聊或明确叫她时，会说一句“卡了”之类的话，同一会话 10 分钟内只说一次。
+聊天途中没有处理的错误，包括 route 里的模型都失败，都交给 `handlers._reply_after_failure`。它用 `log_public_error` 记录 `public_error`，不会把“操作失败：…”发进聊天。没人叫她时不说话；私聊或明确叫她时，会说一句“卡了”之类的话，同一会话 10 分钟内只说一次。
 
 每个模块用 `logging.getLogger(__name__)` 取得 logger，再用 `LogEvent(<步骤名>, chat_id=…, …)` 记 INFO。没有单独的开关。读图失败、换到其他模型服务、agent 出错后继续聊天等情况记 WARNING。日志显示步骤名、原因码和用时，账号、群号、`chat_id`、消息正文、回复、提示词和 URL 都写成 `<redacted>`。异常记录类型和位置，不记录异常原文。
 

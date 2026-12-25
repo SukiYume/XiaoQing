@@ -13,7 +13,7 @@
 
 | 文件 | 放什么 | 怎么管理 |
 |---|---|---|
-| `config/config.json` | 公开的运行设置、通道、模型 profile 和插件配置 | 从 `.example` 复制一份，再按部署环境修改 |
+| `config/config.json` | 公开的运行设置、通道、AI 模型与路由和插件配置 | 从 `.example` 复制一份，再按部署环境修改 |
 | `config/secrets.json` | token、管理员身份、AI Key 和插件凭据 | 只放在部署主机上，并限制谁能读取 |
 | `config/config.json.example` | 当前公开配置的结构 | 随源码版本维护 |
 | `config/secrets.json.example` | 当前敏感配置的结构 | 随源码版本维护 |
@@ -29,7 +29,7 @@ cp config/secrets.json.example config/secrets.json
 
 Core 把两个文件组合成一份只读设置，也就是配置快照。每份快照有一个版本号 `revision`，每次写入密钥（例如 `/set_secret`）后递增。插件通过自己的 Context（Core 传给它的运行接口）读取属于自己的那部分设置。
 
-两个文件的分区方式相同。`config.json` 顶层的 `ai` 放所有插件共用的模型注册表，`plugins` 放各插件的公开设置，`channels` 放各通道的连接设置。`secrets.json` 用同名的 `channels`、`ai` 和 `plugins` 保存对应的凭据。
+两个文件的分区方式相同。`config.json` 顶层的 `ai` 放模型服务、模型简称和各项任务的模型路由，`plugins` 放各插件的公开设置，`channels` 放各通道的连接设置。`secrets.json` 用同名的 `channels`、`ai` 和 `plugins` 保存对应的凭据。
 
 示例文件里以 `_example_` 开头的键（`_example_channels`、`_example_identity_links`）只是可以复制的模板，Core 不读取它们。
 
@@ -477,86 +477,124 @@ Windows 生产启动链会把 Bot 的标准输出另存为 `logs/bot-monitor.log
 
 ## AI/VLM 注册表
 
-在 `config/config.json` 统一定义服务、模型和主备顺序。在 `config/secrets.json` 的 `ai.providers.<name>.api_key` 为每家服务填写密钥。手动修改文件后，重启进程加载新配置。`ai` 块启动时不检查，Core 在使用 route 时才检查，写错的调用会报配置错误。
+AI 配置都写在 `config/config.json` 顶层的 `ai` 里，分三节：
 
-- `ai.providers` 保存连接设置，`ai.models` 为每个模型定义一个名称。
-- `ai.chains` 给按尝试顺序排列的模型列表起名。调整一处顺序，所有引用它的路由一起生效。
-- `plugins.<name>.ai.routes` 为插件的各项任务选择模型或主备列表。每项任务独立声明采样、超时和重试默认值。
+- `ai.providers` 写每家模型服务的接口地址和代理。
+- `ai.models` 给常用的模型起简称，并写明它能不能看图、默认开不开思考。这一节可以省略。
+- `ai.routes` 写每项任务按什么顺序尝试哪些模型。
 
-provider、模型和链的名称由字母、数字、下划线、点和连字符组成，以字母或数字开头，最长 128 个字符。下面的示例让聊天和记忆共用 `general`。Agent 的任务执行和分流共用 `interactive`。
+每家服务的密钥写在 `config/secrets.json` 的 `ai.providers.<name>.api_key`。手动修改文件后，重启进程加载新配置。`ai` 块启动时不检查，Core 在使用 route 时才检查，写错的调用会报配置错误。
+
+Provider 名、模型简称和 route 名由字母、数字、下划线、点和连字符组成，以字母或数字开头，最长 128 个字符。下面的示例里，`chat`、`reasoning`、`vision`、`agent`、`triage` 和 `embedding` 是全局 route，各插件里同名的任务都用它们；`pendo.parse` 只给 Pendo 的 `parse` 任务用。`agent` 的主模型 `gpt-terra@medium` 开 `medium` 档思考，`embedding` 直接写了模型标识。
 
 ```json
 {
   "ai": {
     "providers": {
-      "openai": {"api_base": "https://api.openai.com/v1", "max_tokens_field": "max_completion_tokens"},
+      "openai": {"api_base": "https://api.openai.com/v1"},
       "deepseek": {"api_base": "https://api.deepseek.com"},
       "zhipu": {"api_base": "https://open.bigmodel.cn/api/paas/v4"}
     },
     "models": {
-      "gpt-terra": {"provider": "openai", "model": "gpt-6.1-terra", "modalities": ["text", "image"], "request_defaults": {"reasoning_effort": "none"}},
-      "deepseek-flash": {"provider": "deepseek", "request_defaults": {"thinking": {"type": "disabled"}}},
-      "glm-5.2": {"provider": "zhipu"}
+      "gpt-terra": {"model": "openai/gpt-6.1-terra", "vision": true},
+      "deepseek-flash": "deepseek/deepseek-flash",
+      "glm-5.2": "zhipu/glm-5.2@on"
     },
-    "chains": {
-      "general": ["gpt-terra", "deepseek-flash", "glm-5.2"],
-      "interactive": ["gpt-terra", "deepseek-flash"]
+    "routes": {
+      "chat": ["gpt-terra", "deepseek-flash", "glm-5.2"],
+      "reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"],
+      "vision": "gpt-terra",
+      "agent": ["gpt-terra@medium", "deepseek-flash"],
+      "triage": ["gpt-terra", "deepseek-flash"],
+      "embedding": "openai/text-embedding-3-small",
+      "pendo.parse": ["deepseek-flash", "glm-5.2"]
     }
-  },
-  "plugins": {
-    "xiaoqing_chat": {"ai": {"routes": {"chat": "general", "reasoning": "general"}}},
-    "xiaoqing_memory": {"ai": {"routes": {"reasoning": "general"}}},
-    "xiaoqing_agent": {"ai": {"routes": {"agent": "interactive", "triage": "interactive"}}}
   }
 }
 ```
 
 ### Provider
 
-Provider 是提供模型接口的服务。换服务地址、代理或接口字段时，改下面的设置：
+Provider 是提供模型接口的服务。`ai.providers.<name>` 接受下面三个字段，写了别的字段时，用到这个 Provider 的调用报配置错误：
 
 | 字段 | 类型 | 默认值 | 规则 |
 |---|---|---|---|
 | `api_base` | absolute HTTP(S) URL | 必填 | 写完整的协议和主机，不能包含凭据、query 和 fragment |
-| `endpoint_path` | absolute URL path | `/chat/completions` | 以 `/` 开头，不能包含 query 与 fragment。语音转写固定使用 `<api_base>/audio/transcriptions`，向量请求固定使用 `<api_base>/embeddings` |
 | `proxy` | absolute HTTP(S) URL or empty string | `""` | 只给这个 Provider 使用的代理，可以不设 |
-| `max_tokens_field` | `max_tokens` 或 `max_completion_tokens` | `max_tokens` | 这家接口接收输出 token 上限时使用的字段名。OpenAI 当前的模型只认 `max_completion_tokens`。route 里统一写 `max_tokens`，Core 发请求时换成这里指定的字段 |
+| `api` | `openai`、`deepseek`、`zhipu` 或 `openai_chat` | 自动识别 | 这家接口的协议家族。Core 按它决定请求路径、输出上限的字段名和表达思考的字段，见[思考档位](#思考档位) |
+
+省略 `api` 时，Core 先看 Provider 名：名字是 `openai`、`deepseek` 或 `zhipu` 时就是同名的家族。名字对不上时再看 `api_base` 的主机：`openai.com`、`deepseek.com`、`bigmodel.cn` 和它们的子域名分别对应 `openai`、`deepseek`、`zhipu`。其余的接口都是 `openai_chat`，也就是通用的 OpenAI 兼容接口。经自建网关转发某一家的接口时，用 `api` 写明家族。
+
+对话请求发到 `<api_base>/chat/completions` 或 `<api_base>/responses`，语音转写发到 `<api_base>/audio/transcriptions`，向量请求发到 `<api_base>/embeddings`。
 
 ### 模型
 
-在 `models` 里给要用的模型起名，再按上游接口的说明填写下面的字段：
+模型标识有两种写法，末尾都可以带 `@<思考档位>`：
+
+- `<provider>/<上游模型名>`，例如 `deepseek/deepseek-flash`、`openai/gpt-6.1-terra@medium`。第一个斜杠之前是 `ai.providers` 中的名称，之后的部分原样发给上游，可以包含冒号和斜杠。
+- `ai.models` 里的简称，例如 `gpt-terra`、`gpt-terra@medium`。
+
+`ai.models.<简称>` 的值是一个 `<provider>/<上游模型名>` 字符串（末尾可带 `@<思考档位>`），或者一个对象。对象接受下面的字段，写了别的字段时，用到这个简称的调用报配置错误：
 
 | 字段 | 类型 | 规则 |
 |---|---|---|
-| `provider` | string | 必填，`ai.providers` 中的名称 |
-| `model` | string | 发给上游的模型名，省略时使用当前模型的配置名 |
-| `modalities` | string[] | 默认 `["text"]`。显式配置时填写非空列表，可用 `text`、`image`、`audio`、`embedding`。只算向量的模型写 `["embedding"]`，例如示例配置里的 `"text-embedding-3-small": {"provider": "openai", "modalities": ["embedding"]}` |
-| `request_defaults` | object | 每次请求这个模型都带上的附加字段，例如关闭思考。不能写 `model`、`messages`、`stream`、`temperature`、`top_p`、`max_tokens`、`tools` 和 `tool_choice` |
-| `fixed_sampling` | boolean | 默认 `false`。模型自己固定采样方式，不接受 `temperature` / `top_p` 时设为 `true`。Core 不会发送这两个字段 |
+| `model` | string | 必填，`<provider>/<上游模型名>`，末尾可带 `@<思考档位>` |
+| `vision` | boolean | 默认 `false`。模型能直接看图时设为 `true` |
+| `thinking` | boolean 或思考档位 | 默认关闭。`true` 等同 `on`，`false` 等同 `none` |
+| `request_defaults` | object | 每次请求这个模型都带上的附加字段，用来写上游接口的私有参数。不能写 `model`、`messages`、`stream`、`temperature`、`top_p`、`max_tokens`、`tools` 和 `tool_choice` |
 
-同一个上游模型通常只要定义一次。需要两种固定用法时，再起两个名字，例如一个开启思考，另一个关闭思考。
+直接写在 route 里的 `<provider>/<上游模型名>` 只接收文字，要让模型看图，就给它起一个带 `"vision": true` 的简称。语音转写和向量各有专用的接口，这两类 route 直接写模型标识即可，例如 `"transcription": "openai/gpt-transcribe"`。
+
+同一个上游模型只要定义一次，各条 route 用 `@<思考档位>` 选自己的档位。
+
+### 思考档位
+
+思考档位有六种写法：`none` 和 `off` 关闭思考，`on` 开启思考但不指定强度，`low`、`medium`、`high` 开启思考并指定强度。一个模型的档位可以写在三处，Core 取最先写明的一处：route 里模型标识末尾的 `@<档位>`、简称条目的 `thinking`、简称条目 `model` 末尾的 `@<档位>`。三处都没写时思考关闭。
+
+各家接口表达思考的字段不同，Core 按 Provider 的协议家族填写。route 里的输出上限统一写 `max_tokens`，Core 发请求时换成这一家的字段：
+
+| 协议家族 | 思考关闭 | 思考开启 | 输出上限字段 |
+|---|---|---|---|
+| `openai` | `/chat/completions`，带 `"reasoning_effort": "none"` | `/responses`，带 `"reasoning": {"effort": "<档位>"}`，`on` 按 `medium` | `/chat/completions` 用 `max_completion_tokens`，`/responses` 用 `max_output_tokens` |
+| `deepseek` | `/chat/completions`，带 `"thinking": {"type": "disabled"}` | `/chat/completions`，带 `"thinking": {"type": "enabled"}`；档位是 `low`、`medium`、`high` 时另带 `"reasoning_effort": "<档位>"` | `max_tokens` |
+| `zhipu` | `/chat/completions`，带 `"thinking": {"type": "disabled"}` | `/chat/completions`，带 `"thinking": {"type": "enabled"}` | `max_tokens` |
+| `openai_chat` | `/chat/completions`，不带思考字段 | `/chat/completions`，带 `"reasoning_effort": "<档位>"`，`on` 按 `medium` | `max_tokens` |
+
+OpenAI 的 Chat Completions 在请求带工具时不接受思考档位，所以 `openai` 家族的模型开思考时走 Responses 接口。Core 把消息和工具定义换成 Responses 的格式，再把响应换回 Chat Completions 的形状，插件按同一种结构读取正文、工具调用和用量。Responses 接口不接受 `temperature` 和 `top_p`，这两项采样参数对它不起作用。请求里的 `response_format` 换成 Responses 的 `text.format`。
+
+组成 `/chat/completions` 请求时，Core 先写入上表的思考字段，再加入模型的 `request_defaults`，然后加入 route 的 `request_defaults`，后加入的覆盖同名字段。采样参数和输出上限先取 route 里的值，这次调用另外传了值时，以这次传入的为准。`/responses` 请求按同样的顺序加入两级 `request_defaults`。
 
 ### 插件 route
 
-路由可以填写单个模型名、共享链名或内联列表，例如 `["deepseek-flash", "glm-5.2"]`。共享链与模型使用不同的名称。链内直接填写互不重复的模型名，首项是主模型，后续依次备用。Core 会检查候选模型是否支持任务所需的输入类型。
+`ai.routes` 的每个键是一条 route，有两种写法：
 
-需要覆盖任务参数时，用对象的 `models` 字段指定同样的内容。下例只调整 `reasoning` 的单次请求超时。
+- `<route>`，名字里不带点，例如 `chat`、`vision`：全局 route，各插件里叫这个名字的任务都用它。
+- `<插件名>.<route>`，例如 `pendo.parse`：只给这个插件的这项任务用。
+
+插件调用一条 route 时，Core 先找 `ai.routes["<插件名>.<route>"]`，没有时再找全局的 `ai.routes["<route>"]`，两处都没有时调用报配置错误。内置插件用到的 route 名见下面的默认值表。
+
+route 的值是一个模型标识，或者按尝试顺序排列的非空列表，例如 `["deepseek-flash", "glm-5.2"]`。列表的首项是主模型，后续依次备用，各项互不重复。Core 会检查 route 里的模型是否支持任务所需的输入类型。
+
+需要覆盖任务参数时，把 route 写成对象，用 `models` 字段写同样的内容。下例只调整记忆插件 `reasoning` 的单次请求超时，其他插件的 `reasoning` 用全局的那一条：
 
 ```json
 {
-  "routes": {
-    "chat": "general",
-    "reasoning": {"models": "interactive", "timeout_seconds": 20},
-    "vision": "gpt-terra"
+  "ai": {
+    "routes": {
+      "chat": ["gpt-terra", "deepseek-flash"],
+      "reasoning": ["gpt-terra", "deepseek-flash"],
+      "xiaoqing_memory.reasoning": {"models": ["gpt-terra", "deepseek-flash"], "timeout_seconds": 90},
+      "vision": "gpt-terra"
+    }
   }
 }
 ```
 
-写成对象时，可以使用下面的字段。Core 按这个顺序取值：主配置里这条 route 写的值、插件声明的默认值、下表的 Core 默认值。
+写成对象时，可以使用下面的字段。Core 按这个顺序取值：主配置里这条 route 写的值、插件声明的默认值、下表的 Core 默认值。全局 route 里写的值对每个用到它的插件都生效。
 
 | 字段 | Core 默认值与范围 | 说明 |
 |---|---|---|
-| `models` | 必填 | 单个模型名、共享链名或非空模型名列表 |
+| `models` | 必填 | 一个模型标识，或非空的模型标识列表 |
 | `temperature` | 可选，`0..2` | 这条 route 的采样温度 |
 | `top_p` | 可选，`0..1` | 累积概率采样（nucleus sampling）的上限 |
 | `max_tokens` | 可选，`1..1000000` | 最多输出多少 token |
@@ -567,7 +605,7 @@ Provider 是提供模型接口的服务。换服务地址、代理或接口字�
 | `fallback_on` | 见下表 | 遇到哪些类别的错误时换用下一个模型。只能写下表出现的类别 |
 | `request_defaults` | `{}` | 这条 route 每次请求附加的字段，规则同模型的 `request_defaults` |
 
-插件在代码里用 `declare_route_defaults` 声明默认值。内置插件的默认值如下：
+插件在代码里用 `declare_route_defaults` 声明默认值。内置插件的默认值如下，第一列也是这条 route 在 `ai.routes` 里的专属键：
 
 | 插件 route | 用途 | temperature / top_p | max_tokens | 单次 / 总超时（秒） | 重试 |
 |---|---|---|---|---|---|
@@ -575,7 +613,7 @@ Provider 是提供模型接口的服务。换服务地址、代理或接口字�
 | `xiaoqing_chat.reasoning` | 数值或公式类回复、生活记录抽取、表达与黑话学习、每天的生活小事 | 0.6 / 0.9 | 2048 | 15 / 45 | 1 |
 | `xiaoqing_chat.vision` | 读图 | 0.2 / 0.9 | 800 | 20 / 60 | 1 |
 | `xiaoqing_chat.embedding` | 群友说法的语义向量。可以不配，不配时聊天按字面挑说法 | — / — | — | 10 / 20 | 1 |
-| `xiaoqing_agent.agent` | 办事执行 | 0.2 / — | — | 180 / 600 | 1 |
+| `xiaoqing_agent.agent` | 办事执行 | 0.2 / — | — | 180 / 900 | 3，间隔 2 秒起 |
 | `xiaoqing_agent.triage` | 分流 | 0.1 / — | — | 15 / 20 | 1 |
 | `xiaoqing_agent.vision` | `read_image` 读本地图片 | 0.2 / — | 800 | 20 / 60 | 1 |
 | `xiaoqing_life.reasoning` | 消化、研究、睡前整理、看视频的分段摘要和看完的整理 | 0.6 / 0.9 | 2048 | 30 / 120 | 1 |
@@ -586,7 +624,7 @@ Provider 是提供模型接口的服务。换服务地址、代理或接口字�
 | `xiaoai.plan` | 米家操作规划 | 0 / — | 1600 | 25 / 28 | 0 |
 | `ads_paper.summary` | 论文摘要 | 0.7 / — | 1200 | 60 / 90 | 0 |
 
-要查看实际的调用参数，在 `logging.levels` 里写 `{"core.sdk.ai": "DEBUG"}`，重启后查看 `ai.request.settings` 日志。它会记录选用的插件、route、模型 profile、采样值、输出 token 上限、单次请求超时、重试次数和间隔。日志只记录这些调用参数，不记录密钥和消息正文。
+要查看实际的调用参数，在 `logging.levels` 里写 `{"core.sdk.ai": "DEBUG"}`，重启后查看 `ai.request.settings` 日志。它会记录选用的插件、route、route 里写的模型标识（`profile`）、采样值、输出 token 上限、单次请求超时、重试次数和间隔。日志只记录这些调用参数，不记录密钥和消息正文。
 
 ### Provider secret
 
@@ -604,7 +642,7 @@ Provider 是提供模型接口的服务。换服务地址、代理或接口字�
 }
 ```
 
-每个 API Key 的路径都是 `secrets.ai.providers.<provider_name>.api_key`。组成请求时，Core 先加入模型的 `request_defaults`，再用 route 的 `request_defaults` 覆盖同名字段。采样参数和输出上限先取 route 里的值，这次调用另外传了值时，以这次传入的为准。
+每个 API Key 的路径都是 `secrets.ai.providers.<provider_name>.api_key`。
 
 AI Service 先调用 route 中第一个有密钥的模型，再根据错误决定是否重试或换模型：
 
@@ -617,11 +655,15 @@ AI Service 先调用 route 中第一个有密钥的模型，再根据错误决�
 
 上游返回 404（没有这个模型）或 402（账户欠费）时归为 `model_unavailable`：这个模型眼下用不了，重试也没有用，所以直接换下一个。
 
-`total_timeout_seconds` 限制整条模型链的总时间，包括重试等待和备用模型的调用，用完后调用以 `route_timeout` 失败。
+上游返回 413，或者返回 400 且正文说的是上下文超长时，归为 `request_too_large`。它属于请求参数错误，不重试也不换模型，由发起调用的插件缩短内容后再试。其余的 400 归为 `invalid_request`；400 的正文读不出来时（压缩格式不支持、正文过大），和别的读不出的响应一样归为 `invalid_response`。
+
+一次响应的正文传输时最多 2 MiB，解压后最多 4 MiB，超出时归为 `invalid_response`。
+
+`total_timeout_seconds` 限制一次 route 调用的总时间，包括重试等待和备用模型的调用，用完后调用以 `route_timeout` 失败。
 
 没有 Provider 的凭据块、没有 `api_key`，或者密钥为空字符串、只有空白时，对应模型暂时不可用。发请求前，Core 会按顺序跳过它们，可选模型列表里也只显示可用模型。固定使用一个缺少密钥的模型，或者整条 route 都没有可用密钥时，调用会报配置错误。
 
-地址无效、模型名没有定义或密钥类型错误时，调用会报配置错误。route 里任何一个模型不支持这次要用的输入类型时也会报错，Core 不会跳过它。
+地址无效、简称没有在 `ai.models` 里定义、模型标识里的 Provider 没有在 `ai.providers` 里定义、思考档位写错，或密钥类型错误时，调用会报配置错误。route 里任何一个模型不支持这次要用的输入类型时也会报错，Core 不会跳过它。
 
 ---
 
@@ -737,19 +779,19 @@ python .githooks/check_private.py --all
 
 ### 插件配置索引
 
-下表列出需要配置才能使用的插件，以及字段、默认值和范围的说明位置。路径都是 `config.json` 里 `plugins.<插件名>` 下的字段，密钥路径见 [Secrets](#secrets)。模型 route 的写法和调用参数默认值见上文[插件 route](#插件-route)。
+下表列出需要配置才能使用的插件，以及字段、默认值和范围的说明位置。route 写在顶层的 `ai.routes` 里，写法和调用参数默认值见上文[插件 route](#插件-route)。其余路径都是 `config.json` 里 `plugins.<插件名>` 下的字段，密钥路径见 [Secrets](#secrets)。
 
 | 插件 | 要配置什么才能用 | 说明 |
 |---|---|---|
-| `xiaoqing_chat` | `ai.routes` 的 `chat`、`reasoning`、`vision`，可选 `embedding` 和 `ai.model_aliases` | [配置模型路由](../plugins/xiaoqing_chat/README.md#2-配置模型路由)、[行为配置](../plugins/xiaoqing_chat/README.md#行为配置) |
-| `xiaoqing_agent` | `enabled` 设为 `true`，`ai.routes.agent`（模型要支持工具调用），可选 `vision`、`triage` | [XiaoQing Agent](../plugins/xiaoqing_agent/README.md#开启) |
-| `xiaoqing_life` | `enabled` 设为 `true`，`ai.routes.reasoning`，可选 `vision`、`transcription`；观测站端口 `web_port` | [XiaoQing Life](../plugins/xiaoqing_life/README.md#配置字段)、[观测站](../plugins/xiaoqing_life/README.md#小青观测站) |
-| `xiaoqing_memory` | 默认开启；整理夜间记忆要配置 `ai.routes.reasoning` | [XiaoQing Memory](../plugins/xiaoqing_memory/README.md#配置字段) |
+| `xiaoqing_chat` | route `chat`、`reasoning`、`vision`，可选 route `embedding` 和字段 `ai.model_aliases` | [配置模型路由](../plugins/xiaoqing_chat/README.md#2-配置模型路由)、[行为配置](../plugins/xiaoqing_chat/README.md#行为配置) |
+| `xiaoqing_agent` | `enabled` 设为 `true`，route `agent`（模型要支持工具调用），可选 route `vision`、`triage` | [XiaoQing Agent](../plugins/xiaoqing_agent/README.md#开启) |
+| `xiaoqing_life` | `enabled` 设为 `true`，route `reasoning`，可选 route `vision`、`transcription`；观测站端口 `web_port` | [XiaoQing Life](../plugins/xiaoqing_life/README.md#配置字段)、[观测站](../plugins/xiaoqing_life/README.md#小青观测站) |
+| `xiaoqing_memory` | 默认开启；整理夜间记忆要配置 route `reasoning` | [XiaoQing Memory](../plugins/xiaoqing_memory/README.md#配置字段) |
 | `xiaoqing_companion` | `default_on` 决定默认打开哪些账本 | [XiaoQing Companion](../plugins/xiaoqing_companion/README.md#配置) |
 | `chat` | 每日额度 `daily_user_limit`、`daily_global_limit` | [Chat](../plugins/chat/README.md#配置与凭据) |
-| `pendo` | 可选 `ai.routes.parse` 和 `web_demo_enabled` | [插件设置](../plugins/pendo/README.md#插件设置) |
-| `ads_paper` | 可选 `ai.routes.summary` | [ADS Paper](../plugins/ads_paper/README.md#配置与凭据) |
-| `xiaoai` | 自然语言控制设备要配置 `ai.routes.plan` | [米家设备与小爱桥接](../plugins/xiaoai/README.md#使用条件) |
+| `pendo` | 可选 route `parse` 和字段 `web_demo_enabled` | [插件设置](../plugins/pendo/README.md#插件设置) |
+| `ads_paper` | 可选 route `summary` | [ADS Paper](../plugins/ads_paper/README.md#配置与凭据) |
+| `xiaoai` | 自然语言控制设备要配置 route `plan` | [米家设备与小爱桥接](../plugins/xiaoai/README.md#使用条件) |
 | `arxiv_filter` | 可选 `offer_scopes`、`offer_keywords` | [论文反馈与主动素材](../plugins/arxiv_filter/README.md#论文反馈与主动素材)、[插件配置](../plugins/arxiv_filter/README.md#插件配置) |
 | `github` | `offer_scopes`、`offer_keywords` | [主动素材](../plugins/github/README.md#主动素材) |
 | `apod` | `offer_scopes` | [递给主动素材账本](../plugins/apod/README.md#递给主动素材账本) |

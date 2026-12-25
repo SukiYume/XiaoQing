@@ -98,16 +98,15 @@ async def forget(scope, context):
 def _isolated_with_chat_route(root: Path) -> XiaoQingApp:
     """不跑插件的定时任务；聊天的 /xc 处理器要能解析出 chat 路由（不会真的调用模型）。"""
 
-    fake = {"provider": "fake", "model": "fake", "modalities": ["text"]}
     return configured_app(
         root,
         secrets                 = {"ai": {"providers": {"fake": {"api_key": "<FAKE_API_KEY>"}}}},
         enable_plugin_schedules = False,
         ai                      = {
-            "providers": {"fake": {"api_base": "http://127.0.0.1:9", "endpoint_path": "/chat"}},
-            "models"   : {"fake-text": fake},
+            "providers": {"fake": {"api_base": "http://127.0.0.1:9"}},
+            "models"   : {"fake-text": "fake/fake"},
+            "routes"   : {"xiaoqing_chat.chat": "fake-text"},
         },
-        plugins={"xiaoqing_chat": {"ai": {"routes": {"chat": {"models": ["fake-text"]}}}}},
     )
 
 

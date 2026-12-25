@@ -2,7 +2,8 @@
 
 一个会话是一条系统提示加若干轮：每轮从发起人的一句话开始，到这次任务结束为止，包括模型的调用和
 工具的回报。下一句话接在最后一轮后面继续跑，沿用前面的结果和 ID，按保留的服务名加载当前说明。
-隔了 ``idle_seconds`` 没说话就开新会话；轮数和总字数超过上限时从最早的一轮开始丢。
+隔了 ``idle_seconds`` 没说话就开新会话；轮数超过上限时从最早的一轮开始丢。会话的长度由执行时的
+上下文压缩管：压缩过的一轮带着进度摘要存进来，接替更早各轮的消息。
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from core.sdk.address import owner_scope, parse_scope
+from core.sdk.ai import REASONING_ITEMS
 from core.sdk.plugin_base import atomic_write_text
 from core.shared import text
 from core.shared.atomic_store import keyed_path_lock
@@ -28,9 +30,7 @@ from .tasks import ChatRef, run_locked
 
 log = logging.getLogger(__name__)
 
-# 整个会话（全部轮次的消息）保存的字符上限；执行时更早的工具输出另由上下文压缩处理。
-_MAX_SESSION_CHARS = 200_000
-_STOPPED_RESULT    = "（任务在这一步停下了，没有结果。）"
+_STOPPED_RESULT = "（任务在这一步停下了，没有结果。）"
 
 
 @dataclass(slots=True)
@@ -59,7 +59,8 @@ def settle_turn(messages: list[dict[str, Any]], reply: str) -> list[dict[str, An
     """一轮结束时补齐消息结构，下次接着跑时接口能接受。
 
     中途停下的调用补一条“没有结果”的工具回报；最后不是模型的文字回复时（超时、出错、被停止），
-    把实际发给发起人的话补成一条模型回复，下一轮知道上次说到了哪里。
+    把实际发给发起人的话补成一条模型回复，下一轮知道上次说到了哪里。加密的推理项只在产生它的
+    这一轮里有用，不存进会话。
     """
 
     settled: list[dict[str, Any]] = []
@@ -72,7 +73,7 @@ def settle_turn(messages: list[dict[str, Any]], reply: str) -> list[dict[str, An
             pending = [call["id"] for call in message.get("tool_calls") or ()]
         elif message.get("role") == "tool":
             pending = [call_id for call_id in pending if call_id != message.get("tool_call_id")]
-        settled.append(message)
+        settled.append({key: value for key, value in message.items() if key != REASONING_ITEMS})
     settled.extend(_stopped_results(pending))
     last           = settled[-1] if settled else {}
     ended_by_model = last.get("role") == "assistant" and not last.get("tool_calls")
@@ -96,10 +97,6 @@ def _ended_with_final_answer(messages: list[dict[str, Any]]) -> bool:
                 for call in message.get("tool_calls") or ()
             )
     return False
-
-
-def _size(turn: dict[str, Any]) -> int:
-    return len(json.dumps(turn["messages"], ensure_ascii=False))
 
 
 class SessionStore:
@@ -210,9 +207,13 @@ class SessionStore:
         *,
         max_turns: int,
         redact: Sequence[str] = (),
+        absorbs: bool         = False,
     ) -> None:
         """把这次任务的一轮接到会话后面；``redact`` 是这一轮执行过的带凭据命令的凭据，
         连同前几轮里出现的一起隐去。
+
+        ``absorbs`` 为真时，这一轮带着进度摘要，接替了任务开始时会话里已有各轮的消息：那几轮只留下
+        原话、补充、回复和服务名，消息清空；任务开始以后别的任务追加的轮次不动。
 
         同一会话里另一个任务先结束、已经追加了一轮时，接在它后面。这次任务开始以后会话被清空过，
         或者被别的会话换掉了（比如过期后另一个任务开了新会话并已保存），这一轮不写回：
@@ -230,9 +231,13 @@ class SessionStore:
             else:
                 log.info(LogEvent("session.turn_not_saved", file=path.name))
                 return
+            if absorbs:
+                absorbed = {item["task_id"] for item in base.turns}
+                previous = [
+                    {**item, "messages": []} if item["task_id"] in absorbed else item
+                    for item in previous
+                ]
             turns = text.redact([*previous, turn][-max_turns:], redact)
-            while len(turns) > 1 and sum(_size(item) for item in turns) > _MAX_SESSION_CHARS:
-                turns.pop(0)
             # 只保留这些轮次里选用或查过的服务。
             plugins = dict.fromkeys(plugin for item in turns for plugin in item["plugins"])
             payload = {

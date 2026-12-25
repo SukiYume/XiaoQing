@@ -22,6 +22,7 @@ HELD_TOOLS = {
     "run_python": "运行 Python 代码",
     "run_shell" : "运行 Shell 命令",
     "write_file": "写本机文件",
+    "edit_file" : "修改本机文件",
     "ssh_run"   : "在服务器上运行命令",
     "codex_run" : "交给 Codex 执行",
 }

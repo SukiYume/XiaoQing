@@ -1,5 +1,34 @@
 # XiaoQing 版本记录
 
+## 下一版本
+
+### 升级须知
+
+- **配置**：
+  - AI 配置只剩顶层 `ai` 一套写法，旧写法不再读取，照下面改好再启动。`config/config.json.example` 是改好的样子，`secrets.json` 不用动，完整说明见 [AI/VLM 注册表](docs/06-configuration.md#aivlm-注册表)。
+    - 路由：`plugins.<插件>.ai.routes.<route>` 移到顶层的 `ai.routes`，键写成 `"<插件>.<route>"`。几个插件的同名路由用同一组模型时，只写一条全局的 `"<route>"`。`plugins.xiaoqing_chat.ai.model_aliases` 留在原处。
+    - 链：`ai.chains` 删掉，原来写链名的路由直接写这条链的模型列表。
+    - 模型：`{"provider": "openai", "model": "gpt-6.1-terra"}` 写成 `"openai/gpt-6.1-terra"`，省略了 `model` 的条目用条目名当模型名。它可以直接写在路由里，也可以留在 `ai.models` 里当简称，值是这个字符串，或者带 `model` 字段的对象。`"modalities": ["text", "image"]` 改成 `"vision": true`；`audio` 和 `embedding` 模态不用写，转写和向量路由直接写模型，如 `"transcription": "openai/gpt-transcribe"`。
+    - 思考：`request_defaults` 里手写的 `reasoning_effort` 和 `thinking` 删掉，改用模型条目的 `thinking` 或模型标识末尾的 `@档位`（`none`、`off`、`on`、`low`、`medium`、`high`）。不写就是关闭：原来没写这两项、靠上游默认值开着思考的 OpenAI、DeepSeek、智谱模型，要写上 `@on` 或具体档位才保持开启，如 `"glm-5.2": "zhipu/glm-5.2@on"`。
+    - OpenAI 的模型带了思考档位就经 `/responses` 调用，不带时经 `/chat/completions` 调用并关闭思考。
+    - 删掉的字段：Provider 的 `max_tokens_field`、`endpoint_path` 和模型的 `fixed_sampling`。输出上限的字段名和请求路径由 Core 按 Provider 的协议家族决定；家族按 Provider 名和地址识别不出来时（例如经自建网关转发 OpenAI），在 Provider 里写 `"api": "openai"`。Provider 和模型条目里有不认识的字段时，调用报配置错误。
+  - `xiaoqing_agent` 的 `max_steps` 默认值从 40 改为 80，新增 `context_chars`（默认 160000，范围 80000–2000000）。`agent` route 默认的失败重试从 1 次改为 3 次（依次等 2、4、8 秒），总超时从 600 秒改为 900 秒。配置里写了 `max_steps` 的部署沿用自己的值。
+- **插件作者**：
+  - 路由不在 `plugins.<插件>.ai.routes` 下，`context.get_config("ai.routes.<route>")` 读不到。判断一条路由配没配用 `route_configured(context, route)`，手里只有配置映射时用新增的 `core.sdk.ai.route_in_config(config, plugin_name, route_name)`。插件的配置视图（`get_settings_snapshot().config`）多了 `ai`，里面只有 `ai.models` 和全局的、属于本插件的 `ai.routes` 条目，`resolve_route_config()` 可以直接用它。
+  - `AIModelInfo.name`、`AICompletionResult.profile` 和 `pinned_model` 是路由里写的模型标识，可以带 `@档位`，如 `gpt-terra@medium`。`required_modalities` 只认 `text` 和 `image`，`transcribe()` 和 `embed()` 的路由不看模态。
+  - 经 `/responses` 得到的响应由 Core 换成 Chat Completions 的形状，模型消息多一个键 `reasoning_items`（常量 `core.sdk.ai.REASONING_ITEMS`），里面是加密的推理项。把历史发回模型的插件要把这个键原样留在消息上，Core 只把它带回给产生它的上游模型；存盘前可以用新增的 `core.sdk.ai.without_reasoning_ciphertext(messages)` 去掉密文。
+  - 上游用 400 报上下文超长时，`AIRequestError.category` 从 `invalid_request` 变成 `request_too_large`。
+
+### 变化
+
+- AI 配置：模型和路由集中到 `config.json` 顶层的 `ai` 一处，`ai.chains` 和各插件下的 `ai.routes` 去掉。`ai.providers` 写接口地址，`ai.models` 给模型起简称（可以不写），`ai.routes` 写每项任务按什么顺序用哪些模型。模型写成 `供应商/模型名`，末尾加 `@档位` 开思考，如 `gpt-terra@medium`。路由先找 `<插件>.<route>`，没有时用全局的 `<route>`，几个插件共用一组模型时只写一条。各家接口表达思考和输出上限的字段由 Core 按协议家族填写，不用手写 `reasoning_effort`、`thinking` 和 `max_tokens_field`。
+- agent：执行模型可以用开了思考的 OpenAI 模型。带思考档位的 OpenAI 模型经 Responses 接口调用，思考和工具调用可以同时用，`model.call` 日志多了 `reasoning_tokens`；示例配置的 `agent` 路由是 `["gpt-terra@medium", "deepseek-flash"]`。任务中途换到备用模型时接着做：加密的推理内容只带回给产生它的模型，换到 DeepSeek 的思考模式也不会因为缺 `reasoning_content` 被拒绝。加密的推理内容不计入 `context_chars`，执行记录不存它的密文，办事会话不存它。
+- agent：长任务做到后面不再忘记前面。上下文超过 `context_chars` 时，执行模型把较早的对话写成一份进度摘要（目标、查明的事实和位置、改过的文件、失败过的尝试、下一步），接替那一段消息，取代“超过 8 万字就把旧的工具输出截成开头 300 字”的做法。一次调用和它的工具回报不会被拆开，这一轮的请求原样保留；摘要写不出来时只留发起人说过的话，任务照常继续。压缩过的任务结束时，办事会话存压缩后的上下文，会话不再按 20 万字符整轮丢弃。
+- agent：上游报上下文超长时，压缩后自动重试这一步。模型的输出被长度上限截断时，不执行半截的工具调用，回报里写明写到第几字被截断，模型据此拆短重做。
+- agent：模型调用中途失败时，回复说明做到第几步；说一句“继续”，就从断点接着做。模型调用到任务的时限还没回来时也这样处理，不再拖到硬超时。
+- agent：新增 `edit_file`，按原文替换文件里的一段，恰好匹配一处才改，参数里的 `\n` 能匹配 `\r\n` 的文件并保持原有换行；没人在场时和 `write_file` 一样记成待批准项。`read_file` 改为按行读取，输出带行号，参数是 `start_line` 和 `limit`，不再有 `offset`。
+- agent、codex：读代码、查修 bug、写脚本和几个文件的修改，agent 先看清目录和规模，用自己的文件和代码工具直接完成；发起人点名要用 Codex，或确认要跨很多文件改动时才调 `codex_run`。此前 `/codex` 的命令说明和 `codex_run` 的工具说明会让编程请求不看目录就交给 Codex，并且不填 `cwd`。任务针对指定的项目目录时，`codex_run` 带上 `cwd`；`cwd` 不在 `allowed_cwd_roots` 内，或会话的工作目录已经定下、`workspace-write` 沙盒写不到它时，Codex 不启动，立即返回错误，不再忽略 `cwd` 在原目录里空跑几分钟。
+
 ## 7.2.1 — 2026-12-23
 
 ### 变化

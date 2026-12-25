@@ -207,23 +207,19 @@ Core 默认最多等待这次任务 60 秒（`plugin_execution.timeout_seconds`�
 }
 ```
 
-需要中文摘要时，再在 `config/config.json` 中为 `summary` 选择模型：
+需要中文摘要时，再在 `config/config.json` 的 `ai.routes` 里为 `ads_paper.summary` 选择模型。下面的模型简称来自 `config/config.json.example` 的 `ai.models`：
 
 ```json
 {
-  "plugins": {
-    "ads_paper": {
-      "ai": {
-        "routes": {
-          "summary": ["deepseek-pro", "glm-5.2"]
-        }
-      }
+  "ai": {
+    "routes": {
+      "ads_paper.summary": ["deepseek-pro", "glm-5.2"]
     }
   }
 }
 ```
 
-`summary` route 的默认参数由插件声明：`temperature` 0.7、最多输出 1200 token、单次请求最长 60 秒、整条模型链最长 90 秒、不重试。需要覆盖时，把 route 写成带 `models` 的对象，字段见[配置文档](../../docs/06-configuration.md#插件-route)。模型服务（Provider）的地址写在项目级 `config.ai.providers`，模型名称和设置（profile）写在 `config.ai.models`，API Key 写在 `secrets.ai.providers`。SciX Token 只用来查论文，`summary` route 只用来生成中文摘要，两者要分别配置。
+`summary` route 的默认参数由插件声明：`temperature` 0.7、最多输出 1200 token、单次请求最长 60 秒、一次调用总共最长 90 秒、不重试。需要覆盖时，把 route 写成带 `models` 的对象，字段见[配置文档](../../docs/06-configuration.md#插件-route)。模型服务的地址、模型简称和 route 的完整写法见 [AI/VLM 注册表](../../docs/06-configuration.md#aivlm-注册表)，API Key 写在 `secrets.ai.providers`。SciX Token 只用来查论文，`summary` route 只用来生成中文摘要，两者要分别配置。
 
 ---
 

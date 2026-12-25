@@ -17,7 +17,7 @@
             "triggers": [
                 "codex"
             ],
-            "help": "管理后台编程会话。create 建会话，/codex 会话名 任务 排队执行，status 查进度；提交回执表示已排队，最终结果随后发送。Agent 编程任务使用 codex_run 取得最终结果。",
+            "help": "管理后台编程会话。create 建会话，/codex 会话名 任务 排队执行，status 查进度；提交回执表示已排队，最终结果随后发送。Agent 不用命令工具调 /codex，要委托 Codex CLI 时才用 codex_run。",
             "permission": "bot_admin",
             "usage": "/codex <会话名> <任务> | /codex <子命令>",
             "effect": "execute",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import re
 import sys
 import time
 from dataclasses import replace
@@ -362,26 +363,103 @@ def test_shell_tool_runs_in_the_workspace(tmp_path):
 
 
 async def test_file_tools_round_trip_and_page_long_files(tmp_path):
-    config = AgentConfig(enabled=True, max_tool_output_chars=1000)
+    """read_file 按行给出带行号的内容，末行说明总行数和从哪一行接着读；超长的行和二进制文件不照搬。"""
+
+    limit = 2000
+    config = AgentConfig(enabled=True, max_tool_output_chars=limit)
     env = _env(tmp_path, config=config)
     tools = build_tools(env)
 
-    written = await execute_tool(
-        tools, env, "write_file", {"path": "notes/a.txt", "content": "x" * 1500}
-    )
-    assert "已写入" in written.content
-    first = await execute_tool(tools, env, "read_file", {"path": "notes/a.txt"})
-    assert first.content.startswith("x" * 1000) and "offset" in first.content
-    rest = await execute_tool(tools, env, "read_file", {"path": "notes/a.txt", "offset": 1000})
-    assert rest.content == "x" * 500
+    async def read(path, **args):
+        result = await execute_tool(tools, env, "read_file", {"path": path, **args})
+        return result.content.split("\n")
 
-    (env.workspace / "blob.bin").write_bytes(b"\x00\x01binary")
-    binary = await execute_tool(tools, env, "read_file", {"path": "blob.bin"})
-    assert "二进制" in binary.content
+    lines    = [f"第 {index} 条记录" for index in range(1, 301)]
+    numbered = [f"{number}: {line}" for number, line in enumerate(lines, 1)]
+    written  = await execute_tool(
+        tools, env, "write_file", {"path": "notes/a.txt", "content": "\n".join(lines)}
+    )
+    assert written.state == "ok"
+    *first, hint = await read("notes/a.txt")
+    shown = len(first)
+    assert 1 < shown < 300 and first == numbered[:shown] and len("\n".join(first)) <= limit
+    assert "300" in hint and f"start_line={shown + 1}" in hint
+    *part, hint = await read("notes/a.txt", start_line=shown + 1, limit=2)
+    assert part == numbered[shown : shown + 2] and f"start_line={shown + 3}" in hint
+    *rest, hint = await read("notes/a.txt", start_line=299)
+    assert rest == numbered[298:] and "start_line" not in hint
+    (beyond,) = await read("notes/a.txt", start_line=301)
+    assert "300" in beyond
+
+    # 压成一行的大文件：超长的那一行只给开头并注明原长，前后的行照常显示。
+    (env.workspace / "min.json").write_bytes(b"{\r\n" + b"x" * 50_000 + b"\r\n}\r\n")
+    *body, hint = await read("min.json")
+    assert (body[0], body[2]) == ("1: {", "3: }") and body[1].startswith("2: xxx")
+    assert "50000" in body[1] and len("\n".join(body)) <= limit
+
+    (env.workspace / "blob.bin").write_bytes(b"\x00\x01" + b"binary" * 2000)
+    (binary,) = await read("blob.bin")
+    assert "12002" in binary and "binary" not in binary
     missing = await execute_tool(tools, env, "read_file", {"path": "nope.txt"})
     assert missing.state == "error"
     bad = await execute_tool(tools, env, "write_file", {"path": "a.txt", "content": 3})
     assert bad.state == "error"
+
+
+async def test_edit_file_replaces_the_single_match_and_keeps_every_other_byte(tmp_path):
+    """edit_file 只换掉唯一匹配的那一段并回报落在第几行；其余字节和文件原有的换行都不变。"""
+
+    env   = _env(tmp_path)
+    tools = build_tools(env)
+    path  = env.workspace / "app.py"
+
+    async def edit(old_text, new_text):
+        args = {"path": "app.py", "old_text": old_text, "new_text": new_text}
+        return await execute_tool(tools, env, "edit_file", args)
+
+    path.write_bytes(b"import os\n\nLIMIT = 10\nprint(LIMIT)\n")
+    done = await edit("LIMIT = 10\n", "LIMIT = 20\nDEBUG = True\n")
+    assert path.read_bytes() == b"import os\n\nLIMIT = 20\nDEBUG = True\nprint(LIMIT)\n"
+    # 回报里依次是起始行号、换掉的行数和换成的行数。
+    assert re.findall(r"\d+", done.content.replace(str(path), "")) == ["3", "1", "2"]
+
+    # 参数里的 \n 对得上 \r\n 的文件，写回的也是 \r\n；BOM 原样留着。
+    path.write_bytes(b"\xef\xbb\xbfa = 1\r\nb = 2\r\nc = 3\r\n")
+    await edit("b = 2\nc = 3", "b = 20\nbb = 21\nc = 3")
+    assert path.read_bytes() == b"\xef\xbb\xbfa = 1\r\nb = 20\r\nbb = 21\r\nc = 3\r\n"
+    # 换行混用的文件里，按 \r\n 对不上的原文按 \n 匹配和写回。
+    path.write_bytes(b"a = 1\r\nb = 2\nc = 3\n")
+    await edit("b = 2\nc = 3\n", "b = 2\n")
+    assert path.read_bytes() == b"a = 1\r\nb = 2\n"
+
+
+async def test_edit_file_changes_nothing_unless_exactly_one_place_matches(tmp_path):
+    env      = _env(tmp_path)
+    tools    = build_tools(env)
+    path     = env.workspace / "app.py"
+    original = b"x = 1\nprint(x)\nprint(x)\nprint(x)\n"
+    path.write_bytes(original)
+    # 连着三行一样时，两行的原文从第一行、第二行对起都对得上，也算两处。
+    for old_text, count in (("y = 2", 0), ("x)\nprint(x)\n", 2), ("print(x)", 3)):
+        args    = {"path": "app.py", "old_text": old_text, "new_text": "z"}
+        refused = await execute_tool(tools, env, "edit_file", args)
+        assert refused.state == "error" and re.findall(r"\d+", refused.content) == [str(count)]
+    # 没给 new_text 不当成删除；空的原文和没有变化的替换同样不执行。
+    for args in (
+        {"old_text": "x = 1"},
+        {"old_text": "", "new_text": "y"},
+        {"old_text": "x = 1", "new_text": "x = 1"},
+    ):
+        refused = await execute_tool(tools, env, "edit_file", {"path": "app.py", **args})
+        assert refused.state == "error", args
+    assert path.read_bytes() == original
+
+    # 不是 UTF-8 的文件不改：按替换字符读进来再写回会毁掉原来的字节。
+    path.write_bytes(b"caf\xe9 = 1\n")
+    refused = await execute_tool(
+        tools, env, "edit_file", {"path": "app.py", "old_text": "= 1", "new_text": "= 2"}
+    )
+    assert refused.state == "error" and path.read_bytes() == b"caf\xe9 = 1\n"
 
 
 def test_optional_tools_follow_core_capabilities(tmp_path):
@@ -392,6 +470,7 @@ def test_optional_tools_follow_core_capabilities(tmp_path):
         "read_file",
         "read_image",
         "write_file",
+        "edit_file",
         "update_plan",
         "send_message",
         "wait",
@@ -463,7 +542,7 @@ async def test_local_tools_stop_working_as_soon_as_the_permission_is_revoked(tmp
     context = agent_context(tmp_path / "data")
     env     = _env(tmp_path, context)
     tools   = build_tools(env)
-    assert {"run_python", "run_shell", "read_file", "write_file"} <= set(tools)
+    assert {"run_python", "run_shell", "read_file", "write_file", "edit_file"} <= set(tools)
     secret = tmp_path / "secret.txt"
     secret.write_text("token", encoding="utf-8")
     assert "token" in (await execute_tool(tools, env, "read_file", {"path": str(secret)})).content
@@ -472,12 +551,14 @@ async def test_local_tools_stop_working_as_soon_as_the_permission_is_revoked(tmp
     for name, args in (
         ("read_file", {"path": str(secret)}),
         ("write_file", {"path": "a.txt", "content": "x"}),
+        ("edit_file", {"path": str(secret), "old_text": "token", "new_text": "x"}),
         ("run_shell", {"command": "echo hi"}),
         ("run_python", {"code": "print(1)"}),
     ):
         result = await execute_tool(tools, env, name, args)
         assert result.state == "error", name
     assert not (env.workspace / "a.txt").exists()
+    assert secret.read_text(encoding="utf-8") == "token"
 
     # 能发出的文件也随之收窄到这次任务的产出。
     refused = await execute_tool(
@@ -814,6 +895,34 @@ async def test_an_exempted_execute_command_runs_again_only_with_identical_text(t
         {"commands": ["/demo run import shutil; shutil.rmtree('.')"]},
     )
     assert changed.state == "blocked" and runner.run.await_count == 2
+
+
+async def test_an_exempted_file_edit_runs_again_only_with_identical_arguments(tmp_path):
+    """没人在场时改本机文件先等他点头；免问只免工具和全部参数都相同的那一次调用。"""
+
+    data_dir = tmp_path / "data"
+    original = b"alpha\nbeta\n"
+    target   = tmp_path / "notes.txt"
+    target.write_bytes(original)
+    args = {"path": str(target), "old_text": "beta", "new_text": "gamma"}
+    away = _scheduled_env(tmp_path / "away", data_dir, unattended=_RUN)
+    held = await execute_tool(build_tools(away), away, "edit_file", args)
+    assert held.state == "blocked" and target.read_bytes() == original
+    here = _scheduled_env(tmp_path / "here", data_dir)
+    (asked,) = await here.approvals.pending(f"qq:{ADMIN_ID}", time.time())
+    assert (asked.name, asked.args) == ("edit_file", args)
+    done = await decide_approval(here, asked.approval_id, True, always=True)
+    assert done.state == "ok" and target.read_bytes() == b"alpha\ngamma\n"
+
+    exempt = await here.approvals.exemptions(f"qq:{ADMIN_ID}", "s1")
+    later = _scheduled_env(tmp_path / "later", data_dir, unattended=_RUN, exempt=exempt)
+    tools = build_tools(later)
+    target.write_bytes(original)
+    again = await execute_tool(tools, later, "edit_file", args)
+    assert again.state == "ok" and target.read_bytes() == b"alpha\ngamma\n"
+    target.write_bytes(original)
+    changed = await execute_tool(tools, later, "edit_file", {**args, "new_text": "delta"})
+    assert changed.state == "blocked" and target.read_bytes() == original
 
 
 async def test_every_unattended_command_passes_the_one_gate(tmp_path):

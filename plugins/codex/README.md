@@ -208,7 +208,8 @@ Bot 管理员可以在私聊或群聊里，把编程任务交给 Bot 主机上�
 `xiaoqing_agent` 可以通过 `codex.agent_task` 服务把编程任务交给 Codex，等任务完成后再告诉你结果。只有 `xiaoqing_agent` 能调用这个服务，发起任务的人还必须有权使用 `/codex`，也就是必须是 Bot 管理员。
 
 - Codex 会话名由 `agent-` 和完整范围键 SHA-256 的前 26 个十六进制字符组成。后续任务使用同一个 thread，也就是同一段 Codex 对话上下文。
-- 第一次创建会话时，使用请求中的 `cwd`，没有指定时使用默认工作目录。目录必须位于 `allowed_cwd_roots` 内。会话创建后，后续任务继续使用会话的工作目录。
+- 第一次创建会话时，使用请求中的 `cwd`，没有指定时使用默认工作目录。会话创建后，后续任务继续使用会话的工作目录。
+- 请求带了 `cwd` 时，目录必须位于 `allowed_cwd_roots` 内。会话已有工作目录、`sandbox` 是 `workspace-write` 时，它还要在会话的工作目录之内，Codex 才写得到。不满足时任务不启动，立即返回错误，agent 改用自己的文件工具处理。
 - 任务带有 `suppress_delivery` 标记，表示 Codex 不直接发消息。文字和图片路径会交给 agent，再由 agent 告诉你。
 - 请求必须带 `timeout_seconds`，也就是 agent 最多等多久，上限 86400 秒，agent 怎样取值见[小青 agent](../xiaoqing_agent/README.md)。等待超时或 agent 任务停止时，排队中的 Codex 任务会移出队列，正在运行的任务及其子进程会被终止。
 

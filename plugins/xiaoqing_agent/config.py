@@ -15,12 +15,15 @@ PLUGIN_NAME = "xiaoqing_agent"
 declare_route_defaults(
     PLUGIN_NAME,
     {
-        # 执行：带着工具和整段办事会话，单次调用可能较久。
+        # 执行：带着工具和整段办事会话，单次调用可能较久。一件事要连续调用几十次，中途一次失败整件事
+        # 就停下，所以同一个模型隔 2、4、8 秒重试三次。四次各 180 秒的尝试加等待约 734 秒，
+        # 总时限再留出备用模型的一次尝试。
         "agent": {
-            "temperature"          : 0.2,
-            "timeout_seconds"      : 180,
-            "total_timeout_seconds": 600,
-            "max_retry"            : 1,
+            "temperature"           : 0.2,
+            "timeout_seconds"       : 180,
+            "total_timeout_seconds" : 900,
+            "max_retry"             : 3,
+            "retry_interval_seconds": 2.0,
         },
         # 分流：每句明确对她说的话都要过一遍，要快；聊天侧最多等 25 秒。
         "triage": {
@@ -46,7 +49,7 @@ class AgentConfig:
     # 总开关；关闭时 xiaoqing_chat 完全保持原有聊天行为。
     enabled: bool = False
     # 单个任务执行阶段最多调用模型的轮数；用完后另有一次不带工具的收尾调用，用来交代结果。
-    max_steps: int = 40
+    max_steps: int = 80
     # 单个任务从开始到交付的总时长上限。
     task_timeout_seconds: float = 1800.0
     # 工具未指定超时时的默认值，以及模型可以申请的上限。
@@ -63,6 +66,9 @@ class AgentConfig:
     max_tasks_per_member: int = 1
     # 每次工具输出交给模型前的字符上限。
     max_tool_output_chars: int = 12000
+    # 发给模型的上下文超过这么多字符时，较早的对话压成一份进度摘要。系统提示和本轮请求照原样留着，
+    # 余下的额度里保留最近四分之一的原文；下限要远大于系统提示加一轮请求的长度（常见 1–4 万字）。
+    context_chars: int = 160_000
     # 判断与开新会话时附带的本会话最近任务数。
     history_tasks: int = 5
     # 发起人隔多久没说话就开新的办事会话（分钟，0 表示每句话都从头开始），以及会话保留的轮数。
@@ -129,6 +135,12 @@ def parse_agent_config(raw: Any) -> AgentConfig:
             defaults.max_tool_output_chars,
             minimum = 1000,
             maximum = 100000,
+        ),
+        context_chars=config_int(
+            options.get("context_chars"),
+            defaults.context_chars,
+            minimum = 80_000,
+            maximum = 2_000_000,
         ),
         history_tasks=config_int(
             options.get("history_tasks"), defaults.history_tasks, minimum=0, maximum=20

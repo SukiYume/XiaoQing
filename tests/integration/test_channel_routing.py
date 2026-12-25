@@ -143,11 +143,12 @@ async def channels(temp_app_root: Path, unused_tcp_port_factory, monkeypatch):
         config = json.loads(config_path.read_text(encoding="utf-8"))
         config["ai"] = {
             "providers": {"test": {"api_base": "https://model.invalid"}},
-            "models"   : {"test": {"provider": "test"}},
+            "models"   : {"test": "test/test"},
+            "routes"   : {"xiaoqing_chat.chat": "test"},
         }
         config["plugins"] = {
             "smalltalk_provider": "xiaoqing_chat",
-            "xiaoqing_chat"     : {**QUIET_CHAT_CONFIG, "ai": {"routes": {"chat": "test"}}},
+            "xiaoqing_chat"     : QUIET_CHAT_CONFIG,
         }
         config["web"]      = {"port": unused_tcp_port_factory()}
         config["channels"] = {

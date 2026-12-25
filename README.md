@@ -28,7 +28,7 @@
 
 每个通道都可以单独运行。你可以用 `/link` 把自己在几个平台上的账号绑成一个人，各端共用私聊记忆、日程和权限。你在哪端提问，她就在哪端回答，定时提醒发到主账号。绑定、合并数据和更换主账号的做法见[绑定同一人的账号](docs/06-configuration.md#绑定同一人的账号)。
 
-聊天和其他 AI 功能使用你自己的模型服务。模型在 `ai.models` 里定义一次，主备顺序写在 `ai.chains` 里，各插件按名字选用，见 [AI 配置](docs/06-configuration.md#aivlm-注册表)。要接入新平台，见[开发新通道](docs/02-architecture.md#开发新通道)。
+聊天和其他 AI 功能使用你自己的模型服务。服务地址、模型简称和每项任务的主备顺序都写在配置的 `ai` 一节，见 [AI 配置](docs/06-configuration.md#aivlm-注册表)。要接入新平台，见[开发新通道](docs/02-architecture.md#开发新通道)。
 
 ```mermaid
 flowchart LR

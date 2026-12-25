@@ -23,13 +23,16 @@ MEMORY_ROOTS = tuple(
 def _context(
     tmp_path: Path, *, enabled: bool = True, ai: Any = None, routes: bool = True, **options: Any
 ) -> Any:
-    plugin: dict[str, Any] = {"enabled": enabled, **options}
+    config: dict[str, Any] = {
+        "bot_name": "小青",
+        "plugins" : {"xiaoqing_memory": {"enabled": enabled, **options}},
+    }
     if routes:
-        plugin["ai"] = {"routes": {"reasoning": ["m"]}}
+        config["ai"] = {"routes": {"reasoning": ["m"]}}
     return plugin_test_context(
         tmp_path,
         "xiaoqing_memory",
-        config              = {"bot_name": "小青", "plugins": {"xiaoqing_memory": plugin}},
+        config              = config,
         data_dir            = tmp_path / "memory",
         get_command_catalog = lambda: MEMORY_ROOTS,
         capabilities=PluginCapabilities(ai=ai or FakeAI()),

@@ -51,7 +51,7 @@ A command code (`code`) is a fixed identifier, such as `pendo.pendo.todo.add`, t
 |---|---|
 | Public settings | `config.plugins.<plugin_name>` |
 | Credentials, such as passwords and tokens | `secrets.plugins.<plugin_name>` |
-| Model or shared chain used by each task | `config.plugins.<plugin_name>.ai.routes` references `ai.models` or `ai.chains` |
+| Models used by each task | `config.ai.routes`, keyed by `<route>` for a route shared by all plugins or `<plugin_name>.<route>` for a plugin-specific one. See [plugin route](06-configuration.md#plugin-route) |
 
 The `config.` and `secrets.` prefixes point to `config/config.json` and `config/secrets.json`. For example, `secrets.plugins.chat.token` means the `token` field inside `chat`, under `plugins`, in `config/secrets.json`. A `plugins.<plugin_name>` path without either prefix is in `config/config.json`.
 
@@ -78,7 +78,7 @@ Ask about or control your Xiaomi Home devices with a message in private chat. On
 
 The first example checks the home temperature and humidity, and the second turns off a bulb and turns on a desk lamp. `查询` (query) marks a request that only reads.
 
-Before first use, install the `xiaoai` extra, log in by scanning a QR code in private chat, and choose a speaker. The steps are in the Xiaomi Home [requirements (Chinese)](../../plugins/xiaoai/README.md#使用条件) and [QR login (Chinese)](../../plugins/xiaoai/README.md#扫码登录). Natural-language control also needs a model in `plugins.xiaoai.ai.routes.plan`. The `设备` (devices) and `能力` (capabilities) commands and structured calls don't need a model.
+Before first use, install the `xiaoai` extra, log in by scanning a QR code in private chat, and choose a speaker. The steps are in the Xiaomi Home [requirements (Chinese)](../../plugins/xiaoai/README.md#使用条件) and [QR login (Chinese)](../../plugins/xiaoai/README.md#扫码登录). Natural-language control also needs a model for `xiaoai.plan` in `ai.routes`. The `设备` (devices) and `能力` (capabilities) commands and structured calls don't need a model.
 
 **Common commands**
 
@@ -245,16 +245,20 @@ When this plugin is on, XiaoQing follows her interests online when her routine g
 
 ```json
 {
-  "plugins": {
-    "xiaoqing_life": {
-      "enabled": true,
-      "ai": {"routes": {"reasoning": "general", "vision": "vision", "transcription": "gpt-transcribe"}}
+  "ai": {
+    "routes": {
+      "reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"],
+      "vision": ["gpt-terra", "glm-4.6v"],
+      "transcription": "openai/gpt-transcribe"
     }
+  },
+  "plugins": {
+    "xiaoqing_life": {"enabled": true}
   }
 }
 ```
 
-The `reasoning` route is required. Without it she doesn't browse and only records that the model isn't configured. The `vision` and `transcription` routes and `ffmpeg` and `ffprobe` on PATH are optional. Without them she doesn't collect memes, she uses only subtitles and text when watching videos, and sections without subtitles have no speech transcript. The chat plugin has another switch, `life.enable_online_life`, which defaults to `true`. If either switch is off, chat works as if this plugin weren't installed.
+Routes go in the top-level `ai.routes`. See [plugin route](06-configuration.md#plugin-route) for how to write them. The `reasoning` route is required. Without it she doesn't browse and only records that the model isn't configured. The `vision` and `transcription` routes and `ffmpeg` and `ffprobe` on PATH are optional. Without them she doesn't collect memes, she uses only subtitles and text when watching videos, and sections without subtitles have no speech transcript. The chat plugin has another switch, `life.enable_online_life`, which defaults to `true`. If either switch is off, chat works as if this plugin weren't installed.
 
 **Her activities**
 
@@ -318,16 +322,16 @@ This plugin doesn't talk to people directly and is on by default. If it's off or
 
 ```json
 {
+  "ai": {
+    "routes": {"reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"]}
+  },
   "plugins": {
-    "xiaoqing_memory": {
-      "enabled": true,
-      "ai": {"routes": {"reasoning": "general"}}
-    }
+    "xiaoqing_memory": {"enabled": true}
   }
 }
 ```
 
-Without `reasoning`, the plugin can still save and find memories, but it can't organize them. Nightly organizing calls the model, up to 16 times a day by default.
+Routes go in the top-level `ai.routes`. See [plugin route](06-configuration.md#plugin-route) for how to write them. Without `reasoning`, the plugin can still save and find memories, but it can't organize them. Nightly organizing calls the model, up to 16 times a day by default.
 
 **Stored content**
 
@@ -439,16 +443,20 @@ Bot administrators can also ask her to use Python for calculations and charts, r
 
 ```json
 {
-  "plugins": {
-    "xiaoqing_agent": {
-      "enabled": true,
-      "ai": {"routes": {"agent": "interactive", "triage": "interactive", "vision": "vision"}}
+  "ai": {
+    "routes": {
+      "agent": ["gpt-terra@medium", "deepseek-flash"],
+      "triage": ["gpt-terra", "deepseek-flash"],
+      "vision": ["gpt-terra", "glm-4.6v"]
     }
+  },
+  "plugins": {
+    "xiaoqing_agent": {"enabled": true}
   }
 }
 ```
 
-This plugin is off by default. Models in the `agent` route must support tool calls (`tools`).
+This plugin is off by default. Routes go in the top-level `ai.routes`. See [plugin route](06-configuration.md#plugin-route) for how to write them. Models in the `agent` route must support tool calls (`tools`).
 
 **Common requests and commands**
 
@@ -487,7 +495,7 @@ Because you aren't there, only lookups and reminders run right away. What happen
 
 **Cost and limits**
 
-- Every message clearly addressed to her calls the `triage` route once. A task calls the `agent` route once per step, with up to 40 steps and 30 minutes in total by default.
+- Every message clearly addressed to her calls the `triage` route once. A task calls the `agent` route once per step, with up to 80 steps and 30 minutes in total by default.
 - By default, Bot administrators can run up to 3 tasks at once, other users up to 4 in total and 1 each. The two groups are counted separately. If there is no place left, she says so and doesn't queue the task.
 
 > [!WARNING]

@@ -9,6 +9,7 @@ import pytest
 from core.runtime.config import freeze_config_mapping
 from core.runtime.context import PluginContext
 from core.runtime.dispatcher import Dispatcher
+from core.sdk.ai import resolve_route_config, route_configured
 from core.sdk.interfaces import (
     DeliveryTarget,
     PluginCapabilities,
@@ -119,6 +120,34 @@ class TestPluginContextAccess:
 
         assert settings.plugin_config("echo") == {}
         assert settings.plugin_secrets("echo") == {}
+
+    def test_plugin_settings_carry_only_the_ai_routes_the_plugin_may_use(self, tmp_path: Path):
+        """插件的配置视图里有模型简称表、全局 route 和它专属的 route，够它解析自己的 route；
+        供应商的地址和代理、别的插件专属的 route 不在其中。"""
+
+        relay  = {"api_base": "https://relay.example/v1", "proxy": "http://proxy.example:8080"}
+        models = {"fast": "relay/fast-model", "eyes": {"model": "relay/eyes-model", "vision": True}}
+        routes = {
+            "vision"       : "eyes",
+            "echo.chat"    : ["fast", "relay/slow-model@high"],
+            "other.summary": "fast",
+        }
+        context = plugin_test_context(
+            tmp_path,
+            "echo",
+            config  = {"ai": {"providers": {"relay": relay}, "models": models, "routes": routes}},
+            secrets = {"ai": {"providers": {"relay": {"api_key": "<RELAY_API_KEY>"}}}},
+        )
+
+        settings = context.get_settings_snapshot()
+
+        assert set(settings.config["ai"]) == {"models", "routes"}
+        assert settings.config["ai"]["models"] == models
+        assert set(settings.config["ai"]["routes"]) == {"vision", "echo.chat"}
+        assert "ai" not in settings.secrets
+        chat = resolve_route_config(settings.config, "echo", "chat")
+        assert chat.model_names == ("fast", "relay/slow-model@high")
+        assert route_configured(context, "vision") and not route_configured(context, "summary")
 
 
 class TestPluginContextMethods:

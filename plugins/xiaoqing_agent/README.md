@@ -4,7 +4,7 @@
 
 你需要先在配置里[开启 agent](#开启)，并指定一个支持工具调用的模型，之后照常对小青说话就行。普通聊天仍由 `xiaoqing_chat` 处理。下文把交代这件事的人叫作**发起人**。
 
-要读懂或修改代码，看 [ARCHITECTURE.md](ARCHITECTURE.md)：模块分工、当轮回复和后台任务怎么衔接、待批准项怎么核对。
+要读懂或修改代码，看 [ARCHITECTURE.md](ARCHITECTURE.md)：模块分工、当轮回复和后台任务怎么衔接、长任务的上下文怎么压缩、待批准项怎么核对。
 
 ---
 
@@ -47,36 +47,42 @@
 
 ## 开启
 
-在 `config/config.json` 中开启，并给 agent 的 route（用途对应的模型列表）指定支持工具调用的模型。下面的路由引用 `config/config.json.example` 中的 `ai.models` 和 `ai.chains`。主备顺序统一在 `ai.chains` 修改，单个 route 也可以直接指定模型名或候选列表。
+在 `config/config.json` 中开启插件，并在顶层的 `ai.routes` 里给 agent 的 route（用途对应的模型列表）指定支持工具调用的模型。下面的模型简称来自 `config/config.json.example` 的 `ai.models`：
 
 ```json
 {
-  "plugins": {
-    "xiaoqing_agent": {
-      "enabled": true,
-      "ai": {"routes": {"agent": "interactive", "triage": "interactive", "vision": "vision"}}
+  "ai": {
+    "routes": {
+      "agent": ["gpt-terra@medium", "deepseek-flash"],
+      "triage": ["gpt-terra", "deepseek-flash"],
+      "vision": ["gpt-terra", "glm-4.6v"]
     }
+  },
+  "plugins": {
+    "xiaoqing_agent": {"enabled": true}
   }
 }
 ```
 
 `enabled` 默认 `false`。手工改完 `config/config.json` 后重启小青生效，见[改动的生效方式](../../docs/06-configuration.md#改动的生效方式)。关闭时，`xiaoqing_chat` 的行为与没有安装 agent 时完全一致。删除整个 `plugins/xiaoqing_agent/` 目录同样安全：`xiaoqing_chat` 调不到服务时自动回到普通聊天。
 
-三条 route 各管一件事。温度、超时和重试由插件给出默认值：
+三条 route 各管一件事。Core 先找 `xiaoqing_agent.<route>`，没有时用上面这样的全局 route。温度、超时和重试由插件给出默认值：
 
-| route | 用来做什么 | 温度 | 单次超时 | 总超时 |
-|---|---|---|---|---|
-| `agent` | 执行任务。模型必须支持 OpenAI 兼容的 `tools` 调用 | 0.2 | 180 秒 | 600 秒 |
-| `triage` | 判断这句话是聊天还是办事，也读出发起人对待批准项的回答。每句明确对她说的话都要过一遍，适合用快速、关闭思考的模型。省略时复用 `agent` | 0.1 | 15 秒 | 20 秒 |
-| `vision` | 供 `read_image` 使用，也为只支持文字的执行模型把图片转写成文字。模型须声明 `image` 模态 | 0.2 | 20 秒 | 60 秒 |
+| route | 用来做什么 | 温度 | 单次超时 | 总超时 | 失败重试 |
+|---|---|---|---|---|---|
+| `agent` | 执行任务。模型必须支持 OpenAI 兼容的 `tools` 调用 | 0.2 | 180 秒 | 900 秒 | 3 次，依次等 2、4、8 秒 |
+| `triage` | 判断这句话是聊天还是办事，也读出发起人对待批准项的回答。每句明确对她说的话都要过一遍，适合用快速、关闭思考的模型。`xiaoqing_agent.triage` 和全局的 `triage` 都没配时复用 `agent`，连同它的模型、较长的超时和重试 | 0.1 | 15 秒 | 20 秒 | 1 次 |
+| `vision` | 供 `read_image` 使用，也为只支持文字的执行模型把图片转写成文字。模型要能看图，也就是 `ai.models` 里写了 `"vision": true` | 0.2 | 20 秒 | 60 秒 | 1 次 |
 
-- 三条 route 的失败重试都是 1 次，`vision` 的输出上限是 800 token。要改这些参数，把那条 route 写成对象，如 `"agent": {"models": "interactive", "temperature": 0.3}`。
-- Core 按顺序尝试有密钥的模型，遇到允许切换的错误时使用下一项。整条链都缺密钥时返回配置错误。模型注册表和密钥的写法见[AI/VLM 注册表](../../docs/06-configuration.md#aivlm-注册表)。
-- 示例配置里的 `gpt-terra` 是 OpenAI 的 `gpt-6.1-terra`（`reasoning_effort=none`）。Chat Completions 带工具时，这类模型只能用 `reasoning_effort=none`。
+- `vision` 的输出上限是 800 token。要改这些参数，把那条 route 写成对象，如 `"agent": {"models": ["gpt-terra@medium", "deepseek-flash"], "timeout_seconds": 240}`。
+- 选模型时，`agent` 放工具调用稳定、上下文窗口大的模型，备用模型排在后面：限流、超时和服务端错误先在当前模型上重试，重试用完再换下一个。`triage` 单独指定一个快的模型，它失败得快，不拖慢聊天。`context_chars` 按 `agent` 这条 route 里上下文窗口最小的模型来定。
+- Core 按顺序尝试有密钥的模型，遇到允许切换的错误时使用下一项。route 里的模型都缺密钥时返回配置错误。模型、route 和密钥的写法见 [AI/VLM 注册表](../../docs/06-configuration.md#aivlm-注册表)。
+- `agent` 里的模型可以带思考档位，如示例里的 `gpt-terra@medium`。OpenAI 的模型带了档位就经 Responses 接口调用，思考和工具调用可以同时用，这时不发送温度；不带档位时经 Chat Completions 调用，思考关闭。DeepSeek 和智谱的模型带档位时开启各自的思考模式。各档位在各家接口上的写法见[思考档位](../../docs/06-configuration.md#思考档位)。
+- 任务中途从一个模型换到另一个模型时，前面的步骤原样接着用，开思考的 OpenAI 模型后面可以排 DeepSeek 的模型，开不开思考都行。Core 只把加密的推理内容带回给产生它的那个模型，并按 DeepSeek 思考模式的要求给工具调用消息补上 `reasoning_content`。
 
 发起人直接发图，或者用引用一条带图的消息时，图片都算本轮附图。怎么处理取决于实际用到的执行模型：
 
-- 模型声明了 `image`：图片随请求一起发送，长边缩到 2048 像素内，最多 4 张。
+- 模型能看图：图片随请求一起发送，长边缩到 2048 像素内，最多 4 张。
 - 换到了只支持文字的模型：使用已有的识图描述。没有描述时，调用 `vision` 转写一次。
 - 更早的图片和内容不靠措辞猜指的是哪一条，由模型用 `chat_history` 自己往前翻。
 
@@ -84,8 +90,8 @@
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `max_steps` | `40` | 单个任务执行阶段最多调用模型的轮数（1–200）。用完后另有一次不带工具的收尾调用，用来交代结果 |
-| `task_timeout_seconds` | `1800` | 单个任务从开始到交付的总时长（30–86400）。剩下不到 5 秒时不开始新的一步，之外再留 120 秒作为硬超时 |
+| `max_steps` | `80` | 单个任务执行阶段最多调用模型的轮数（1–200）。用完后另有一次不带工具的收尾调用，用来交代结果 |
+| `task_timeout_seconds` | `1800` | 单个任务从开始到交付的总时长（30–86400）。剩下不到 5 秒时不开始新的一步，模型调用和工具到时限就停；之外再留 120 秒作为硬超时 |
 | `tool_timeout_seconds` | `120` | 工具未指定超时时的默认值（5 到 `max_tool_timeout_seconds`） |
 | `max_tool_timeout_seconds` | `900` | 模型为单次工具调用可以申请的最长时间（5–7200） |
 | `inline_wait_seconds` | `12` | 收到任务后当轮最多等待的秒数（0–25）。做完直接回复；超时后继续后台执行，最终结果主动发回 |
@@ -93,9 +99,10 @@
 | `max_member_tasks` | `4` | 其他人的任务合计同时运行数（0–50）。设为 `0` 时只有 Bot 管理员能让 agent 做事 |
 | `max_tasks_per_member` | `1` | 其他人每人同时运行的任务数（1–20），同一个人在不同会话里合计 |
 | `max_tool_output_chars` | `12000` | 每次工具输出交给模型的字符上限（1000–100000） |
+| `context_chars` | `160000` | 发给模型的上下文字符上限（80000–2000000）。超过时较早的对话压成一份进度摘要，见[运行边界](#运行边界)。系统提示和一轮请求常见共 1–4 万字，留给对话的额度越少，压缩越频繁 |
 | `history_tasks` | `5` | 判断和开新会话时附带的本会话最近任务数（0–20）。隔久了再说“把那张图改一下”时，靠它接着做 |
 | `session_idle_minutes` | `120` | 发起人隔多久没说话就开新的办事会话（0–1440 分钟，`0` 表示每句话都从头开始） |
-| `session_max_turns` | `20` | 办事会话保留的轮数（1–50），超出轮数或字数的部分从最早一轮开始丢 |
+| `session_max_turns` | `20` | 办事会话保留的轮数（1–50），超出的从最早一轮开始丢 |
 | `use_memory` | `true` | 开新办事会话时从统一记忆（`xiaoqing_memory`）取发起人的记忆，办完写一条办事经过；统一记忆不在时没有影响 |
 | `approval_hours` | `24` | 定时任务没人在场时记下的待批准项过几小时作废（1–168） |
 | `python` | Bot 自身解释器 | `run_python` 使用的解释器 |
@@ -241,8 +248,9 @@ Bot 管理员问小青“你聊天用的哪个模型”或“今天日志里有�
 
 会话保留多少内容：
 
-- 最多保留最近 `session_max_turns` 轮，超过 20 万字符时也会裁剪。都从最早一轮开始删除，至少保留最新一轮。
-- 执行时压缩较早的长工具输出和调用参数。命令说明和 `final_answer` 里的交付正文完整保留。
+- 最多保留最近 `session_max_turns` 轮，超出的从最早一轮开始删除。
+- 上下文超过 `context_chars` 时，较早的对话由一份进度摘要接替，做法见[运行边界](#运行边界)。压缩过的任务结束时，会话存的是进度摘要、这一轮的请求和最近的原文，更早各轮只留原话、回复和用过的服务名。
+- OpenAI Responses 接口返回的加密推理项只在产生它的那次任务里带回给模型，不存进会话。
 
 同一会话里可能同时有几个任务。每个任务从开始时的记录出发，结束时追加一轮。如果任务开始后，会话被 `/agent new` 清空或被新会话取代，这一轮不写回会话，任务记录照常保留。任务中途停下、超时或出错时，程序会给没有结果的调用补上结果，并保存最后的回复。
 
@@ -298,7 +306,7 @@ Bot 管理员写明任务 ID 时，可以用 `status` 和 `stop` 操作其他会
 | `read` 命令 | 直接执行 | 不需要 |
 | `write` 命令 | 不执行，记成待批准项 | 同一串定时任务里，这个命令码对应的这一类写入以后直接执行 |
 | `execute` 命令：运行参数里的代码或命令，例如 `/py`、`/shell`、`/mc run`、`/codex <会话> <任务>`、`/米家 <原话>` | 不执行，记成待批准项 | 只有命令文本一字不差时，以后才直接执行 |
-| `run_python`、`run_shell`、`write_file`、`ssh_run`、`codex_run` | 不执行，记成待批准项 | 只有工具和全部参数完全相同时，以后才直接执行 |
+| `run_python`、`run_shell`、`write_file`、`edit_file`、`ssh_run`、`codex_run` | 不执行，记成待批准项 | 只有工具和全部参数完全相同时，以后才直接执行 |
 | `delete`（删掉找不回来的数据）、`send`（以小青的身份往别处发）和没声明 `effect` 的命令 | 不执行，记成待批准项 | 不能免问，每次都要问 |
 | 认不出的命令 | 不执行，也不记成待批准项 | 不适用 |
 
@@ -337,7 +345,7 @@ Bot 管理员写明任务 ID 时，可以用 `status` 和 `stop` 操作其他会
 
 免问只对这一串定时任务有效。一串包括最初排下的任务，以及之后用 `wake_me` 接着做的任务。一串里已经没有排着的任务时，它的免问清单会在你下一次取消定时任务，或有定时任务到点运行时清掉。
 
-`write` 命令记录命令码。`execute` 命令和表里的五个工具记录这一次调用：工具名加上全部参数，`execute` 命令就是完整的命令文本，所以差一点也要再问（键怎么生成见 [ARCHITECTURE.md 的待批准项](ARCHITECTURE.md#待批准项)）。`wake_me` 反复查看同一条远端命令时，说一次“以后不用问”就够了。QingSSH 没有声明哪些远端命令只读，所以 `ssh_run` 都按上面的规则处理。
+`write` 命令记录命令码。`execute` 命令和表里的六个工具记录这一次调用：工具名加上全部参数，`execute` 命令就是完整的命令文本，所以差一点也要再问（键怎么生成见 [ARCHITECTURE.md 的待批准项](ARCHITECTURE.md#待批准项)）。`wake_me` 反复查看同一条远端命令时，说一次“以后不用问”就够了。QingSSH 没有声明哪些远端命令只读，所以 `ssh_run` 都按上面的规则处理。
 
 **回答了已经结束的待批准项**
 
@@ -397,8 +405,9 @@ Bot 管理员写明任务 ID 时，可以用 `status` 和 `stop` 操作其他会
 |---|---|---|
 | `run_python`（Bot 管理员） | `code`，可选 `timeout_seconds` | 在工作目录运行一段 Python 脚本（独立进程，matplotlib 使用 Agg 后端），脚本存进 `.agent/scripts/` |
 | `run_shell`（Bot 管理员） | `command`，可选 `timeout_seconds` | 在工作目录执行一条 shell 命令 |
-| `read_file`（Bot 管理员） | `path`，可选 `offset` | 按字符分段读文本文件，每段最多 `max_tool_output_chars` 个字符 |
+| `read_file`（Bot 管理员） | `path`，可选 `start_line`、`limit` | 按行读文本文件，输出带行号。每次读到 `limit` 行或 `max_tool_output_chars` 个字符为止，末尾给出总行数和接着读的 `start_line`；超过 1000 字的单行只显示开头 |
 | `write_file`（Bot 管理员） | `path`、`content` | 覆盖写入一个 UTF-8 文本文件，自动建目录，内容至多 200 万字符 |
+| `edit_file`（Bot 管理员） | `path`、`old_text`、`new_text` | 把已有 UTF-8 文本文件里的一段原文换成新内容，其余部分不动。`old_text` 要在文件里恰好出现一次，出现 0 次或多次都不改，并报出次数。参数里的 `\n` 能匹配文件里的 `\r\n`，写回时沿用文件原有的换行 |
 | `chat_history` | 可选 `count`（1–50）、`query`、`sender`、`images_only`、`before` | 查看发起人所在会话的聊天记录（含识图描述），可按条数、关键词、发言人、只看发过图的筛选，用上一页给出的 `before` 往前翻；会话由 Core 按发起人写入，看不到别的会话。翻到的图片给出由文件决定的编号，跨轮不变 |
 | `read_image` | `image`，可选 `question` | 按问题细看一张图片（经 `vision` 路由）：填本轮附图或 `chat_history` 给出的编号；Bot 管理员也可以填本机路径。校验格式、大小与像素数 |
 | `update_plan` | `steps`（每项 `step`、`status`） | 记录多步任务的计划，至多 20 步，状态是 `pending`、`in_progress` 或 `done`，`/agent status` 可见 |
@@ -413,11 +422,11 @@ Bot 管理员写明任务 ID 时，可以用 `status` 和 `stop` 操作其他会
 | `xiaoqing_command` | `commands`（1–20 条），可选 `retry_of`、`all_pages` | 以发起人身份按顺序执行 XiaoQing 命令（如 `/pendo`）；用法见[调用插件命令](#调用插件命令) |
 | `ssh_servers`（Bot 管理员） | 无 | 列出 QingSSH 里配置的服务器 |
 | `ssh_run`（Bot 管理员） | `server`、`command`，可选 `timeout_seconds` | 用一次性连接在服务器上执行远端命令 |
-| `codex_run`（Bot 管理员） | `prompt`，可选 `cwd`、`timeout_minutes` | 把编程任务交给 Codex CLI，等待文字结果与图片产物 |
+| `codex_run`（Bot 管理员） | `prompt`，可选 `cwd`、`timeout_minutes` | 把大型工程交给 Codex CLI，等待文字结果与图片产物；发起人点名要用 Codex，或看过目录确认要跨很多文件改动时才用。发起人指定了已有项目目录时，`cwd` 填它的绝对路径；未指定目录、从零新建工程时省略 `cwd` |
 
 工具表按发起人的权限和当前能力生成，用不了的工具不会出现在模型面前：
 
-- 本机工具（`run_python`、`run_shell`、`read_file`、`write_file`）只有 Core 向发起人签发了 `local_tools` 才有，也就是 Bot 管理员。`ssh_servers`、`ssh_run` 和 `codex_run` 还要求 `qingssh`、`codex` 已经加载。
+- 本机工具（`run_python`、`run_shell`、`read_file`、`write_file`、`edit_file`）只有 Core 向发起人签发了 `local_tools` 才有，也就是 Bot 管理员。`ssh_servers`、`ssh_run` 和 `codex_run` 还要求 `qingssh`、`codex` 已经加载。
 - `wait` 在有本机工具、SSH 或 Codex 之一时提供。
 - `chat_history` 要求 `xiaoqing_chat` 已经加载，`read_image` 要求 AI 能力可用，`xiaoqing_commands` 和 `xiaoqing_command` 要求命令执行能力可用。
 - 四个定时任务工具在私聊和群里都有，没人在场的运行里不提供 `schedule_task` 和 `cancel_schedule`。
@@ -454,7 +463,9 @@ agent 用同一套命令接口调用插件。是否接收自然语言、需要�
 **SSH 和 Codex**
 
 - `ssh_run` 每次新建连接，执行完就断开，不占用 `/ssh` 交互会话。Linux、macOS 和 Windows（OpenSSH + Git Bash）主机都可执行。
-- `codex_run` 使用名为 `agent-<范围摘要>` 的 Codex 会话，同一会话的后续任务沿用同一个 Codex thread。工作目录受 Codex 的 `allowed_cwd_roots` 约束。结果由 agent 转述，不会再由 Codex 单独发送。
+- 读代码、查修 bug、写脚本、处理数据和几个文件的修改，agent 用自己的文件和代码工具直接完成，不交给 Codex。
+- `codex_run` 使用名为 `agent-<范围摘要>` 的 Codex 会话，同一会话的后续任务沿用同一个 Codex thread 和工作目录。结果由 agent 转述，不会再由 Codex 单独发送。
+- `cwd` 指向 Codex 用不了的目录时，Codex 不启动，工具立即报错，agent 改用自己的工具处理。判断条件见 [Codex 的小青 agent 任务](../codex/README.md#小青-agent-任务)。
 - `ssh_run` 和 `codex_run` 等待很久时，不占用 QingSSH 和 Codex 插件的执行通道。其他人的 `/ssh` 和 `/codex` 照常处理。
 
 ---
@@ -465,10 +476,22 @@ agent 用同一套命令接口调用插件。是否接收自然语言、需要�
 
 **步数、时间和补充要求**
 
-- 任务受 `max_steps` 和 `task_timeout_seconds` 限制。达到上限后，程序再调用一次不带工具的模型，让它按人设说明已有结果、做到哪一步和还差什么，任务记为 `failed`。模型或工具调用卡住时，在 `task_timeout_seconds` 之外再等 120 秒，到时任务记为 `failed`，原因是“任务超时”。
+- 任务受 `max_steps` 和 `task_timeout_seconds` 限制。达到上限后，程序再调用一次不带工具的模型，让它按人设说明已有结果、做到哪一步和还差什么，任务记为 `failed`。时间用完时，这次收尾调用最多 90 秒。
+- 模型调用和工具都不超过任务剩下的时间。一次模型调用到 `task_timeout_seconds` 还没回来就停下，和模型调用失败一样处理，见[出错、补发和关闭](#运行边界)。`task_timeout_seconds` 之外 120 秒是硬超时，只兜住卡死的调用，到时任务记为 `failed`，原因是“任务超时”。
 - 模型既不调用工具也不说话时，程序最多提醒两次，之后记为 `failed`。
 - 运行中收到补充要求时，模型这一批里还没开始的工具调用不执行，下一步按新要求重新安排。
 - 插件回报 accepted，表示后台已经接收。模型不用等待或重复调用，完成后由原插件通知。
+
+**长任务的上下文**
+
+- 计算上下文长度时，系统提示、正文、推理内容和工具调用参数都算，OpenAI Responses 接口返回的加密推理项不算。超过 `context_chars` 时，程序请执行模型不带工具地把较早的对话写成一份进度摘要，内容是发起人的目标和补充要求、查明的事实和关键位置、改过或产出的文件、失败过的尝试、当前进度和下一步。摘要接替那一段消息；系统提示、这一轮的请求和最近的原文保持不动，留下的原文约占系统提示和这一轮请求之外额度的四分之一。再次超限时，旧摘要并入新摘要。
+- 一次模型调用和它的全部工具回报要么都留下，要么都进摘要，不会拆开。
+- 这一轮的请求连同它后面的步骤一起移出时，请求的原文排在摘要前面：中途补充或改掉的要求记在摘要里，不会排到本轮原话前头。
+- 摘要没写出来（调用失败或返回为空）时，任务照常继续，那一段只留下发起人说过的话和更早的摘要。
+- 任务中途才拿到的命令说明（用 `xiaoqing_commands` 查到的，或第一次写入时交回的）随较早的对话移出以后，这个服务再写入时先重新拿到说明。写在系统提示里的说明不受影响。
+- 上游报上下文超长（`request_too_large`）时，程序把保留的原文减半，再压缩一次并重试这一步，每一步最多恢复两次。
+- 模型的输出被单次长度上限截断（`finish_reason` 是 `length`）时，这一步里的工具调用都不执行。每个调用的回报写明参数写到第几字被截断，模型据此拆成更短的几步；被截断的是 `write_file` 或 `edit_file` 时，回报还建议先写开头一段，再用 `edit_file` 逐段接上。连续截断超过 3 次，记为 `failed`。
+- 执行记录始终保存完整往返，不含摘要；被截断的调用在执行记录里是模型的原始输出。加密推理项的密文不写进执行记录。
 
 **查看日志和耗时**
 
@@ -478,8 +501,9 @@ agent 用同一套命令接口调用插件。是否接收自然语言、需要�
 |---|---|
 | `triage` | 一次判断的结果：会话 `chat`、动作 `action`、在跑的任务数 `running`、耗时 `elapsed_s` |
 | `task.started` | 任务登记并开始，带任务 `task`、会话 `chat`、来源 `source`（`chat`、`command`、`schedule`、`wake`）和请求字数 |
-| `model.call` | 每次执行模型调用一行：任务 `task`、第几次 `n`、用的模型 `profile`（配置里的模型名）、耗时 `elapsed_s`，以及提示、缓存命中和输出的 token 数。你可以据此判断慢在流程还是慢在模型 |
+| `model.call` | 每次执行模型调用一行：任务 `task`、第几次 `n`、用的模型 `profile`（route 里写的模型标识）、耗时 `elapsed_s`，以及提示、缓存命中、输出和其中用于推理的 token 数（`prompt_tokens`、`cached_tokens`、`completion_tokens`、`reasoning_tokens`）。你可以据此判断慢在流程还是慢在模型 |
 | `task.finished` | 任务结束，状态 `status`（失败时是 WARNING）、步数、总耗时，以及模型调用次数 `model_calls`、模型总耗时 `model_s` 和工具总耗时 `tool_s`。`tool_s` 已扣除工具内部执行模型调用的时间 |
+| `context.compacted` | 一次上下文压缩：任务 `task`、摘要有没有写出来 `summarized`（没写出来时是 WARNING，摘要调用出错时带 `error`）、移出的消息数 `dropped`，以及压缩前后的字符数 `before_chars`、`after_chars` |
 | `model.call.failed`、`turn.fallback` | WARNING。任务里的模型调用失败；判断阶段或 agent 内部出错，这一轮回到普通聊天 |
 | `approval.decided` | 一条待批准项被决定，带途径 `via`（`chat`、`command`、`web`）、是否同意 `approve` 和结果 `state` |
 | `approval.answers.unread`、`approval.request.not_delivered` | WARNING。读不出你对待批准项的回答；待批准项的消息没发出去 |
@@ -491,16 +515,15 @@ agent 用同一套命令接口调用插件。是否接收自然语言、需要�
 | `task.redact.failed`、`chat.redact.failed`、`memory.redact.failed`、`memory.redact.refused` | WARNING。带凭据的命令办完后，更早的办事记录、聊天记录或统一记忆里的凭据没能隐去；回复里会告诉发起人 |
 | `tasks.interrupted`、`scope.forgotten`、`shutdown.unwinding` | 启动时把上一代没收尾的任务记为中断；重置会话时清掉这个范围；关闭时有发送没来得及收尾（WARNING） |
 
-**长内容、图片和附件**
+**图片和附件**
 
-- 计算上下文长度时，正文、推理内容和工具调用参数都算。超过 8 万字符时，较早的工具输出、调用参数和推理内容只保留开头，最近的保持原文。执行记录始终保存完整往返。
 - 图片识别使用已有的 `vision` 路由。识别失败时，小青会请你补充文字。只有你明确提出时，她才安装或升级依赖。
 - 一次交付最多内嵌 9 张图片（单张不超过 30MB），最多另外上传 5 个文件（单个不超过 100MB），文件按后缀作为语音、视频或普通文件发出。超出的、超过大小的和找不到的文件，会在回复末尾说明，文件留在原处。
 
 **出错、补发和关闭**
 
 - 判断阶段调用模型失败，或 agent 内部异常时，这一轮回到普通聊天，小青的聊天回复照常发出。
-- 任务开始后模型调用失败，会记为失败，并告诉发起人没能做完。
+- 任务开始后，模型调用在重试和备用模型都用完后仍然失败，或者到任务的时限还没回来时，任务记为失败。已经做过几步的，回复里说明做到第几步；这一轮的往返照常存进办事会话，发起人说一句“继续”，就从断点接着做。
 - 后台消息、当轮回复、`/agent run` 的直接结果或附件没有发出去时，任务的结局照常记录，送达状态记为失败，`/agent history` 中会标出。
 - 可以用 `/agent result <任务ID>` 补发。补发也会记录是否送达。任务结果原样保存，所以补发内容和当时完全一致。
 - 进程关闭时，正在执行的任务会停下，记为 `interrupted`。已经做完、正在发送结果的任务最多再等 10 秒发完，发不完的按结果未知处理。
@@ -562,8 +585,8 @@ data/xiaoqing_agent/
 │   ├── out/<任务ID>/           # 每个任务的产出
 │   └── .agent/scripts/         # run_python 实际执行的脚本
 ├── tasks/<会话>.json           # 每个会话最近 30 条任务记录（含发起人、结局、运行中补充的要求与交付状态）
-├── sessions/<会话范围>/<发起人范围>.json # 每位发起人在该会话里的办事会话：系统提示、开会话时取的记忆和保留下来的各轮完整往返
-├── transcripts/<任务ID>.json   # 随保留任务和会话轮次保存的执行记录：系统提示和这一轮的完整往返
+├── sessions/<会话范围>/<发起人范围>.json # 每位发起人在该会话里的办事会话：系统提示、开会话时取的记忆和保留下来的各轮往返（压缩过的是进度摘要加最近的原文）
+├── transcripts/<任务ID>.json   # 随保留任务和会话轮次保存的执行记录：系统提示和这一轮的完整往返（不含加密推理项的密文）
 └── approvals.json              # 待批准项（存下来的那一次调用、他排这件事时的原话、过期时刻）、过期或决定过的墓碑和每人每串定时任务的免问项（命令码或一次工具调用）
 ```
 

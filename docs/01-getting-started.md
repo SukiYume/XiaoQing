@@ -164,17 +164,16 @@ python -c "import json; [json.load(open(f'config/{name}.json', encoding='utf-8')
 
 ### AI 插件配置
 
-`/echo` 不需要 AI 凭据，想聊天就要配置模型。服务地址写在 `ai.providers`，模型写在 `ai.models`，插件在自己的 `ai.routes` 里写上要用的模型名。多个插件可以共用 `ai.chains` 里的同一组主备模型。下面的 `config/config.json` 片段让聊天和 Pendo 使用同一个文本模型，模型名与上游一致时只需填写 `provider`：
+`/echo` 不需要 AI 凭据，想聊天就要配置模型。AI 配置都写在 `config/config.json` 顶层的 `ai` 里：服务地址写在 `ai.providers`，每项任务用哪个模型写在 `ai.routes`，模型写成 `<provider>/<上游模型名>`。下面的片段让聊天和 Pendo 使用同一个文本模型。`chat` 是全局 route，各插件名叫 `chat` 的任务都用它；`pendo.parse` 只给 Pendo 的 `parse` 任务用：
 
 ```json
 {
   "ai": {
     "providers": {"deepseek": {"api_base": "https://api.deepseek.com"}},
-    "models": {"deepseek-flash": {"provider": "deepseek"}}
-  },
-  "plugins": {
-    "xiaoqing_chat": {"ai": {"routes": {"chat": "deepseek-flash"}}},
-    "pendo": {"ai": {"routes": {"parse": "deepseek-flash"}}}
+    "routes": {
+      "chat": "deepseek/deepseek-flash",
+      "pendo.parse": "deepseek/deepseek-flash"
+    }
   }
 }
 ```
@@ -467,7 +466,7 @@ python scripts/run_command_matrix.py
 
 ### AI 插件调用异常
 
-1. 核对 `config.ai.providers`、`config.ai.models`、`config.ai.chains` 与插件 route 中的名字是否对得上。
+1. 核对 `config.ai.routes` 里的 route 名和模型，以及它们引用的 `config.ai.models` 简称和 `config.ai.providers` 名字是否对得上。
 2. 核对 `secrets.ai.providers.<provider>.api_key`。
 3. 检查代理、网络、配额和模型服务（provider）的状态。
 4. 在插件日志里查看 route、profile，以及 `public_error` 的 `reason_code`（模型服务的错误类别），据此找到出错的请求。

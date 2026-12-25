@@ -55,19 +55,22 @@
 
 ### 2. 配置模型路由
 
-`plugins.xiaoqing_chat.ai.routes` 为各项模型任务指定按顺序尝试的模型。
-
-下面的路由引用 `config/config.json.example` 中的 `ai.models` 和 `ai.chains`。主备顺序统一在 `ai.chains` 修改，单个任务也可以直接指定模型名或候选列表。
+聊天的模型任务分成四条 route：`chat`、`reasoning`、`vision` 和可选的 `embedding`。在 `config/config.json` 顶层的 `ai.routes` 里为每条指定按顺序尝试的模型。下面的模型简称来自 `config/config.json.example` 的 `ai.models`：
 
 ```json
 {
-  "plugins": {
-    "xiaoqing_chat": {
-      "ai": {"routes": {"chat": "general", "reasoning": "general", "vision": "vision", "embedding": "text-embedding-3-small"}}
+  "ai": {
+    "routes": {
+      "chat": ["gpt-terra", "deepseek-flash", "glm-5.2"],
+      "reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"],
+      "vision": ["gpt-terra", "glm-4.6v"],
+      "embedding": "openai/text-embedding-3-small"
     }
   }
 }
 ```
+
+这四条是全局 route，其他插件里同名的任务也用它们。只给聊天换模型时，把键写成 `xiaoqing_chat.<route>`，例如 `xiaoqing_chat.chat`。
 
 | Route | 用途 | 默认参数（temperature / max_tokens） | 单次 / 总超时 |
 |---|---|---|---|
@@ -79,19 +82,19 @@
 > [!WARNING]
 > 不要随手调高 `chat` 的 `top_p`（默认 0.6）。调高后，模型偶尔会在句尾带出语料里的垃圾词（“……累成这样 白小姐”）。发出前的句尾清理只认得词表里的词。确实要调高时，先采样几百条，逐条核对句尾。
 
-Core 按顺序尝试有密钥的模型，遇到允许切换的错误时使用下一项。整条链都缺密钥时返回配置错误。
+Core 按顺序尝试有密钥的模型，遇到允许切换的错误时使用下一项。route 里的模型都缺密钥时返回配置错误。
 
-- 模型和 provider（模型服务商）写在项目级 `config.ai` 里。
+- 模型服务、模型简称和 route 的完整写法见 [AI/VLM 注册表](../../docs/06-configuration.md#aivlm-注册表)。
 - API Key 写在 `config/secrets.json` 的 `ai.providers.<provider>.api_key`。
-- `vision` 链里的模型必须声明支持 `image`。
-- `embedding` 里的模型必须声明支持 `embedding`，示例配置用 OpenAI 的 `text-embedding-3-small`。不配这条路由时，群友的说法按字面重合挑。
+- `vision` 里的模型必须能看图，也就是 `ai.models` 里写了 `"vision": true`。
+- `embedding` 里写提供向量接口的模型，示例配置用 OpenAI 的 `text-embedding-3-small`。不配这条路由时，群友的说法按字面重合挑。
 - 你明确要长文时，这一轮会按要求的字数放宽 `max_tokens`（最多 8192）和单次超时（最多 90 秒）。图片摘要因为输出上限被截断时，会把 `max_tokens` 加倍再试一次。
-- 路由也支持对象，例如 `"chat": {"models": "general", "timeout_seconds": 20}`。
-- 行为配置文件里不能写 `ai`，加载时会报错，要求写在 `config.plugins.xiaoqing_chat.ai`。
+- 路由也支持对象，例如 `"chat": {"models": ["gpt-terra", "deepseek-flash"], "timeout_seconds": 20}`。
+- 行为配置文件里不能写 `ai`，加载时会报错，要求写在 `config.ai.routes`。
 
-示例配置的主回复路由以 OpenAI 的 `gpt-6.1-terra` 为主模型，配置里叫 `gpt-terra`，并设置了 `reasoning_effort=none`。先在 `config/secrets.json` 的 `ai.providers.openai.api_key` 填入密钥，然后重启小青。
+示例配置的主回复路由以 OpenAI 的 `gpt-6.1-terra` 为主模型，配置里叫 `gpt-terra`，思考关闭。先在 `config/secrets.json` 的 `ai.providers.openai.api_key` 填入密钥，然后重启小青。
 
-`/xc model` 直接用配置里的模型名切换，默认选 `chat` 里第一个可用的。嫌名字长，可以加 `plugins.xiaoqing_chat.ai.model_aliases`，如 `{"deepseek": "deepseek-flash"}`。
+`/xc model` 直接用 `chat` route 里写的模型标识切换，默认选其中第一个可用的。嫌名字长，可以加 `plugins.xiaoqing_chat.ai.model_aliases`，如 `{"deepseek": "deepseek-flash"}`。
 
 ### 3. 依赖、能力与服务
 
@@ -336,9 +339,9 @@ Agent 从[行动规则](../xiaoqing_agent/agent.md)读取四个小节。“判�
 | `sticker`（`format=animated`） | 动态贴纸。下载后分析，可以收入表情库 |
 | `emoji`、`image` | 普通图片和表情图片。下载并校验后，用 `vision` 写成文字摘要 |
 
-聊天模型能不能直接看图，取决于 `ai.models.<名称>.modalities`：
+聊天模型能不能直接看图，取决于 `ai.models.<简称>` 里的 `vision`：
 
-- 声明了 `image`：请求会附上校验过的静态图片，长边缩到 2048 像素以内，最多 4 张，实际张数还受 `media.max_media_per_message` 限制。
+- 写了 `"vision": true`：请求会附上校验过的静态图片，长边缩到 2048 像素以内，最多 4 张，实际张数还受 `media.max_media_per_message` 限制。
 - 只支持文字：使用已有图片摘要；没有时，用 `vision` 补一份文字描述。
 
 收到消息时写好的摘要也会用于聊天记录与本轮依据核对。一条消息最多分析几张媒体由 `media.max_media_per_message` 控制，默认只分析一张。对话窗口之外，最近 3 条带可读画面的图片消息的摘要也会补进提示词。
@@ -904,12 +907,12 @@ python -m pytest tests/plugins/xiaoqing_chat -q
 
 1. 确认打开了 `media.enable_inbound_media_context`。
 2. 检查消息里有没有 `image`、`emoji` 或 `sticker`（`format=animated`），图片链接能不能打开。链接失效时，需要 `channel_media` capability 找回。
-3. 检查 `vision` 使用的 model profile（模型配置）有没有声明支持 `image`，API Key 能不能用。
+3. 检查 `vision` 里的模型在 `ai.models` 里有没有写 `"vision": true`，API Key 能不能用。
 4. 检查图片大小、像素、动图帧数和临时下载目录的空间。
 
 ### 模型调用失败
 
-1. 检查 provider、model profile、route 和 alias（短名称）有没有对应上。
+1. 检查顶层 `ai.providers`、`ai.models`、`ai.routes` 里的名字，以及 `plugins.xiaoqing_chat.ai.model_aliases` 的短名称有没有对应上。
 2. 检查 `secrets.ai.providers.<provider>.api_key`。
 3. 用 `/xc model` 查看当前模型和备用顺序。用 `/xc model default` 恢复当前会话的默认选择。
 4. 按日志里的错误类型检查：认证、请求过多、超时，或者服务端错误。

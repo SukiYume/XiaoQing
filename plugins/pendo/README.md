@@ -530,14 +530,14 @@ Pendo 按下表检查提醒、生成简报与财务总结、顺延待办和清�
 
 ## 插件设置
 
-Pendo 自己的设置写在 `config.json` 的 `plugins.pendo` 下，这两项都可以不写：
+Pendo 的设置都写在 `config.json` 里，这两项都可以不写：
 
 | 设置 | 默认值 | 说明 |
 | --- | --- | --- |
 | `plugins.pendo.web_demo_enabled` | `false` | 设为 `true` 时开放[演示空间](#演示空间) |
-| `plugins.pendo.ai.routes.parse` | 无 | 自然语言解析和日记情绪分析使用的模型，写模型名、链名或列表。没有配置，或者调用失败时，Pendo 用本地规则 |
+| `ai.routes` 里的 `pendo.parse` | 无 | 自然语言解析和日记情绪分析使用的模型，写一个模型或按顺序尝试的列表。没有配置，或者调用失败时，Pendo 用本地规则 |
 
-模型链按顺序列出可以使用的模型，示例配置是 `deepseek-flash → glm-5.2`。是否允许外部 AI 分析日记正文，由每个用户的 `ai_consent` 设置决定。字段的完整写法见[配置参考](../../docs/06-configuration.md)。
+示例配置里 `pendo.parse` 是 `["deepseek-flash", "glm-5.2"]`，先用前一个，失败时换后一个。是否允许外部 AI 分析日记正文，由每个用户的 `ai_consent` 设置决定。route 的完整写法见[配置参考](../../docs/06-configuration.md#插件-route)。
 
 Pendo 使用签名密钥来确认 Widget JWT 没有被修改。插件会优先读取环境变量 `PENDO_WEB_TOKEN_SECRET`，长度至少为 32 字节。没有设置时，会在数据目录的 `web_token_secret.txt` 中生成并保存一个随机密钥，重启后继续使用。改变密钥后，所有已签发的 Widget Token 会失效，需要重新生成。请保护好密钥，不要公开或提交到 Git。
 

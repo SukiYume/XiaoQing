@@ -435,25 +435,14 @@ async def test_xiaoqing_provider_scope_uses_production_principal_capabilities(
 
     ai = {
         "providers": {
-            "deepseek": {"api_base": "https://a.example", "endpoint_path": "/chat/completions"},
-            "zhipu"   : {"api_base": "https://b.example", "endpoint_path": "/chat/completions"},
+            "deepseek": {"api_base": "https://a.example"},
+            "zhipu"   : {"api_base": "https://b.example"},
         },
-        "models": {
-            "deepseek-flash": {
-                "provider"  : "deepseek",
-                "model"     : "deepseek-chat",
-                "modalities": ["text"],
-            },
-            "glm-5.2": {"provider": "zhipu", "model": "glm-5.2", "modalities": ["text"]},
-        },
+        "models": {"deepseek-flash": "deepseek/deepseek-chat", "glm-5.2": "zhipu/glm-5.2"},
+        "routes": {"xiaoqing_chat.chat": ["deepseek-flash", "glm-5.2"]},
     }
     plugins = {
-        "xiaoqing_chat": {
-            "ai": {
-                "model_aliases": {"deepseek": "deepseek-flash", "glm": "glm-5.2"},
-                "routes"       : {"chat": {"models": ["deepseek-flash", "glm-5.2"]}},
-            }
-        }
+        "xiaoqing_chat": {"ai": {"model_aliases": {"deepseek": "deepseek-flash", "glm": "glm-5.2"}}}
     }
     keys = {
         "deepseek": {"api_key": "<DEEPSEEK_API_KEY>"},

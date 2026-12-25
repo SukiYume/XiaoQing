@@ -37,7 +37,7 @@ async def _json(
     ai = context.capabilities.ai
     if ai is None:
         raise BridgeError(
-            "自然语言解析需要配置 xiaoai.ai.routes.plan；设备、能力和调用命令仍可使用。"
+            "自然语言解析需要在 ai.routes 里配置 xiaoai.plan；设备、能力和调用命令仍可使用。"
         )
     started = time.monotonic()
     try:

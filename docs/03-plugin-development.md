@@ -778,7 +778,7 @@ secrets  = settings.plugin_secrets(context.plugin_name)
 revision = settings.revision
 ```
 
-- `settings.config` 只有可以共享的字段（`bot_name`、`persona_file`、`command_prefixes`、`timezone`、`require_bot_name_in_group`）和当前插件的公开命名空间。
+- `settings.config` 有三部分：可以共享的字段（`bot_name`、`persona_file`、`command_prefixes`、`timezone`、`require_bot_name_in_group`）、当前插件的公开命名空间，以及 `ai` 里解析当前插件的 route 用得到的部分，也就是 `ai.models`，和 `ai.routes` 里全局的、属于当前插件的条目。`ai.providers` 和其他插件专属的 route 不在其中。
 - `settings.secrets` 只有当前插件命名空间里的敏感业务配置。
 - `plugin_config()` 和 `plugin_secrets()` 直接返回这个插件的业务配置，分别来自上面两个视图。
 
@@ -1248,7 +1248,7 @@ image_info = await run_sync(
 
 ### AI route
 
-插件要用模型时，先给这件事起一个 route 名，例如用于普通对话的 `chat`。在 `config.plugins.<plugin_name>.ai.routes.<route_name>` 里选好模型，再通过当前插件的 AI capability 调用：
+插件要用模型时，先给这件事起一个 route 名，例如用于普通对话的 `chat`。在 `config.json` 的 `ai.routes` 里给它选好模型，再通过当前插件的 AI capability 调用：
 
 ```python
 # 通过插件专属 AI capability 调用已配置的 route，并声明所需模态
@@ -1264,11 +1264,11 @@ result = await ai.complete(
 reply = result.content
 ```
 
-`config.json` 里 `plugins.greet_demo.ai.routes.chat` 的值可以是模型名、模型名列表或 `ai.chains` 中的链名。Core 为当前插件解析共享模型和凭据。每个插件独立声明任务默认参数。详见 [AI/VLM 注册表](06-configuration.md#aivlm-注册表)。
+`greet_demo` 调用 `chat` 时，Core 先找 `ai.routes` 里的 `greet_demo.chat`，没有时再找全局的 `chat`。插件里用的 route 名不带点，带点的名字调用时报配置错误。route 的值是一个模型标识，或者按尝试顺序排列的模型标识列表。Core 为当前插件解析模型和凭据。每个插件独立声明任务默认参数。详见 [AI/VLM 注册表](06-configuration.md#aivlm-注册表)。
 
 - 管理员排查问题时，用 `pinned_model` 指定 route 里的一个模型。
-- `list_models()` 返回符合输入类型要求、可以使用的 profile（配置里的模型名），每项有 `name`、`provider`、`model` 和 `modalities`。
-- 结果里有 `content`（回复文字）、`profile`（实际用到的模型名）、`finish_reason` 和完整的 `response`。
+- `list_models()` 返回符合输入类型要求、可以使用的模型，每项有 `name`（route 里写的模型标识）、`provider`、`model` 和 `modalities`。
+- 结果里有 `content`（回复文字）、`profile`（实际用到的模型，写法同 `name`）、`finish_reason` 和完整的 `response`。
 
 完整的参数和返回值见 [API 参考的 AI Capability](05-api-reference.md#ai-capability)。
 

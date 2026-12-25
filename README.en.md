@@ -28,7 +28,7 @@ You can chat with XiaoQing on QQ, Telegram or a custom HTTP/WebSocket client. Sh
 
 Each channel can run on its own. With `/link`, you can join your accounts on several platforms into one person, so they share private memory, calendar, and permissions. She answers wherever you ask, and scheduled reminders go to your primary account. See [Link accounts](docs/en/06-configuration.md#link-accounts) for linking, merging data, and changing the primary account.
 
-Chat and the other AI features use your own model provider. Define each model once in `ai.models`, put fallback orders in `ai.chains`, and let each plugin pick one by name. See [AI configuration](docs/en/06-configuration.md#aivlm-registry). To support another platform, see [Adding a channel](docs/en/02-architecture.md#adding-a-channel).
+Chat and the other AI features use your own model provider. Service addresses, model aliases, and the fallback order for each task all go in the `ai` section of the configuration. See [AI configuration](docs/en/06-configuration.md#aivlm-registry). To support another platform, see [Adding a channel](docs/en/02-architecture.md#adding-a-channel).
 
 ```mermaid
 flowchart LR

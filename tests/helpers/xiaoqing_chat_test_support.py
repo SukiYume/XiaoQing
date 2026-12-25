@@ -618,7 +618,7 @@ def make_media_runtime(vision_route: dict[str, Any] | None = None, **media_overr
 
     route = {**_VISION_ROUTE, **(vision_route or {})}
     cfg   = load_xiaoqing_chat_config(
-        context_config = {"plugins": {"xiaoqing_chat": {"ai": {"routes": {"vision": route}}}}},
+        context_config = {"ai": {"routes": {"vision": route}}},
         plugin_dir     = Path("absent"),
     )
     media_cfg                                = cfg.media

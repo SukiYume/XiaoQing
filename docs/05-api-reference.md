@@ -528,7 +528,7 @@ secrets  = settings.plugin_secrets(context.plugin_name)
 | `plugin_config(plugin_name)` | `Mapping[str, Any]` | 指定插件的公开配置 |
 | `plugin_secrets(plugin_name)` | `Mapping[str, Any]` | 指定插件的敏感配置 |
 
-两个状态字段的值是 `valid`、`missing`、`invalid` 或 `unavailable`。Context 给你的快照只有公开的共用字段和当前插件的配置。查询其他插件时，两个方法都返回空映射。
+两个状态字段的值是 `valid`、`missing`、`invalid` 或 `unavailable`。Context 给你的快照只有公开的共用字段、当前插件的配置，以及 `ai` 里当前插件解析自己的 route 用得到的部分：`ai.models`，和 `ai.routes` 里全局的、属于当前插件的条目。`ai.providers` 和其他插件专属的 route 不在其中。查询其他插件时，两个方法都返回空映射。
 
 ### `PluginPrincipal`
 
@@ -864,13 +864,17 @@ return segments(result.content)
 
 使用参数时要注意：
 
-- `required_modalities` 写明消息用到的模态。route 中任一要使用的模型不支持它，就会抛出 `AIConfigError`。
-- `pinned_model` 只使用指定模型，它必须已经列在 route 中。指定的模型没有密钥时，抛出 `AIConfigError`，不会换用别的模型。
+- `required_modalities` 写明消息用到的输入类型，可用 `text` 和 `image`。route 中任一要使用的模型不支持它，就会抛出 `AIConfigError`。
+- `pinned_model` 只使用指定模型，写法要和 route 里的模型标识一致，例如 `gpt-terra@medium`。指定的模型没有密钥时，抛出 `AIConfigError`，不会换用别的模型。
 - `extra_payload` 用来添加其他请求字段。不能用它改模型、消息、`stream`、采样参数、输出上限或工具字段，否则抛出 `AIConfigError`。
 - `adapt_messages` 是异步函数，接收消息和当前模型支持的模态，返回要发送的消息。Core 在请求每个模型前调用一次，重试同一模型时不再调用。
 - route 没有配置、route 或模型配置无效、数值参数超出范围时，抛出 `AIConfigError`。`messages` 原样发给模型，Core 不检查它的内容。
-- 模型请求失败时，抛出 `AIRequestError`，可以从 `category` 查看错误类别，从 `status` 查看 HTTP 状态码（没有时为 `None`）。整条模型链超过总时限时，类别是 `route_timeout`。
+- 模型请求失败时，抛出 `AIRequestError`，可以从 `category` 查看错误类别，从 `status` 查看 HTTP 状态码（没有时为 `None`）。这次调用超过 route 的总时限时，类别是 `route_timeout`。
 - 共享 HTTP Session 不可用时，抛出 `RuntimeError`。
+
+`openai` 家族的模型开思考时，Core 经 Responses 接口请求，再把响应换成 Chat Completions 的形状（见[思考档位](06-configuration.md#思考档位)），所以 `response` 的结构不随接口变化。`choices[0].message` 里是 `content` 和 `tool_calls`；输出撞到 `max_tokens` 上限、已经有正文或工具调用时，`finish_reason` 是 `length`，什么都还没输出时这次调用以 `empty_response` 失败；`usage` 里是 `prompt_tokens`、`prompt_tokens_details.cached_tokens`、`completion_tokens`、`completion_tokens_details.reasoning_tokens` 和 `total_tokens`。工具定义照 Chat Completions 的写法传，可选参数保持可选。
+
+经 Responses 接口得到的模型消息多一个键 `reasoning_items`（常量 `core.sdk.ai.REASONING_ITEMS`），值是 `{"model": 上游模型名, "items": [加密的推理项, …]}`。把历史发回模型的插件要把这个键留在消息上，例如带工具的多步调用。Core 只在请求发给同一个上游模型时把推理项带回去，发往 `/chat/completions` 的请求里没有这个键。请求带工具，并且目标模型开了思考或历史里已有 `reasoning_content` 时，Core 给缺少 `reasoning_content` 的工具调用消息补一个空串，DeepSeek 的思考模式要求这类消息都带这个键。同一份历史因此可以在 route 里不同接口的模型之间接着用。
 
 `list_models()` 按 route 中的顺序，返回有密钥的模型：
 
@@ -882,9 +886,9 @@ context.capabilities.ai.list_models(
 ) -> tuple[AIModelInfo, ...]
 ```
 
-没有密钥的供应商会自动跳过。route 无效、route 里任一模型不支持 `required_modalities`，或整条模型链都没有密钥时，抛出 `AIConfigError`。它不会按模态筛掉模型。
+没有密钥的供应商会自动跳过。route 无效、route 里任一模型不支持 `required_modalities`，或 route 里的模型都没有密钥时，抛出 `AIConfigError`。它不会按模态筛掉模型。
 
-`transcribe()` 使用一条支持音频的 route，把音频转成文字：
+`transcribe()` 把音频交给 route 里模型的语音转写接口（`/audio/transcriptions`），转成文字：
 
 ```text
 await context.capabilities.ai.transcribe(
@@ -895,7 +899,7 @@ await context.capabilities.ai.transcribe(
 
 音频是 MP3，最多 25,000,000 字节，不能为空。静音音频可能得到空字符串。大小或 route 配置不对时，抛出 `AIConfigError`。请求失败时，抛出 `AIRequestError`。
 
-`embed()` 使用一条支持向量的 route，把几段文字各算成一条向量：
+`embed()` 把几段文字交给 route 里模型的向量接口（`/embeddings`），各算成一条向量：
 
 ```text
 await context.capabilities.ai.embed(
@@ -906,7 +910,7 @@ await context.capabilities.ai.embed(
 ) -> list[list[float]]
 ```
 
-route 里的模型要声明 `embedding` 模态。一次传 1 到 64 段文字（`core.sdk.ai.MAX_EMBED_TEXTS`），返回的向量和 `texts` 条数相同、顺序相同。`dimensions` 让接口把向量降到这个维数，模型不支持降维时不要传。route 没有配置、条数不对或模型没有声明 `embedding` 时，抛出 `AIConfigError`。请求失败，或者响应里向量的条数和内容不对时，抛出 `AIRequestError`。超时、重试和换用后备模型的规则与 `complete()` 相同。
+一次传 1 到 64 段文字（`core.sdk.ai.MAX_EMBED_TEXTS`），返回的向量和 `texts` 条数相同、顺序相同。`dimensions` 让接口把向量降到这个维数，模型不支持降维时不要传。route 没有配置或条数不对时，抛出 `AIConfigError`。请求失败，或者响应里向量的条数和内容不对时，抛出 `AIRequestError`。超时、重试和换用后备模型的规则与 `complete()` 相同。
 
 ### AI 异常与 route 声明
 
@@ -915,8 +919,11 @@ route 里的模型要声明 `embedding` 模态。一次传 1 到 64 段文字（
 | 接口 | 说明 |
 |---|---|
 | `declare_route_defaults(plugin_name, routes)` | 插件在导入时声明自己各条 route 的默认调用参数。`routes` 是 `{route 名: {参数: 值}}`，参数只能是 `temperature`、`top_p`、`max_tokens`、`timeout_seconds`、`total_timeout_seconds`、`max_retry`、`retry_interval_seconds`、`fallback_on` 和 `request_defaults`，多写的参数抛出 `AIConfigError`。用哪些模型只能写在主配置里。同一个插件再次声明时整份覆盖 |
-| `resolve_route_config(config, plugin_name, route_name) -> AIRouteConfig` | 从主配置解析一条 route，供插件按 route 的超时算自己的预算。`AIRouteConfig` 的字段有 `plugin`、`name`、`model_names`、`fallback_on`、`request_defaults`、`temperature`、`top_p`、`max_tokens`、`timeout_seconds`、`total_timeout_seconds`、`max_retry` 和 `retry_interval_seconds`，默认值见[插件 route](06-configuration.md#插件-route) |
-| `route_configured(context, route_name) -> bool` | 主配置里当前插件的 `ai.routes.<route_name>` 有没有写模型。没写时插件可以不去调用这条 route，也不必等 `AIConfigError` |
+| `resolve_route_config(config, plugin_name, route_name) -> AIRouteConfig` | 从主配置解析一条 route，供插件按 route 的超时算自己的预算。`config` 可以是插件自己的配置视图 `settings.config`。`AIRouteConfig` 的字段有 `plugin`、`name`、`model_names`（route 里写的模型标识）、`fallback_on`、`request_defaults`、`temperature`、`top_p`、`max_tokens`、`timeout_seconds`、`total_timeout_seconds`、`max_retry` 和 `retry_interval_seconds`，默认值见[插件 route](06-configuration.md#插件-route) |
+| `route_configured(context, route_name) -> bool` | 主配置的 `ai.routes` 里有没有给当前插件的这条 route 写模型，专属的 `<插件名>.<route_name>` 和全局的 `<route_name>` 都算。没写时插件可以不去调用这条 route，也不必等 `AIConfigError` |
+| `route_in_config(config, plugin_name, route_name) -> bool` | 和 `route_configured()` 判断同一件事，直接查一份配置映射，给手里没有 Context 的代码用，例如加载插件配置时 |
+| `REASONING_ITEMS` | 模型消息里存放 Responses 推理项的键名 `"reasoning_items"`，用法见 [AI Capability](#ai-capability) |
+| `without_reasoning_ciphertext(messages) -> list[dict[str, Any]]` | 返回消息的副本，其中推理项去掉了密文 `encrypted_content`。密文只有上游读得懂，每个推理 token 约占 110 个字符，把消息存成记录时用它 |
 
 ### 图片转写
 
@@ -936,10 +943,10 @@ route 里的模型要声明 `embedding` 模态。一次传 1 到 64 段文字（
 
 | 属性 | 类型 | 说明 |
 |---|---|---|
-| `name` | `str` | 项目配置里的模型名（profile） |
+| `name` | `str` | route 里写的模型标识，例如 `gpt-terra@medium` |
 | `provider` | `str` | Provider 名 |
 | `model` | `str` | 发送给 Provider 的模型名 |
-| `modalities` | `tuple[str, ...]` | 模型声明支持的输入模态 |
+| `modalities` | `tuple[str, ...]` | 模型接受的输入类型：`("text",)`，能看图时是 `("text", "image")` |
 
 ### `AICompletionResult`
 
@@ -947,8 +954,8 @@ route 里的模型要声明 `embedding` 模态。一次传 1 到 64 段文字（
 
 | 属性 | 类型 | 说明 |
 |---|---|---|
-| `response` | `dict[str, Any]` | Provider 返回的 JSON 对象 |
-| `profile` | `str` | 最终成功的模型配置名 |
+| `response` | `dict[str, Any]` | Chat Completions 形状的响应对象。经 Responses 接口的调用由 Core 换成这个形状 |
+| `profile` | `str` | 最终成功的模型，写法同 route 里的模型标识 |
 | `finish_reason` | `str` | 模型结束回答的原因 |
 | `content` | `str` | 常见 Chat Completions 响应里的文字，没有文字时是空串 |
 

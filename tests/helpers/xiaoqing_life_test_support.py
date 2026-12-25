@@ -180,15 +180,11 @@ def make_cfg(**options: Any) -> LifeConfig:
 
 
 def make_context(tmp_path: Path, *, ai=None, session=None, plain_card=False, **life):
-    options = {
-        "enabled": True,
-        "ai"     : {"routes": {"reasoning": ["m"], "vision": ["m"], "transcription": ["a"]}},
-        **life,
-    }
     config = {
         "timezone": "Asia/Shanghai",
         "bot_name": "小青",
-        "plugins" : {"xiaoqing_life": options},
+        "ai"      : {"routes": {"reasoning": ["m"], "vision": ["m"], "transcription": ["a"]}},
+        "plugins" : {"xiaoqing_life": {"enabled": True, **life}},
     }
     if plain_card:
         tmp_path.mkdir(parents=True, exist_ok=True)

@@ -8,7 +8,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from core.sdk.ai import AIError, first_json_object
+from core.sdk.ai import AIError, first_json_object, route_configured
 from core.shared.log import LogEvent
 from core.shared.text import quote_in
 
@@ -53,7 +53,7 @@ class Answer:
 def triage_route(context: Any) -> str:
     """分流和读回答用的 route：未单独配置 ``triage`` 时复用 ``agent``。"""
 
-    return TRIAGE_ROUTE if context.get_config("ai.routes.triage") is not None else AGENT_ROUTE
+    return TRIAGE_ROUTE if route_configured(context, TRIAGE_ROUTE) else AGENT_ROUTE
 
 
 def service_list(value: Any) -> tuple[str, ...]:

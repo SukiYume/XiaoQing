@@ -1,8 +1,11 @@
 """统一的 LLM/VLM 配置解析、路由与有界请求。
 
-``ai.providers`` 和 ``ai.models`` 定义连接与模型，``ai.chains`` 定义可复用的尝试顺序。
-插件按任务声明采样、预算、超时和重试参数。部署者在 ``plugins.<插件>.ai.routes``
-选用模型或模型链，并可覆盖调用参数。Core 在实际请求时读取供应商凭据。
+``config.ai`` 分三节：``providers`` 写各家接口的地址，``models`` 给常用模型起简称，``routes`` 写每项
+任务按什么顺序尝试哪些模型。模型标识是简称或 ``<供应商>/<上游模型名>``，末尾可带 ``@<思考档位>``。
+插件按任务声明采样、预算、超时和重试参数，route 里写了同名参数时以 route 为准。
+各家接口表达思考档位的字段、输出预算的字段名和请求路径由 Core 按供应商的协议家族决定；
+OpenAI 的模型开思考时走 Responses 接口，请求和响应在这里与 Chat Completions 的形状互换。
+Core 在实际请求时读取供应商凭据。
 """
 
 from __future__ import annotations
@@ -44,7 +47,30 @@ AIMessageAdapter = Callable[
     [list[dict[str, Any]], tuple[str, ...]], Awaitable[list[dict[str, Any]]]
 ]
 
-_NAME_RE               = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+_NAME    = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}"
+_NAME_RE = re.compile(_NAME + r"\Z")
+# 思考档位的各种写法 → 规范写法：空串是关闭，on 是开启但不指定档位。
+_THINKING_LEVELS = {
+    "none"  : "",
+    "off"   : "",
+    "on"    : "on",
+    "low"   : "low",
+    "medium": "medium",
+    "high"  : "high",
+}
+# 模型标识：简称，或 <供应商>/<上游模型名>；末尾可带 @<思考档位>。
+_MODEL_REF_RE = re.compile(
+    rf"(?:(?P<provider>{_NAME})/(?P<model>[A-Za-z0-9][A-Za-z0-9_.:/-]{{0,127}})|(?P<alias>{_NAME}))"
+    rf"(?:@(?P<thinking>{'|'.join(_THINKING_LEVELS)}))?\Z"
+)
+# 协议家族 → 认得出这一家的接口域名；其余的兼容接口都算 openai_chat。
+_FAMILY_DOMAINS = {"openai": "openai.com", "deepseek": "deepseek.com", "zhipu": "bigmodel.cn"}
+_API_FAMILIES   = (*_FAMILY_DOMAINS, "openai_chat")
+_PROVIDER_KEYS  = frozenset({"api_base", "proxy", "api"})
+_MODEL_KEYS     = frozenset({"model", "vision", "thinking", "request_defaults"})
+# 模型消息里存放 Responses 推理项的键：{"model": 产生它的上游模型名, "items": [推理项, …]}。
+# 同一个模型的下一次请求把推理项原样带回；别的接口收不到这个键。
+REASONING_ITEMS        = "reasoning_items"
 _RESERVED_PAYLOAD_KEYS = frozenset(
     {"model", "messages", "stream", "temperature", "top_p", "max_tokens", "tools", "tool_choice"}
 )
@@ -62,10 +88,7 @@ _ROUTE_OPTION_KEYS = frozenset(
         "request_defaults",
     }
 )
-# 上游接口接收输出预算用的字段名。
-_MAX_TOKENS_FIELDS    = frozenset({"max_tokens", "max_completion_tokens"})
-_SUPPORTED_MODALITIES = frozenset({"text", "image", "audio", "embedding"})
-_DEFAULT_FALLBACK_ON  = frozenset(
+_DEFAULT_FALLBACK_ON = frozenset(
     {
         "transport",
         "timeout",
@@ -100,8 +123,25 @@ _STATUS_CATEGORIES = {
     425: "rate_limit",
     429: "rate_limit",
 }
+# 上下文超长时各家接口回 400，正文里带下面的标记之一（比较时不分大小写）；只看正文开头这么多字节。
+_CONTEXT_OVERFLOW_MARKS = (
+    "context_length_exceeded",  # OpenAI 的错误码
+    "maximum context length",  # OpenAI、DeepSeek：This model's maximum context length is …
+    "context window",  # OpenAI：Your input exceeds the context window of this model
+    "prompt is too long",  # Anthropic
+    "prompt 超长",  # 智谱的说明
+    '"1261"',  # 智谱的业务码：正文把中文写成转义时靠它认
+)
+_ERROR_BODY_BYTES = 8192
+# 400 也要读正文：读了才分得出是不是上下文超长。
+_BODY_STATUSES = frozenset({200, 400})
 _AI_BODY_LIMITS = BodyLimits(max_wire_bytes=2 * 1024 * 1024, max_decoded_bytes=4 * 1024 * 1024)
-_AI_JSON_LIMITS = JsonLimits(max_bytes=_AI_BODY_LIMITS.max_decoded_bytes)
+# 字符串总长放到和正文一样大：Responses 推理项的密文每个推理 token 约占 110 个字符，
+# 想几千个 token 就有几十万字。
+_AI_JSON_LIMITS = JsonLimits(
+    max_bytes        = _AI_BODY_LIMITS.max_decoded_bytes,
+    max_string_chars = _AI_BODY_LIMITS.max_decoded_bytes,
+)
 _AI_JSON_MIME = MimePolicy(
     exact               = frozenset({"application/json"}),
     structured_suffixes = frozenset({"+json"}),
@@ -111,6 +151,8 @@ _AI_JSON_MIME = MimePolicy(
 # 时一次响应约二十万个数、3.8 MB。
 MAX_EMBED_TEXTS = 64
 _EMBED_JSON_LIMITS = JsonLimits(max_bytes=_AI_BODY_LIMITS.max_decoded_bytes, max_nodes=200_000)
+# 给模型的输出预算在各接口里的字段名，只用来在日志里找到它。
+_OUTPUT_BUDGET_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 
 
 # 模型把 JSON 包进代码围栏时，首尾各有一段围栏标记。
@@ -164,20 +206,30 @@ class AICompletionResult:
 
 
 @dataclass(frozen=True, slots=True)
-class _AIModelTarget:
-    name            : str
+class _ModelDefinition:
+    """一个模型标识解析出的定义；``thinking`` 是规范写法（见 ``_THINKING_LEVELS``）。"""
+
     provider        : str
     model           : str
+    thinking        : str
+    vision          : bool
+    request_defaults: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _AIModelTarget:
+    # route 里写的模型标识。
+    name    : str
+    provider: str
+    model   : str
+    # 协议家族，``_API_FAMILIES`` 之一。
+    api             : str
     api_base        : str
     api_key         : str
-    endpoint_path   : str
     proxy           : str
     modalities      : tuple[str, ...]
+    thinking        : str
     request_defaults: dict[str, Any]
-    # 上游接收输出预算的字段名；有的接口只认 max_completion_tokens。
-    max_tokens_field: str = "max_tokens"
-    # 模型自带固定采样时不发 temperature / top_p。
-    fixed_sampling: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,15 +264,15 @@ def _named_mapping(value: Any, label: str) -> Mapping[str, Any]:
     return mapping
 
 
-def _required_string(mapping: Mapping[str, Any], key: str, label: str, *, default: str = "") -> str:
-    value = mapping.get(key, default)
+def _required_string(mapping: Mapping[str, Any], key: str, label: str) -> str:
+    value = mapping.get(key)
     if not isinstance(value, str) or not value.strip():
         raise AIConfigError(f"{label}.{key} must be a non-empty string")
     return value.strip()
 
 
-def _optional_string(mapping: Mapping[str, Any], key: str, *, default: str = "", label: str) -> str:
-    value = mapping.get(key, default)
+def _optional_string(mapping: Mapping[str, Any], key: str, *, label: str) -> str:
+    value = mapping.get(key, "")
     if not isinstance(value, str):
         raise AIConfigError(f"{label}.{key} must be a string")
     return value.strip()
@@ -257,39 +309,84 @@ def _payload_mapping(value: Any, label: str) -> dict[str, Any]:
     return payload
 
 
-def _modalities(value: Any, label: str) -> tuple[str, ...]:
-    if (
-        not isinstance(value, (list, tuple))
-        or not value
-        or any(not isinstance(item, str) or item not in _SUPPORTED_MODALITIES for item in value)
-    ):
-        raise AIConfigError(f"{label} must be a non-empty list of supported modalities")
-    return tuple(dict.fromkeys(value))
+def _known_keys(mapping: Mapping[str, Any], known: frozenset[str], label: str) -> None:
+    unknown = set(mapping) - known
+    if unknown:
+        raise AIConfigError(f"{label} contains unsupported keys: {', '.join(sorted(unknown))}")
 
 
-def _model_names(config: Mapping[str, Any], value: Any, label: str) -> tuple[str, ...]:
-    """路由可直接指定模型名、候选列表或一条共享链。链成员始终是模型名。"""
+def _thinking(value: Any, label: str) -> str:
+    """配置里写的思考档位（布尔值或 ``_THINKING_LEVELS`` 里的写法）的规范写法。"""
+
+    if isinstance(value, bool):
+        return "on" if value else ""
+    if isinstance(value, str) and value in _THINKING_LEVELS:
+        return _THINKING_LEVELS[value]
+    raise AIConfigError(f"{label} must be a boolean or one of {', '.join(_THINKING_LEVELS)}")
+
+
+def _model_ref(value: Any, label: str) -> re.Match[str]:
+    match = _MODEL_REF_RE.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        raise AIConfigError(
+            f"{label} must be a model alias or <provider>/<model>, optionally ending in @<thinking>"
+        )
+    return match
+
+
+def _model_refs(value: Any, label: str) -> tuple[str, ...]:
+    """route 的模型：一个模型标识，或按尝试顺序排的非空列表。"""
+
     if isinstance(value, str):
-        ai     = _mapping(config.get("ai", {}), "config.ai")
-        chains = _named_mapping(ai.get("chains", {}), "config.ai.chains")
-        if value in chains:
-            models = _mapping(ai.get("models", {}), "config.ai.models")
-            label  = f"config.ai.chains.{value}"
-            if value in models:
-                raise AIConfigError(f"{label} conflicts with a model profile")
-            value = chains[value]
-        else:
-            value = (value,)
+        value = (value,)
     if not isinstance(value, (list, tuple)) or not value:
         raise AIConfigError(f"{label} must be a non-empty model list")
-    result: list[str] = []
     for item in value:
-        if not isinstance(item, str) or _NAME_RE.fullmatch(item) is None:
-            raise AIConfigError(f"{label} contains an invalid model profile")
-        if item in result:
-            raise AIConfigError(f"{label} contains a duplicate model profile")
-        result.append(item)
-    return tuple(result)
+        _model_ref(item, label)
+    if len(set(value)) != len(value):
+        raise AIConfigError(f"{label} contains a duplicate model")
+    return tuple(value)
+
+
+def _model_definition(models: Mapping[str, Any], ref: str) -> _ModelDefinition:
+    """route 里的一个模型标识对应的定义。
+
+    直写的 ``<供应商>/<模型>`` 只看文字、不能看图；简称取 ``config.ai.models`` 里的同名条目，
+    条目写成字符串时等同只写了 ``model`` 的对象。思考档位取最先写明的一处：标识末尾的
+    ``@<档位>``、条目的 ``thinking``、条目 ``model`` 末尾的 ``@<档位>``；都没写就是关闭。
+    """
+
+    label                    = f"AI model {ref}"
+    written                  = _model_ref(ref, label)
+    entry: Mapping[str, Any] = {}
+    target                   = written
+    if alias := written["alias"]:
+        label = f"config.ai.models.{alias}"
+        if alias not in models:
+            raise AIConfigError(f"{label} is not defined")
+        raw   = models[alias]
+        entry = {"model": raw} if isinstance(raw, str) else _mapping(raw, label)
+        _known_keys(entry, _MODEL_KEYS, label)
+        target = _model_ref(entry.get("model"), f"{label}.model")
+        if target["alias"]:
+            raise AIConfigError(f"{label}.model must be <provider>/<model>")
+    vision = entry.get("vision", False)
+    if not isinstance(vision, bool):
+        raise AIConfigError(f"{label}.vision must be a boolean")
+    levels = [
+        _thinking(level, f"{label}.thinking")
+        for level in (written["thinking"], entry.get("thinking"), target["thinking"])
+        if level is not None
+    ]
+    return _ModelDefinition(
+        provider         = target["provider"],
+        model            = target["model"],
+        thinking         = levels[0] if levels else "",
+        vision           = vision,
+        request_defaults = _payload_mapping(
+            entry.get("request_defaults"), f"{label}.request_defaults"
+        ),
+    )
 
 
 def _fallback_categories(value: Any, label: str) -> frozenset[str]:
@@ -320,19 +417,56 @@ def declare_route_defaults(plugin_name: str, routes: Mapping[str, Mapping[str, A
 
     declared: dict[str, dict[str, Any]] = {}
     for route_name, options in _named_mapping(routes, f"{plugin_name} route defaults").items():
-        label   = f"{plugin_name} route defaults.{route_name}"
-        unknown = set(_mapping(options, label)) - _ROUTE_OPTION_KEYS
-        if unknown:
-            raise AIConfigError(f"{label} contains unsupported keys: {', '.join(sorted(unknown))}")
+        label = f"{plugin_name} route defaults.{route_name}"
+        _known_keys(_mapping(options, label), _ROUTE_OPTION_KEYS, label)
         declared[route_name] = dict(options)
     _declared_route_defaults[plugin_name] = declared
 
 
-def route_configured(context: PluginContextProtocol, route_name: str) -> bool:
-    """主配置里这个插件的 ``ai.routes.<route_name>`` 有没有写模型。"""
+def _route_entry(config: Mapping[str, Any], plugin_name: str, route_name: str) -> tuple[str, Any]:
+    """插件的一条 route 在 ``config.ai.routes`` 里的键和值，没配时值为 None。
 
-    ai = context.get_settings_snapshot().plugin_config(context.plugin_name).get("ai") or {}
-    return bool((ai.get("routes") or {}).get(route_name))
+    先找这个插件专属的 ``<插件>.<route>``，没有再找全局的同名 route。带点的键都是某个插件专属的，
+    插件要的 route 名里不能有点，免得把别的插件专属的那条当成全局的拿到。
+    """
+
+    if "." in route_name:
+        raise AIConfigError(f"AI route name must not contain a dot: {route_name}")
+    ai     = _mapping(config.get("ai", {}), "config.ai")
+    routes = _named_mapping(ai.get("routes", {}), "config.ai.routes")
+    own    = f"{plugin_name}.{route_name}"
+    key    = own if own in routes else route_name
+    return key, routes.get(key)
+
+
+def plugin_ai_view(config: Mapping[str, Any], plugin_name: str) -> dict[str, Any]:
+    """``config.ai`` 里插件解析自己的 route 用得到的部分：模型简称表、全局 route 和它专属的 route。
+
+    供应商的地址和代理、别的插件专属的 route 不在其中。
+    """
+
+    ai = config.get("ai")
+    if not isinstance(ai, Mapping):
+        return {}
+    routes = ai.get("routes", {})
+    if isinstance(routes, Mapping):
+        own    = plugin_name + "."
+        routes = {
+            name: value for name, value in routes.items() if "." not in name or name.startswith(own)
+        }
+    return {"models": ai.get("models", {}), "routes": routes}
+
+
+def route_in_config(config: Mapping[str, Any], plugin_name: str, route_name: str) -> bool:
+    """``config.ai.routes`` 里有没有给这个插件的这条 route 写模型（专属的或全局同名的）。"""
+
+    return bool(_route_entry(config, plugin_name, route_name)[1])
+
+
+def route_configured(context: PluginContextProtocol, route_name: str) -> bool:
+    """主配置里有没有给当前插件的这条 route 写模型。"""
+
+    return route_in_config(context.get_settings_snapshot().config, context.plugin_name, route_name)
 
 
 def resolve_route_config(
@@ -342,14 +476,11 @@ def resolve_route_config(
 
     调用参数的取值顺序：主配置里这条 route 写明的 > 插件声明的默认值 > Core 默认值。
     """
-    plugins = _mapping(config.get("plugins", {}), "config.plugins")
-    plugin_config = _mapping(plugins.get(plugin_name, {}), f"config.plugins.{plugin_name}")
-    ai_config = _mapping(plugin_config.get("ai", {}), f"config.plugins.{plugin_name}.ai")
-    routes = _named_mapping(ai_config.get("routes", {}), f"config.plugins.{plugin_name}.ai.routes")
-    if route_name not in routes:
+
+    key, raw = _route_entry(config, plugin_name, route_name)
+    if raw is None:
         raise AIConfigError(f"AI route is not configured: {plugin_name}.{route_name}")
-    label    = f"config.plugins.{plugin_name}.ai.routes.{route_name}"
-    raw      = routes[route_name]
+    label    = f"config.ai.routes.{key}"
     settings = {"models": raw} if isinstance(raw, (str, list, tuple)) else _mapping(raw, label)
     route    = {**_declared_route_defaults.get(plugin_name, {}).get(route_name, {}), **settings}
     numbers  = _numbers(route, label)
@@ -358,7 +489,7 @@ def resolve_route_config(
     return AIRouteConfig(
         plugin           = plugin_name,
         name             = route_name,
-        model_names      = _model_names(config, route.get("models"), f"{label}.models"),
+        model_names      = _model_refs(route.get("models"), f"{label}.models"),
         fallback_on      = _fallback_categories(route.get("fallback_on"), f"{label}.fallback_on"),
         request_defaults = _payload_mapping(
             route.get("request_defaults"), f"{label}.request_defaults"
@@ -382,14 +513,33 @@ def _proxy(provider_config: Mapping[str, Any], label: str) -> str:
     return proxy
 
 
+def _api_family(name: str, provider_config: Mapping[str, Any], api_base: str, label: str) -> str:
+    """供应商的协议家族：写了 ``api`` 用写的；没写时先按供应商名、再按接口域名认，认不出的算通用兼容接口。"""
+
+    api = provider_config.get("api")
+    if api is not None:
+        if api not in _API_FAMILIES:
+            raise AIConfigError(f"{label}.api must be one of {', '.join(_API_FAMILIES)}")
+        return str(api)
+    if name in _FAMILY_DOMAINS:
+        return name
+    host = urlsplit(api_base).hostname or ""
+    for family, domain in _FAMILY_DOMAINS.items():
+        if host == domain or host.endswith("." + domain):
+            return family
+    return "openai_chat"
+
+
 def _model_targets(
     config: Mapping[str, Any],
     secrets: Mapping[str, Any],
     route: AIRouteConfig,
     *,
-    pinned_model: str | None,
-    required_modalities: tuple[str, ...],
+    pinned_model: str | None             = None,
+    required_modalities: tuple[str, ...] = (),
 ) -> tuple[_AIModelTarget, ...]:
+    """route 里有密钥的模型，按尝试顺序；转写和向量走各自的接口，不看模态。"""
+
     public_ai        = _mapping(config.get("ai", {}), "config.ai")
     providers        = _named_mapping(public_ai.get("providers", {}), "config.ai.providers")
     models           = _named_mapping(public_ai.get("models", {}), "config.ai.models")
@@ -402,68 +552,42 @@ def _model_targets(
             raise AIConfigError("pinned model is not allowed by this route")
         names = (pinned_model,)
 
-    required = set(required_modalities)
-
     targets: list[_AIModelTarget] = []
-    for profile_name in names:
-        label         = f"config.ai.models.{profile_name}"
-        model_config  = _mapping(models.get(profile_name), label)
-        provider_name = _required_string(model_config, "provider", label)
-        if _NAME_RE.fullmatch(provider_name) is None:
-            raise AIConfigError(f"{label}.provider is invalid")
-        provider_label  = f"config.ai.providers.{provider_name}"
-        provider_config = _mapping(providers.get(provider_name), provider_label)
-        provider_secret = _mapping(
-            secret_providers.get(provider_name, {}), f"secrets.ai.providers.{provider_name}"
-        )
-        model_modalities = _modalities(
-            model_config.get("modalities", ("text",)), f"{label}.modalities"
-        )
-        if not required <= set(model_modalities):
-            raise AIConfigError(
-                f"model profile {profile_name} does not support the requested modalities"
-            )
-        endpoint_path = _optional_string(
-            provider_config, "endpoint_path", default="/chat/completions", label=provider_label
-        )
-        if not endpoint_path.startswith("/") or "?" in endpoint_path or "#" in endpoint_path:
-            raise AIConfigError(f"{provider_label}.endpoint_path must be an absolute URL path")
-        max_tokens_field = _optional_string(
-            provider_config, "max_tokens_field", default="max_tokens", label=provider_label
-        )
-        if max_tokens_field not in _MAX_TOKENS_FIELDS:
-            raise AIConfigError(
-                f"{provider_label}.max_tokens_field must be max_tokens or max_completion_tokens"
-            )
-        fixed_sampling = model_config.get("fixed_sampling", False)
-        if not isinstance(fixed_sampling, bool):
-            raise AIConfigError(f"{label}.fixed_sampling must be a boolean")
-        target = _AIModelTarget(
-            name     = profile_name,
-            provider = provider_name,
-            model=_required_string(model_config, "model", label, default=profile_name),
-            api_base = _api_base(provider_config, provider_label),
-            api_key  = _optional_string(
-                provider_secret, "api_key", label=f"secrets.ai.providers.{provider_name}"
-            ),
-            endpoint_path    = endpoint_path,
-            proxy            = _proxy(provider_config, provider_label),
-            modalities       = model_modalities,
-            request_defaults = _payload_mapping(
-                model_config.get("request_defaults"), f"{label}.request_defaults"
-            ),
-            max_tokens_field = max_tokens_field,
-            fixed_sampling   = fixed_sampling,
+    for name in names:
+        definition = _model_definition(models, name)
+        modalities = ("text", "image") if definition.vision else ("text",)
+        if not set(required_modalities) <= set(modalities):
+            raise AIConfigError(f"model {name} does not support the requested modalities")
+        provider = definition.provider
+        label    = f"config.ai.providers.{provider}"
+        if provider not in providers:
+            raise AIConfigError(f"{label} is not defined")
+        provider_config = _mapping(providers[provider], label)
+        _known_keys(provider_config, _PROVIDER_KEYS, label)
+        secret_label    = f"secrets.ai.providers.{provider}"
+        provider_secret = _mapping(secret_providers.get(provider, {}), secret_label)
+        api_base        = _api_base(provider_config, label)
+        target          = _AIModelTarget(
+            name     = name,
+            provider = provider,
+            model    = definition.model,
+            api      = _api_family(provider, provider_config, api_base, label),
+            api_base = api_base,
+            api_key=_optional_string(provider_secret, "api_key", label=secret_label),
+            proxy            = _proxy(provider_config, label),
+            modalities       = modalities,
+            thinking         = definition.thinking,
+            request_defaults = definition.request_defaults,
         )
         if not target.api_key:
             if pinned_model is not None:
-                raise AIConfigError(f"pinned model {profile_name} is unavailable: missing API key")
+                raise AIConfigError(f"pinned model {name} is unavailable: missing API key")
             logger.debug(
                 LogEvent(
                     "ai.model.skipped",
                     plugin      = route.plugin,
                     route       = route.name,
-                    profile     = profile_name,
+                    profile     = name,
                     reason_code = "missing_api_key",
                 )
             )
@@ -484,10 +608,8 @@ def list_configured_models(
 ) -> tuple[AIModelInfo, ...]:
     """解析并验证 route，返回不含凭据的有序模型列表。"""
 
-    route   = resolve_route_config(config, plugin_name, route_name)
-    targets = _model_targets(
-        config, secrets, route, pinned_model=None, required_modalities=required_modalities
-    )
+    route = resolve_route_config(config, plugin_name, route_name)
+    targets = _model_targets(config, secrets, route, required_modalities=required_modalities)
     return tuple(
         AIModelInfo(
             name       = target.name,
@@ -584,16 +706,65 @@ class _RequestOptions:
     texts        : list[str] | None = None
 
 
-def _request_payload(
+def _uses_responses(target: _AIModelTarget) -> bool:
+    """OpenAI 的模型开思考时走 Responses 接口：Chat Completions 在请求带工具时不接受思考档位。"""
+
+    return target.api == "openai" and bool(target.thinking)
+
+
+def _effort(thinking: str) -> str:
+    """开了思考却没给档位（``on``）时，OpenAI 系的接口按 ``medium`` 请求。"""
+
+    return "medium" if thinking == "on" else thinking
+
+
+def _thinking_fields(target: _AIModelTarget) -> dict[str, Any]:
+    """Chat Completions 请求里表达思考档位的字段，各协议家族写法不同。"""
+
+    thinking = target.thinking
+    if target.api == "openai":
+        return {"reasoning_effort": "none"}
+    if target.api == "zhipu":
+        return {"thinking": {"type": "enabled" if thinking else "disabled"}}
+    if target.api == "deepseek":
+        if not thinking:
+            return {"thinking": {"type": "disabled"}}
+        return {
+            "thinking": {"type": "enabled"},
+            **({} if thinking == "on" else {"reasoning_effort": thinking}),
+        }
+    return {"reasoning_effort": _effort(thinking)} if thinking else {}
+
+
+def _chat_messages(target: _AIModelTarget, options: _RequestOptions) -> list[dict[str, Any]]:
+    """发往 Chat Completions 的消息：去掉 Responses 的推理项，按需补上空的 ``reasoning_content``。
+
+    思考模式的接口（DeepSeek）在请求带工具时，要求历史里每条带工具调用的模型消息都有
+    ``reasoning_content``。别的模型做的步骤、没产生推理内容的步骤没有这个键，给它们补一个空的。
+    """
+
+    messages: list[dict[str, Any]] = materialize_snapshot_value(options.messages)
+    padded                         = bool(options.tools) and (
+        bool(target.thinking) or any("reasoning_content" in message for message in messages)
+    )
+    for message in messages:
+        message.pop(REASONING_ITEMS, None)
+        if padded and message.get("tool_calls"):
+            message.setdefault("reasoning_content", "")
+    return messages
+
+
+def _chat_payload(
     target: _AIModelTarget, route: AIRouteConfig, options: _RequestOptions
 ) -> dict[str, Any]:
-    """组装请求体：模型默认值 < 路由默认值 < 调用参数，再按模型特性调整字段。"""
+    """Chat Completions 请求体：思考档位 < 模型默认值 < 路由默认值 < 调用参数。"""
 
     payload: dict[str, Any] = {
         "model"   : target.model,
-        "messages": materialize_snapshot_value(options.messages),
+        "messages": _chat_messages(target, options),
         "stream"  : False,
     }
+    payload.update(_thinking_fields(target))
     payload.update(target.request_defaults)
     payload.update(route.request_defaults)
     sampling = {
@@ -607,12 +778,180 @@ def _request_payload(
     if options.tool_choice is not None:
         payload["tool_choice"] = materialize_snapshot_value(options.tool_choice)
     payload.update(options.extra_payload)
-    if target.max_tokens_field != "max_tokens" and "max_tokens" in payload:
-        payload[target.max_tokens_field] = payload.pop("max_tokens")
-    if target.fixed_sampling:
-        payload.pop("temperature", None)
-        payload.pop("top_p", None)
+    if target.api == "openai" and "max_tokens" in payload:
+        payload["max_completion_tokens"] = payload.pop("max_tokens")
     return payload
+
+
+def _flattened(item: Any, key: str) -> Any:
+    """Chat Completions 把函数定义、JSON 结构定义包在 ``key`` 这一层里，Responses 把它摊平在外层。"""
+
+    if isinstance(item, Mapping) and isinstance(item.get(key), Mapping):
+        return {**{name: value for name, value in item.items() if name != key}, **item[key]}
+    return item
+
+
+def _responses_tool(tool: Any) -> Any:
+    """Responses 的工具定义，沿用 Chat Completions 默认的不严格模式。
+
+    Responses 对没写 ``strict`` 的函数按严格模式处理，会把可选参数都改成必填。
+    """
+
+    flat = _flattened(tool, "function")
+    return {"strict": False, **flat} if isinstance(flat, Mapping) else flat
+
+
+def _responses_input(messages: list[dict[str, Any]], model: str) -> list[dict[str, Any]]:
+    """Chat Completions 形状的消息换成 Responses 的 ``input`` 条目。
+
+    模型消息拆成推理项、正文和逐条工具调用。推理项只在产生它的模型就是 ``model`` 时带上：
+    换了模型，密文上游不认。
+    """
+
+    items: list[dict[str, Any]] = []
+    for message in messages:
+        role    = message.get("role")
+        content = message.get("content")
+        if role == "tool":
+            items.append(
+                {
+                    "type"   : "function_call_output",
+                    "call_id": message["tool_call_id"],
+                    "output" : str(content or ""),
+                }
+            )
+        elif role == "assistant":
+            saved = message.get(REASONING_ITEMS) or {}
+            if saved.get("model") == model:
+                items.extend(saved["items"])
+            if text := _message_text(message):
+                items.append({"role": "assistant", "content": text})
+            for call in message.get("tool_calls") or ():
+                items.append(
+                    {
+                        "type"     : "function_call",
+                        "call_id"  : call["id"],
+                        "name"     : call["function"]["name"],
+                        "arguments": call["function"]["arguments"],
+                    }
+                )
+        elif isinstance(content, list):
+            parts: list[dict[str, Any]] = []
+            for part in content:
+                if part.get("type") == "image_url":
+                    url = part["image_url"]
+                    url = url["url"] if isinstance(url, Mapping) else url
+                    parts.append({"type": "input_image", "image_url": url})
+                else:
+                    parts.append({"type": "input_text", "text": part.get("text", "")})
+            items.append({"role": role, "content": parts})
+        else:
+            items.append({"role": role, "content": content})
+    return items
+
+
+def _responses_payload(
+    target: _AIModelTarget, route: AIRouteConfig, options: _RequestOptions
+) -> dict[str, Any]:
+    """Responses 请求体。只有开了思考的模型走这个接口，它不接受 ``temperature`` 和 ``top_p``。
+
+    推理项不存在上游（``store`` 关闭），所以让响应带回密文，下一次请求再原样送回去。
+    """
+
+    payload: dict[str, Any] = {
+        "model"    : target.model,
+        "input"    : _responses_input(materialize_snapshot_value(options.messages), target.model),
+        "store"    : False,
+        "include"  : ["reasoning.encrypted_content"],
+        "reasoning": {"effort": _effort(target.thinking)},
+    }
+    payload.update(target.request_defaults)
+    payload.update(route.request_defaults)
+    if route.max_tokens is not None:
+        payload["max_output_tokens"] = route.max_tokens
+    if options.tools:
+        payload["tools"] = [
+            _responses_tool(tool) for tool in materialize_snapshot_value(options.tools)
+        ]
+    if options.tool_choice is not None:
+        payload["tool_choice"] = _flattened(
+            materialize_snapshot_value(options.tool_choice), "function"
+        )
+    payload.update(options.extra_payload)
+    # Chat Completions 的 response_format 在 Responses 里是 text.format。
+    if "response_format" in payload:
+        payload["text"] = {"format": _flattened(payload.pop("response_format"), "json_schema")}
+    return payload
+
+
+def _chat_response(data: Mapping[str, Any], model: str) -> dict[str, Any]:
+    """Responses 的响应换成 Chat Completions 的形状，调用方按同一种结构读正文、工具调用和用量。
+
+    推理项连同产生它的模型名存在消息的 ``REASONING_ITEMS`` 键里。输出撞到长度上限时结束原因是
+    ``length``，和 Chat Completions 一致。
+    """
+
+    texts    : list[str]            = []
+    calls    : list[dict[str, Any]] = []
+    reasoning: list[dict[str, Any]] = []
+    try:
+        for item in data["output"]:
+            kind = item["type"]
+            if kind == "reasoning":
+                reasoning.append(dict(item))
+            elif kind == "function_call":
+                function = {"name": item["name"], "arguments": item["arguments"]}
+                calls.append({"id": item["call_id"], "type": "function", "function": function})
+            elif kind == "message":
+                texts.extend(
+                    part["text"] for part in item["content"] if part["type"] == "output_text"
+                )
+        message: dict[str, Any] = {"role": "assistant", "content": "\n".join(texts)}
+        if calls:
+            message["tool_calls"] = calls
+        if reasoning:
+            message[REASONING_ITEMS] = {"model": model, "items": reasoning}
+        finish = "tool_calls" if calls else "stop"
+        if data.get("status") == "incomplete":
+            reason = (data.get("incomplete_details") or {}).get("reason")
+            finish = "length" if reason == "max_output_tokens" else str(reason or "incomplete")
+        usage = data.get("usage") or {}
+        return {
+            "choices": [{"message": message, "finish_reason": finish}],
+            "usage"  : {
+                "prompt_tokens"        : usage.get("input_tokens"),
+                "prompt_tokens_details": {
+                    "cached_tokens": (usage.get("input_tokens_details") or {}).get("cached_tokens")
+                },
+                "completion_tokens"        : usage.get("output_tokens"),
+                "completion_tokens_details": {
+                    "reasoning_tokens": (usage.get("output_tokens_details") or {}).get(
+                        "reasoning_tokens"
+                    )
+                },
+                "total_tokens": usage.get("total_tokens"),
+            },
+        }
+    except (AttributeError, KeyError, TypeError):
+        raise AIRequestError("invalid_response") from None
+
+
+def without_reasoning_ciphertext(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """消息的副本，其中 Responses 推理项去掉了密文：密文只有上游读得懂，存下来的记录用不到它。"""
+
+    result: list[dict[str, Any]] = []
+    for message in messages:
+        entry = dict(message)
+        if saved := entry.get(REASONING_ITEMS):
+            entry[REASONING_ITEMS] = {
+                **saved,
+                "items": [
+                    {key: value for key, value in item.items() if key != "encrypted_content"}
+                    for item in saved["items"]
+                ],
+            }
+        result.append(entry)
+    return result
 
 
 def _embedding_vectors(data: Mapping[str, Any], count: int) -> list[list[float]]:
@@ -631,6 +970,15 @@ def _embedding_vectors(data: Mapping[str, Any], count: int) -> list[list[float]]
     return vectors
 
 
+def _bad_request_category(body: bytes) -> str:
+    """收到 400 时的错误类别：正文说上下文超长的是 ``request_too_large``，其余是 ``invalid_request``。"""
+
+    text = body[:_ERROR_BODY_BYTES].decode("utf-8", errors="replace").lower()
+    if any(mark in text for mark in _CONTEXT_OVERFLOW_MARKS):
+        return "request_too_large"
+    return "invalid_request"
+
+
 async def _request_target(
     session: aiohttp.ClientSession,
     target: _AIModelTarget,
@@ -641,14 +989,19 @@ async def _request_target(
 
     headers                 = {"Authorization": f"Bearer {target.api_key}"}
     payload: dict[str, Any] = {}
+    responses               = False
     if options.audio is not None:
         url = target.api_base + "/audio/transcriptions"
     elif options.texts is not None:
         url     = target.api_base + "/embeddings"
         payload = {"model": target.model, "input": options.texts, **options.extra_payload}
+    elif _uses_responses(target):
+        responses = True
+        url       = target.api_base + "/responses"
+        payload   = _responses_payload(target, route, options)
     else:
-        url     = target.api_base + target.endpoint_path
-        payload = _request_payload(target, route, options)
+        url     = target.api_base + "/chat/completions"
+        payload = _chat_payload(target, route, options)
     if options.audio is None:
         headers["Content-Type"] = "application/json"
     logger.debug(
@@ -659,7 +1012,7 @@ async def _request_target(
             profile=target.name,
             temperature=payload.get("temperature"),
             top_p=payload.get("top_p"),
-            max_tokens=payload.get("max_completion_tokens", payload.get("max_tokens")),
+            max_tokens=next((payload[key] for key in _OUTPUT_BUDGET_KEYS if key in payload), None),
             timeout_seconds=route.timeout_seconds,
             max_retry=route.max_retry,
             retry_interval_seconds=route.retry_interval_seconds,
@@ -684,11 +1037,15 @@ async def _request_target(
                 session,
                 "POST",
                 url,
-                limits         = _AI_BODY_LIMITS,
-                mime_policy    = _AI_JSON_MIME,
-                headers        = headers,
-                request_kwargs = request_kwargs,
+                limits           = _AI_BODY_LIMITS,
+                success_statuses = _BODY_STATUSES,
+                headers          = headers,
+                request_kwargs   = request_kwargs,
             )
+            if response.status == 400:
+                raise AIRequestError(_bad_request_category(response.body), status=400)
+            if not _AI_JSON_MIME.accepts(response.media_type):
+                raise AIRequestError("invalid_response")
             limits = _AI_JSON_LIMITS if options.texts is None else _EMBED_JSON_LIMITS
             data = parse_bounded_json(response, limits=limits)
             if not isinstance(data, dict):
@@ -702,10 +1059,11 @@ async def _request_target(
                 }
             if options.texts is not None:
                 return {"vectors": _embedding_vectors(data, len(options.texts))}
-            message = _first_choice(data).get("message")
+            reply: dict[str, Any] = _chat_response(data, target.model) if responses else data
+            message               = _first_choice(reply).get("message")
             if not _message_text(message) and not _has_tool_call(message):
                 raise AIRequestError("empty_response")
-            return data
+            return reply
         except HttpStatusError as exc:
             category = _STATUS_CATEGORIES.get(exc.status)
             if category is None:
@@ -824,9 +1182,7 @@ async def transcribe_configured_route(
     if not 0 < len(audio) <= 25_000_000:
         raise AIConfigError("audio must contain 1 to 25000000 bytes")
     route   = resolve_route_config(config, plugin_name, route_name)
-    targets = _model_targets(
-        config, secrets, route, required_modalities=("audio",), pinned_model=None
-    )
+    targets = _model_targets(config, secrets, route)
     result = await _complete_route(session, route, targets, _RequestOptions(audio=audio))
     return result.content
 
@@ -850,9 +1206,7 @@ async def embed_configured_route(
     if not 0 < len(texts) <= MAX_EMBED_TEXTS:
         raise AIConfigError(f"texts must contain 1 to {MAX_EMBED_TEXTS} items")
     route   = resolve_route_config(config, plugin_name, route_name)
-    targets = _model_targets(
-        config, secrets, route, required_modalities=("embedding",), pinned_model=None
-    )
+    targets = _model_targets(config, secrets, route)
     options = _RequestOptions(
         texts         = list(texts),
         extra_payload = {} if dimensions is None else {"dimensions": dimensions},

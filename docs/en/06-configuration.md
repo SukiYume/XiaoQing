@@ -13,7 +13,7 @@ This page covers the two files Core reads. The public file, `config/config.json`
 
 | File | What goes in it | How to manage it |
 |---|---|---|
-| `config/config.json` | Public runtime settings, channels, model profiles, and plugin configuration | Copy it from `.example`, then edit it for your deployment |
+| `config/config.json` | Public runtime settings, channels, AI models and routes, and plugin configuration | Copy it from `.example`, then edit it for your deployment |
 | `config/secrets.json` | Tokens, administrator identities, AI keys, and plugin credentials | Keep it only on the deployment host and restrict who can read it |
 | `config/config.json.example` | The current structure of the public configuration | Maintained with each source version |
 | `config/secrets.json.example` | The current structure of the secrets file | Maintained with each source version |
@@ -29,7 +29,7 @@ On Linux and macOS, also run `chmod 600 config/secrets.json` so that only the fi
 
 Core combines both files into one read-only set of settings, called a configuration snapshot. Each snapshot has a version number, its `revision`, which goes up each time a secret is written, for example by `/set_secret`. Plugins read their own part of the settings through their context, the runtime interface that Core gives them.
 
-Both files are organized the same way. In `config.json`, top-level `ai` holds the model registry that all plugins share, `plugins` holds each plugin's public settings, and `channels` holds each channel's connection settings. In `secrets.json`, `channels`, `ai` and `plugins` hold the matching credentials.
+Both files are organized the same way. In `config.json`, top-level `ai` holds the model services, model aliases, and the model routes for each task, `plugins` holds each plugin's public settings, and `channels` holds each channel's connection settings. In `secrets.json`, `channels`, `ai` and `plugins` hold the matching credentials.
 
 Keys that start with `_example_` in the example files (`_example_channels` and `_example_identity_links`) are templates you can copy. Core does not read them.
 
@@ -477,86 +477,124 @@ If the disk is full or another process is using the log file, lines that cannot 
 
 ## AI/VLM registry
 
-Keep one set of model definitions in `config/config.json` and a key per provider in `config/secrets.json` under `ai.providers.<name>.api_key`. Restart the application to load file edits. The `ai` block is not checked at startup. Core checks it when a route is used, and a bad setting makes that call fail with a configuration error.
+All AI settings go in the top-level `ai` section of `config/config.json`, which has three parts:
 
-- `ai.providers` stores connection settings. `ai.models` gives each model a profile name.
-- `ai.chains` names a list of profiles in the order Core should try them. Changing a chain updates every route that references it.
-- `plugins.<name>.ai.routes` chooses a profile or chain for each task. Plugins keep their own sampling, timeout and retry defaults.
+- `ai.providers` holds the API address and proxy for each model service.
+- `ai.models` gives short aliases to the models you use often, and says whether each one accepts images and whether it thinks by default. This part is optional.
+- `ai.routes` says which models each task tries, and in what order.
 
-Provider, model, and chain names use letters, digits, underscores, periods, and hyphens, start with a letter or digit, and are at most 128 characters long. This example shares `general` between chat and memory. The agent uses `interactive` for both task execution and triage.
+Put a key for each provider in `config/secrets.json` under `ai.providers.<name>.api_key`. Restart the application to load file edits. The `ai` block is not checked at startup. Core checks it when a route is used, and a bad setting makes that call fail with a configuration error.
+
+Provider names, model aliases, and route names use letters, digits, underscores, periods, and hyphens, start with a letter or digit, and are at most 128 characters long. In this example, `chat`, `reasoning`, `vision`, `agent`, `triage`, and `embedding` are global routes, used by every plugin task with the same name. `pendo.parse` applies only to Pendo's `parse` task. The primary model of `agent`, `gpt-terra@medium`, thinks at the `medium` level, and `embedding` names its model directly.
 
 ```json
 {
   "ai": {
     "providers": {
-      "openai": {"api_base": "https://api.openai.com/v1", "max_tokens_field": "max_completion_tokens"},
+      "openai": {"api_base": "https://api.openai.com/v1"},
       "deepseek": {"api_base": "https://api.deepseek.com"},
       "zhipu": {"api_base": "https://open.bigmodel.cn/api/paas/v4"}
     },
     "models": {
-      "gpt-terra": {"provider": "openai", "model": "gpt-6.1-terra", "modalities": ["text", "image"], "request_defaults": {"reasoning_effort": "none"}},
-      "deepseek-flash": {"provider": "deepseek", "request_defaults": {"thinking": {"type": "disabled"}}},
-      "glm-5.2": {"provider": "zhipu"}
+      "gpt-terra": {"model": "openai/gpt-6.1-terra", "vision": true},
+      "deepseek-flash": "deepseek/deepseek-flash",
+      "glm-5.2": "zhipu/glm-5.2@on"
     },
-    "chains": {
-      "general": ["gpt-terra", "deepseek-flash", "glm-5.2"],
-      "interactive": ["gpt-terra", "deepseek-flash"]
+    "routes": {
+      "chat": ["gpt-terra", "deepseek-flash", "glm-5.2"],
+      "reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"],
+      "vision": "gpt-terra",
+      "agent": ["gpt-terra@medium", "deepseek-flash"],
+      "triage": ["gpt-terra", "deepseek-flash"],
+      "embedding": "openai/text-embedding-3-small",
+      "pendo.parse": ["deepseek-flash", "glm-5.2"]
     }
-  },
-  "plugins": {
-    "xiaoqing_chat": {"ai": {"routes": {"chat": "general", "reasoning": "general"}}},
-    "xiaoqing_memory": {"ai": {"routes": {"reasoning": "general"}}},
-    "xiaoqing_agent": {"ai": {"routes": {"agent": "interactive", "triage": "interactive"}}}
   }
 }
 ```
 
 ### Provider
 
-A provider is a service that hosts a model API. Change these fields to use another address, proxy, or API field:
+A provider is a service that hosts a model API. `ai.providers.<name>` accepts the three fields below. Any other field makes calls that use this provider fail with a configuration error:
 
 | Field | Type | Default | Rule |
 |---|---|---|---|
 | `api_base` | absolute HTTP(S) URL | required | Include the full scheme and host. Do not include credentials, a query, or a fragment |
-| `endpoint_path` | absolute URL path | `/chat/completions` | Must start with `/` and have no query or fragment. Speech transcription always uses `<api_base>/audio/transcriptions`, and embedding requests always use `<api_base>/embeddings` |
 | `proxy` | absolute HTTP(S) URL or empty string | `""` | An optional proxy used only for this provider |
-| `max_tokens_field` | `max_tokens` or `max_completion_tokens` | `max_tokens` | The field this API uses for the output token limit. Current OpenAI models accept only `max_completion_tokens`. Always use `max_tokens` in routes. Core changes it to this field when it sends a request |
+| `api` | `openai`, `deepseek`, `zhipu`, or `openai_chat` | detected | The protocol family of this API. Core uses it to choose the request path, the field name for the output limit, and the fields that express thinking. See [Thinking level](#thinking-level) |
+
+When `api` is omitted, Core looks at the provider name first: a provider named `openai`, `deepseek`, or `zhipu` belongs to the family of the same name. If the name doesn't match, Core looks at the host in `api_base`: `openai.com`, `deepseek.com`, `bigmodel.cn`, and their subdomains map to `openai`, `deepseek`, and `zhipu`. Every other API is `openai_chat`, the generic OpenAI-compatible API. If you reach one of these services through your own gateway, set `api` to its family.
+
+Conversation requests go to `<api_base>/chat/completions` or `<api_base>/responses`, speech transcription goes to `<api_base>/audio/transcriptions`, and embedding requests go to `<api_base>/embeddings`.
 
 ### Model
 
-Under `models`, name each model you want to use. Follow the upstream API's documentation to fill in these fields:
+A model reference takes one of two forms, and either can end in `@<thinking level>`:
+
+- `<provider>/<upstream model name>`, such as `deepseek/deepseek-flash` or `openai/gpt-6.1-terra@medium`. The part before the first slash is a name from `ai.providers`. The rest is sent upstream unchanged and may contain colons and slashes.
+- An alias from `ai.models`, such as `gpt-terra` or `gpt-terra@medium`.
+
+The value of `ai.models.<alias>` is a `<provider>/<upstream model name>` string, which may end in `@<thinking level>`, or an object. The object accepts the fields below. Any other field makes calls that use this alias fail with a configuration error:
 
 | Field | Type | Rule |
 |---|---|---|
-| `provider` | string | Required. A name from `ai.providers` |
-| `model` | string | Upstream model name. Defaults to the profile name |
-| `modalities` | string[] | Defaults to `["text"]`. Declare a nonempty list of `text`, `image`, `audio` or `embedding` for other inputs. A model that only computes embeddings declares `["embedding"]`, such as `"text-embedding-3-small": {"provider": "openai", "modalities": ["embedding"]}` in the example configuration |
-| `request_defaults` | object | Extra fields sent with every request to this model, such as one that turns off thinking. Do not put `model`, `messages`, `stream`, `temperature`, `top_p`, `max_tokens`, `tools`, or `tool_choice` here |
-| `fixed_sampling` | boolean | Defaults to `false`. Set this to `true` if the model uses fixed sampling and does not accept `temperature` / `top_p`. Core will not send either field |
+| `model` | string | Required. `<provider>/<upstream model name>`, optionally ending in `@<thinking level>` |
+| `vision` | boolean | Defaults to `false`. Set it to `true` if the model accepts images |
+| `thinking` | boolean or thinking level | Off by default. `true` means `on` and `false` means `none` |
+| `request_defaults` | object | Extra fields sent with every request to this model, for parameters specific to the upstream API. Do not put `model`, `messages`, `stream`, `temperature`, `top_p`, `max_tokens`, `tools`, or `tool_choice` here |
 
-You usually need to define each upstream model only once. If you need two fixed ways to use it, give it two names. For example, one can turn thinking on and the other can turn it off.
+A `<provider>/<upstream model name>` written directly in a route accepts text only. To let a model read images, give it an alias with `"vision": true`. Speech transcription and embeddings have their own endpoints, so those routes can name the model directly, such as `"transcription": "openai/gpt-transcribe"`.
+
+Define each upstream model only once. Each route picks its own level with `@<thinking level>`.
+
+### Thinking level
+
+A thinking level is written in one of six ways: `none` and `off` turn thinking off, `on` turns it on without choosing a strength, and `low`, `medium`, and `high` turn it on at that strength. A model's level can be set in three places, and Core uses the first one that is set: the `@<level>` at the end of the model reference in the route, the alias entry's `thinking`, and the `@<level>` at the end of the alias entry's `model`. If none of them is set, thinking is off.
+
+Each API expresses thinking with different fields, and Core fills them in according to the provider's protocol family. Always write the output limit as `max_tokens` in routes. Core changes it to the family's field when it sends a request:
+
+| Protocol family | Thinking off | Thinking on | Output limit field |
+|---|---|---|---|
+| `openai` | `/chat/completions` with `"reasoning_effort": "none"` | `/responses` with `"reasoning": {"effort": "<level>"}`. `on` means `medium` | `max_completion_tokens` on `/chat/completions`, `max_output_tokens` on `/responses` |
+| `deepseek` | `/chat/completions` with `"thinking": {"type": "disabled"}` | `/chat/completions` with `"thinking": {"type": "enabled"}`, plus `"reasoning_effort": "<level>"` when the level is `low`, `medium`, or `high` | `max_tokens` |
+| `zhipu` | `/chat/completions` with `"thinking": {"type": "disabled"}` | `/chat/completions` with `"thinking": {"type": "enabled"}` | `max_tokens` |
+| `openai_chat` | `/chat/completions` with no thinking field | `/chat/completions` with `"reasoning_effort": "<level>"`. `on` means `medium` | `max_tokens` |
+
+OpenAI's Chat Completions API does not accept a thinking level in a request that carries tools, so an `openai`-family model with thinking on uses the Responses API. Core converts the messages and tool definitions to the Responses format and converts the response back to the Chat Completions shape, so plugins read the text, tool calls, and usage from one structure. The Responses API does not accept `temperature` or `top_p`, so these two sampling settings have no effect there. A `response_format` in the request becomes `text.format` of the Responses API.
+
+When Core builds a `/chat/completions` request, it starts with the thinking fields from the table, then adds the model's `request_defaults`, then the route's `request_defaults`. A later field replaces an earlier one with the same name. Core then uses the route's sampling settings and output limit. If a call provides its own values, Core uses those instead. A `/responses` request adds the two levels of `request_defaults` in the same order.
 
 ### Plugin route
 
-A route accepts a profile name, a chain name, or an inline list such as `["deepseek-flash", "glm-5.2"]`. Chains contain distinct model profiles. Keep chain names separate from profile names and list profiles directly, with the primary model first. Core validates each selected profile against the task input types.
+Each key in `ai.routes` is one route, written in one of two forms:
 
-To override a task setting, place the same selection under `models` in an object. In this example only `reasoning` changes the per-request timeout.
+- `<route>`, a name without a period, such as `chat` or `vision`: a global route, used by every plugin task with that name.
+- `<plugin name>.<route>`, such as `pendo.parse`: used only by that task of that plugin.
+
+When a plugin calls a route, Core looks for `ai.routes["<plugin name>.<route>"]` first, then for the global `ai.routes["<route>"]`. If neither exists, the call fails with a configuration error. The table of defaults below lists the route names the bundled plugins use.
+
+The value of a route is one model reference, or a nonempty list in the order Core should try them, such as `["deepseek-flash", "glm-5.2"]`. The first entry is the primary model and the rest are backups. The entries must be distinct. Core checks that the models in the route support the input types the task needs.
+
+To override a task setting, write the route as an object and put the same selection under `models`. In this example only the memory plugin's `reasoning` changes the per-request timeout. Other plugins' `reasoning` uses the global route:
 
 ```json
 {
-  "routes": {
-    "chat": "general",
-    "reasoning": {"models": "interactive", "timeout_seconds": 20},
-    "vision": "gpt-terra"
+  "ai": {
+    "routes": {
+      "chat": ["gpt-terra", "deepseek-flash"],
+      "reasoning": ["gpt-terra", "deepseek-flash"],
+      "xiaoqing_memory.reasoning": {"models": ["gpt-terra", "deepseek-flash"], "timeout_seconds": 90},
+      "vision": "gpt-terra"
+    }
   }
 }
 ```
 
-If a route is an object, you can use the fields below. For each value, Core first uses what the route says in the main configuration, then the plugin's default, then the Core default in this table:
+If a route is an object, you can use the fields below. For each value, Core first uses what the route says in the main configuration, then the plugin's default, then the Core default in this table. A value written in a global route applies to every plugin that uses it.
 
 | Field | Core default and range | Description |
 |---|---|---|
-| `models` | Required | A profile name, shared chain name, or nonempty ordered list of profiles |
+| `models` | Required | One model reference, or a nonempty list of model references |
 | `temperature` | optional, `0..2` | Sampling temperature for this route |
 | `top_p` | optional, `0..1` | The cumulative probability limit for nucleus sampling |
 | `max_tokens` | optional, `1..1000000` | The output token limit |
@@ -567,7 +605,7 @@ If a route is an object, you can use the fields below. For each value, Core firs
 | `fallback_on` | See the table below | Which error types cause Core to try the next model. Use only the types in that table |
 | `request_defaults` | `{}` | Extra fields to add to each request on this route. The rules are the same as for a model's `request_defaults` |
 
-Plugins set their defaults in code with `declare_route_defaults`. The bundled plugins use these values:
+Plugins set their defaults in code with `declare_route_defaults`. The bundled plugins use these values. The first column is also the route's plugin-specific key in `ai.routes`:
 
 | Plugin route | Purpose | temperature / top_p | max_tokens | Request / total timeout (s) | Retries |
 |---|---|---|---|---|---|
@@ -575,7 +613,7 @@ Plugins set their defaults in code with `declare_route_defaults`. The bundled pl
 | `xiaoqing_chat.reasoning` | Replies with numbers or formulas, life-record extraction, learning expressions and slang, small daily events | 0.6 / 0.9 | 2048 | 15 / 45 | 1 |
 | `xiaoqing_chat.vision` | Image reading | 0.2 / 0.9 | 800 | 20 / 60 | 1 |
 | `xiaoqing_chat.embedding` | Embeddings for the expressions learned from group members. Optional: without it, chat picks expressions by word overlap | — / — | — | 10 / 20 | 1 |
-| `xiaoqing_agent.agent` | Task execution | 0.2 / — | — | 180 / 600 | 1 |
+| `xiaoqing_agent.agent` | Task execution | 0.2 / — | — | 180 / 900 | 3, starting at 2 s apart |
 | `xiaoqing_agent.triage` | Triage | 0.1 / — | — | 15 / 20 | 1 |
 | `xiaoqing_agent.vision` | `read_image` on local images | 0.2 / — | 800 | 20 / 60 | 1 |
 | `xiaoqing_life.reasoning` | Digest, research, wind-down, video segment summaries, and the write-up after watching | 0.6 / 0.9 | 2048 | 30 / 120 | 1 |
@@ -586,7 +624,7 @@ Plugins set their defaults in code with `declare_route_defaults`. The bundled pl
 | `xiaoai.plan` | Mi Home action planning | 0 / — | 1600 | 25 / 28 | 0 |
 | `ads_paper.summary` | Paper summaries | 0.7 / — | 1200 | 60 / 90 | 0 |
 
-To see the exact call settings, set `{"core.sdk.ai": "DEBUG"}` in `logging.levels`, restart, and look for `ai.request.settings` in the logs. It shows the plugin, route and model profile used, sampling values, output token limit, timeout for one request, and number of retries and retry interval. It includes only these call settings, never API keys or message text.
+To see the exact call settings, set `{"core.sdk.ai": "DEBUG"}` in `logging.levels`, restart, and look for `ai.request.settings` in the logs. It shows the plugin, the route, the model reference as written in the route (`profile`), sampling values, output token limit, timeout for one request, and number of retries and retry interval. It includes only these call settings, never API keys or message text.
 
 ### Provider secret
 
@@ -604,7 +642,7 @@ Get an API key for each provider and add it to `config/secrets.json`:
 }
 ```
 
-Each API key goes in `secrets.ai.providers.<provider_name>.api_key`. When Core builds a request, it starts with the model's `request_defaults`. Fields with the same name in the route's `request_defaults` replace them. Core then uses the route's sampling settings and output limit. If a call provides its own values, Core uses those instead.
+Each API key goes in `secrets.ai.providers.<provider_name>.api_key`.
 
 AI Service first calls the first model in the route that has an API key. The error type decides whether it retries the same model or tries another one:
 
@@ -617,11 +655,15 @@ AI Service first calls the first model in the route that has an API key. The err
 
 An upstream 404 (no such model) or 402 (the account is out of credit) counts as `model_unavailable`: the model can't be used right now and retrying won't help, so the service moves straight to the next model.
 
-`total_timeout_seconds` covers the whole model chain, including waits between retries and calls to backup models. When it runs out, the call fails with `route_timeout`.
+An upstream 413, or a 400 whose body says the context is too long, counts as `request_too_large`. It is a request-parameter error: the service neither retries nor tries another model, and the calling plugin shortens the content before it tries again. Every other 400 counts as `invalid_request`. A 400 whose body can't be read (an unsupported compression format, or a body that is too large) counts as `invalid_response`, like any other response that can't be read.
+
+A response body can be at most 2 MiB in transit and 4 MiB after decompression. A larger one counts as `invalid_response`.
+
+`total_timeout_seconds` covers one whole route call, including waits between retries and calls to backup models. When it runs out, the call fails with `route_timeout`.
 
 A model is temporarily unavailable if its provider has no credentials, `api_key` is missing, or the key is empty or contains only spaces. Before it sends a request, Core skips these models in order. Model lists also show only available models. If you pin a model without a key, or if no model in the route has a usable key, the call returns a configuration error.
 
-A bad address, undefined model name, or API key of the wrong type causes a configuration error for that call. If any model in the route does not support the input type needed, the call also fails. Core does not skip that model.
+A bad address, an alias that `ai.models` does not define, a provider in a model reference that `ai.providers` does not define, a misspelled thinking level, or an API key of the wrong type causes a configuration error for that call. If any model in the route does not support the input type needed, the call also fails. Core does not skip that model.
 
 ---
 
@@ -737,19 +779,19 @@ Change this setting to use a different smalltalk plugin:
 
 ### Plugin settings index
 
-This table lists the plugins that need configuration, and where their fields, defaults, and ranges are described. Every path is a field under `plugins.<plugin>` in `config.json`. For secret paths, see [Secrets](#secrets). For how to write a model route and the default call settings, see [plugin route](#plugin-route) above. The linked READMEs are in Chinese.
+This table lists the plugins that need configuration, and where their fields, defaults, and ranges are described. Routes go in the top-level `ai.routes`. For how to write one and the default call settings, see [plugin route](#plugin-route) above. Every other path is a field under `plugins.<plugin>` in `config.json`. For secret paths, see [Secrets](#secrets). The linked READMEs are in Chinese.
 
 | Plugin | What to configure | Where it is described |
 |---|---|---|
-| `xiaoqing_chat` | The `chat`, `reasoning`, and `vision` entries of `ai.routes`, and optionally `embedding` and `ai.model_aliases` | [Model routes (Chinese)](../../plugins/xiaoqing_chat/README.md#2-配置模型路由), [behavior settings (Chinese)](../../plugins/xiaoqing_chat/README.md#行为配置) |
-| `xiaoqing_agent` | Set `enabled` to `true` and set `ai.routes.agent` (the model must support tool calls). `vision` and `triage` are optional | [XiaoQing Agent (Chinese)](../../plugins/xiaoqing_agent/README.md#开启) |
-| `xiaoqing_life` | Set `enabled` to `true` and set `ai.routes.reasoning`. `vision` and `transcription` are optional. The observatory port is `web_port` | [XiaoQing Life (Chinese)](../../plugins/xiaoqing_life/README.md#配置字段), [observatory (Chinese)](../../plugins/xiaoqing_life/README.md#小青观测站) |
-| `xiaoqing_memory` | On by default. Set `ai.routes.reasoning` to consolidate memory at night | [XiaoQing Memory (Chinese)](../../plugins/xiaoqing_memory/README.md#配置字段) |
+| `xiaoqing_chat` | The routes `chat`, `reasoning`, and `vision`, and optionally the route `embedding` and the field `ai.model_aliases` | [Model routes (Chinese)](../../plugins/xiaoqing_chat/README.md#2-配置模型路由), [behavior settings (Chinese)](../../plugins/xiaoqing_chat/README.md#行为配置) |
+| `xiaoqing_agent` | Set `enabled` to `true` and set the route `agent` (the model must support tool calls). The routes `vision` and `triage` are optional | [XiaoQing Agent (Chinese)](../../plugins/xiaoqing_agent/README.md#开启) |
+| `xiaoqing_life` | Set `enabled` to `true` and set the route `reasoning`. The routes `vision` and `transcription` are optional. The observatory port is `web_port` | [XiaoQing Life (Chinese)](../../plugins/xiaoqing_life/README.md#配置字段), [observatory (Chinese)](../../plugins/xiaoqing_life/README.md#小青观测站) |
+| `xiaoqing_memory` | On by default. Set the route `reasoning` to consolidate memory at night | [XiaoQing Memory (Chinese)](../../plugins/xiaoqing_memory/README.md#配置字段) |
 | `xiaoqing_companion` | `default_on` chooses which ledgers are on by default | [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md#配置) |
 | `chat` | The daily limits `daily_user_limit` and `daily_global_limit` | [Chat (Chinese)](../../plugins/chat/README.md#配置与凭据) |
-| `pendo` | Optionally `ai.routes.parse` and `web_demo_enabled` | [Plugin settings (Chinese)](../../plugins/pendo/README.md#插件设置) |
-| `ads_paper` | Optionally `ai.routes.summary` | [ADS Paper (Chinese)](../../plugins/ads_paper/README.md#配置与凭据) |
-| `xiaoai` | Set `ai.routes.plan` to control devices in natural language | [Mi Home bridge (Chinese)](../../plugins/xiaoai/README.md#使用条件) |
+| `pendo` | Optionally the route `parse` and the field `web_demo_enabled` | [Plugin settings (Chinese)](../../plugins/pendo/README.md#插件设置) |
+| `ads_paper` | Optionally the route `summary` | [ADS Paper (Chinese)](../../plugins/ads_paper/README.md#配置与凭据) |
+| `xiaoai` | Set the route `plan` to control devices in natural language | [Mi Home bridge (Chinese)](../../plugins/xiaoai/README.md#使用条件) |
 | `arxiv_filter` | Optionally `offer_scopes` and `offer_keywords` | [Paper feedback and proactive material (Chinese)](../../plugins/arxiv_filter/README.md#论文反馈与主动素材), [plugin settings (Chinese)](../../plugins/arxiv_filter/README.md#插件配置) |
 | `github` | `offer_scopes` and `offer_keywords` | [Proactive material (Chinese)](../../plugins/github/README.md#主动素材) |
 | `apod` | `offer_scopes` | [Offering to ledgers (Chinese)](../../plugins/apod/README.md#递给主动素材账本) |

@@ -729,7 +729,28 @@ async def test_tasks_finishing_together_both_keep_their_turns(tmp_path):
     assert session is not None and [turn["task_id"] for turn in session.turns] == ["t0", "a", "b"]
 
 
-async def test_a_new_session_replaces_an_expired_one_and_size_is_bounded(tmp_path):
+async def test_a_turn_carrying_a_progress_summary_takes_over_the_messages_before_it(tmp_path):
+    """压缩过的一轮带着进度摘要：任务开始时会话里已有的各轮只留原话和回复，消息由它接替；
+    任务开始以后别的任务追加的一轮不动。"""
+
+    store  = SessionStore(tmp_path)
+    loaded = await _saved_session(store, "t0")
+    await store.append(CHAT, loaded, _session_turn("a", "甲"), max_turns=8)
+    await store.append(CHAT, loaded, _session_turn("b", "乙"), max_turns=8, absorbs=True)
+    session = await store.load(CHAT, idle_seconds=60)
+    assert session is not None
+    assert [(turn["task_id"], len(turn["messages"])) for turn in session.turns] == [
+        ("t0", 0),
+        ("a", 2),
+        ("b", 2),
+    ]
+    assert (session.turns[0]["request"], session.turns[0]["reply"]) == (
+        "t0 的话",
+        "回复：t0 的话",
+    )
+
+
+async def test_a_new_session_replaces_an_expired_one(tmp_path):
     store = SessionStore(tmp_path)
     old   = Session({"role": "system", "content": "旧"})
     await store.append(CHAT, old, _session_turn("old", "旧事"), max_turns=8)
@@ -740,10 +761,9 @@ async def test_a_new_session_replaces_an_expired_one_and_size_is_bounded(tmp_pat
     assert await store.load(CHAT, idle_seconds=60) is None
 
     fresh = await store.new_session(CHAT, {"role": "system", "content": "新"})
-    await store.append(CHAT, fresh, _session_turn("big", "长" * 150_000), max_turns=8)
-    await store.append(CHAT, fresh, _session_turn("next", "长" * 150_000), max_turns=8)
+    await store.append(CHAT, fresh, _session_turn("next", "新的一件事"), max_turns=8)
     session = await store.load(CHAT, idle_seconds=60)
-    # 过期的会话不会被接上；总字数超限时从最早的一轮丢，最后一轮总会留下。
+    # 过期的会话不会被接上。
     assert session is not None and session.messages()[0]["content"] == "新"
     assert [turn["task_id"] for turn in session.turns] == ["next"]
     await store.clear(CHAT)

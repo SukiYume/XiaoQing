@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from core.sdk.address import channel_name, format_scope, owner_scope, parse_scope, scoped_owner
+from core.sdk.ai import without_reasoning_ciphertext
 from core.sdk.delivery import merge_delivery_outcomes
 from core.sdk.plugin_base import atomic_write_text
 from core.shared.atomic_store import keyed_path_lock
@@ -399,7 +400,7 @@ class TaskStore:
         await run_locked(self._lock, path, wipe)
 
     async def save_transcript(self, task: AgentTask, messages: list[dict[str, Any]]) -> None:
-        payload = {"task": task.record(), "messages": messages}
+        payload = {"task": task.record(), "messages": without_reasoning_ciphertext(messages)}
         path    = self.transcript_root / f"{task.task_id}.json"
         text = json.dumps(payload, ensure_ascii=False, indent=1) + "\n"
         await asyncio.to_thread(atomic_write_text, path, text)

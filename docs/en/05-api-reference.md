@@ -528,7 +528,7 @@ secrets  = settings.plugin_secrets(context.plugin_name)
 | `plugin_config(plugin_name)` | `Mapping[str, Any]` | Public settings for the given plugin |
 | `plugin_secrets(plugin_name)` | `Mapping[str, Any]` | Secrets for the given plugin |
 
-Each status is `valid`, `missing`, `invalid`, or `unavailable`. A snapshot from your context contains only shared public fields and the current plugin's settings. Both methods return an empty mapping for another plugin.
+Each status is `valid`, `missing`, `invalid`, or `unavailable`. A snapshot from your context contains only shared public fields, the current plugin's settings, and the part of `ai` the plugin needs to resolve its own routes: `ai.models`, and the `ai.routes` entries that are global or belong to the plugin. It never contains `ai.providers` or routes specific to another plugin. Both methods return an empty mapping for another plugin.
 
 ### `PluginPrincipal`
 
@@ -864,13 +864,17 @@ return segments(result.content)
 
 Keep these rules in mind:
 
-- `required_modalities` lists the modalities your messages use. If any model selected from the route does not support them, the call raises `AIConfigError`.
-- `pinned_model` selects one model already listed in the route. If that model has no key, the call raises `AIConfigError` and does not try another model.
+- `required_modalities` lists the input types your messages use, from `text` and `image`. If any model selected from the route does not support them, the call raises `AIConfigError`.
+- `pinned_model` selects one model. Write it exactly as the model reference appears in the route, such as `gpt-terra@medium`. If that model has no key, the call raises `AIConfigError` and does not try another model.
 - `extra_payload` adds other request fields. It cannot change the model, messages, `stream`, sampling settings, output limit, or tool fields. Using one of these fields raises `AIConfigError`.
 - `adapt_messages` is an async function. It receives the messages and the current model's supported modalities, then returns the messages to send. Core calls it once before trying each model. It does not call it again when retrying the same model.
 - A missing route, an invalid route or model setting, or a numeric argument outside its range raises `AIConfigError`. Core does not check the contents of `messages` and sends them as they are.
-- A failed model request raises `AIRequestError`. Check its `category` for the error type and its `status` for the HTTP status code (`None` when there is none). If the whole model chain runs out of time, the category is `route_timeout`.
+- A failed model request raises `AIRequestError`. Check its `category` for the error type and its `status` for the HTTP status code (`None` when there is none). If the call runs past the route's total time limit, the category is `route_timeout`.
 - If the shared HTTP session is unavailable, the call raises `RuntimeError`.
+
+When an `openai`-family model has thinking on, Core calls it through the Responses API and converts the response to the Chat Completions shape (see [Thinking level](06-configuration.md#thinking-level)), so the structure of `response` is the same for every API. `choices[0].message` holds `content` and `tool_calls`. `finish_reason` is `length` when the output hits the `max_tokens` limit after some text or a tool call has arrived. If nothing has arrived, the call fails with `empty_response`. `usage` holds `prompt_tokens`, `prompt_tokens_details.cached_tokens`, `completion_tokens`, `completion_tokens_details.reasoning_tokens`, and `total_tokens`. Pass tool definitions in the Chat Completions format. Optional parameters stay optional.
+
+An assistant message that came through the Responses API has one more key, `reasoning_items` (the constant `core.sdk.ai.REASONING_ITEMS`). Its value is `{"model": upstream model name, "items": [encrypted reasoning item, …]}`. A plugin that sends the history back to the model, such as a multi-step call with tools, must keep this key on the message. Core sends the reasoning items back only when the request goes to the same upstream model, and a request to `/chat/completions` never carries the key. When a request has tools, and the target model has thinking on or the history already contains `reasoning_content`, Core adds an empty `reasoning_content` to every tool-call message that lacks one, because DeepSeek's thinking mode requires the key on these messages. The same history can therefore continue across models in a route that use different APIs.
 
 `list_models()` returns the models that have keys, in route order:
 
@@ -884,7 +888,7 @@ context.capabilities.ai.list_models(
 
 It skips providers without keys. It raises `AIConfigError` if the route is invalid, any model in the route does not support `required_modalities`, or none of its models has a key. It never filters models by modality.
 
-`transcribe()` uses a route that supports audio to turn speech into text:
+`transcribe()` sends audio to the speech transcription endpoint (`/audio/transcriptions`) of the models in a route and returns the text:
 
 ```text
 await context.capabilities.ai.transcribe(
@@ -895,7 +899,7 @@ await context.capabilities.ai.transcribe(
 
 The audio is MP3. It must not be empty and can have up to 25,000,000 bytes. Silent audio may return an empty string. A bad size or route configuration raises `AIConfigError`. A failed request raises `AIRequestError`.
 
-`embed()` uses a route that supports embeddings and turns each of several texts into a vector:
+`embed()` sends several texts to the embedding endpoint (`/embeddings`) of the models in a route and turns each into a vector:
 
 ```text
 await context.capabilities.ai.embed(
@@ -906,7 +910,7 @@ await context.capabilities.ai.embed(
 ) -> list[list[float]]
 ```
 
-The models in the route must declare the `embedding` modality. Pass 1 to 64 texts at a time (`core.sdk.ai.MAX_EMBED_TEXTS`). The result has one vector per text, in the same order as `texts`. `dimensions` asks the endpoint to shorten the vectors to that many dimensions. Leave it out for a model that can't do that. An unconfigured route, a wrong number of texts, or a model that doesn't declare `embedding` raises `AIConfigError`. A failed request, or a response with the wrong number of vectors or invalid ones, raises `AIRequestError`. Timeouts, retries, and fallback models follow the same rules as `complete()`.
+Pass 1 to 64 texts at a time (`core.sdk.ai.MAX_EMBED_TEXTS`). The result has one vector per text, in the same order as `texts`. `dimensions` asks the endpoint to shorten the vectors to that many dimensions. Leave it out for a model that can't do that. An unconfigured route or a wrong number of texts raises `AIConfigError`. A failed request, or a response with the wrong number of vectors or invalid ones, raises `AIRequestError`. Timeouts, retries, and fallback models follow the same rules as `complete()`.
 
 ### AI exceptions and route declarations
 
@@ -915,8 +919,11 @@ The three exceptions in `core.sdk.ai` all inherit from `RuntimeError`. `AIError`
 | Interface | Description |
 |---|---|
 | `declare_route_defaults(plugin_name, routes)` | A plugin declares default call arguments for each of its routes when it is imported. `routes` is `{route name: {argument: value}}`. The arguments can only be `temperature`, `top_p`, `max_tokens`, `timeout_seconds`, `total_timeout_seconds`, `max_retry`, `retry_interval_seconds`, `fallback_on` and `request_defaults`, and any other argument raises `AIConfigError`. Which models to use can only be set in the main configuration. Declaring again for the same plugin replaces the whole set |
-| `resolve_route_config(config, plugin_name, route_name) -> AIRouteConfig` | Resolves a route from the main configuration, so a plugin can plan its own budget from the route's timeouts. `AIRouteConfig` has the fields `plugin`, `name`, `model_names`, `fallback_on`, `request_defaults`, `temperature`, `top_p`, `max_tokens`, `timeout_seconds`, `total_timeout_seconds`, `max_retry` and `retry_interval_seconds`. Their defaults are in [Plugin route](06-configuration.md#plugin-route) |
-| `route_configured(context, route_name) -> bool` | Whether the main config sets models for the current plugin's `ai.routes.<route_name>`. When it does not, the plugin can skip calling that route instead of waiting for `AIConfigError` |
+| `resolve_route_config(config, plugin_name, route_name) -> AIRouteConfig` | Resolves a route from the main configuration, so a plugin can plan its own budget from the route's timeouts. `config` can be the plugin's own settings view, `settings.config`. `AIRouteConfig` has the fields `plugin`, `name`, `model_names` (the model references as written in the route), `fallback_on`, `request_defaults`, `temperature`, `top_p`, `max_tokens`, `timeout_seconds`, `total_timeout_seconds`, `max_retry` and `retry_interval_seconds`. Their defaults are in [Plugin route](06-configuration.md#plugin-route) |
+| `route_configured(context, route_name) -> bool` | Whether `ai.routes` in the main configuration sets models for this route of the current plugin. Both the plugin-specific `<plugin name>.<route_name>` and the global `<route_name>` count. When neither is set, the plugin can skip calling that route instead of waiting for `AIConfigError` |
+| `route_in_config(config, plugin_name, route_name) -> bool` | Answers the same question as `route_configured()` from a configuration mapping, for code that has no Context, such as code that loads a plugin's settings |
+| `REASONING_ITEMS` | The key `"reasoning_items"` that holds Responses reasoning items on an assistant message. See [AI Capability](#ai-capability) |
+| `without_reasoning_ciphertext(messages) -> list[dict[str, Any]]` | Returns a copy of the messages whose reasoning items have no `encrypted_content`. Only the upstream service can read that ciphertext, and it takes about 110 characters per reasoning token. Use this function when you save messages as a record |
 
 ### Image transcription
 
@@ -936,10 +943,10 @@ Use these interfaces to give images to a model that may not accept them. `ImageE
 
 | Property | Type | Description |
 |---|---|---|
-| `name` | `str` | Model name in the project configuration, also called its profile |
+| `name` | `str` | The model reference as written in the route, such as `gpt-terra@medium` |
 | `provider` | `str` | Provider name |
 | `model` | `str` | Model name sent to the provider |
-| `modalities` | `tuple[str, ...]` | Input modalities the model declares support for |
+| `modalities` | `tuple[str, ...]` | Input types the model accepts: `("text",)`, or `("text", "image")` when it accepts images |
 
 ### `AICompletionResult`
 
@@ -947,8 +954,8 @@ When `complete()` succeeds, it returns these values:
 
 | Property | Type | Description |
 |---|---|---|
-| `response` | `dict[str, Any]` | JSON object returned by the provider |
-| `profile` | `str` | Name of the model profile that succeeded |
+| `response` | `dict[str, Any]` | Response object in the Chat Completions shape. Core converts a Responses API result to this shape |
+| `profile` | `str` | The model that succeeded, written as its model reference in the route |
 | `finish_reason` | `str` | Why the model stopped |
 | `content` | `str` | Text from a common Chat Completions response. An empty string when there is no text |
 

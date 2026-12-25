@@ -10,10 +10,11 @@ import json
 import os
 import re
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TextIO
 
 from core.sdk.ai import AIError, AIMessageAdapter, image_data_url
 from core.sdk.delivery import CommandOutcome, DeliverySegments
@@ -54,7 +55,8 @@ _MAX_CHANGED_FILES   = 30
 _MAX_SCANNED_ENTRIES = 5000
 _MAX_WRITE_CHARS     = 2_000_000
 _MAX_CATALOG_LINES   = 40
-_READ_SKIP_CHARS     = 1 << 20
+_MAX_LINE_CHARS      = 1000
+_READ_CHUNK          = 1 << 20
 _TRUNCATION_MARKER   = "\n…（中间输出已省略）…\n"
 _CATALOG_CODE_RE     = re.compile(r"命令码：([^；\s]+)；")
 _MAX_BATCH_COMMANDS  = 20
@@ -96,7 +98,8 @@ class Tool:
 
 @dataclass(slots=True)
 class ToolEnv:
-    """一次任务内工具共享的环境；``deadline`` 是任务结束的 monotonic 时刻。"""
+    """一次任务内工具共享的环境；``deadline`` 是任务的时间预算用完的 monotonic 时刻，
+    工具和模型调用都不超过它，收尾调用开始时顺延到自己的时限。"""
 
     context        : Any
     config         : AgentConfig
@@ -123,6 +126,8 @@ class ToolEnv:
     writes: dict[str, str] = field(default_factory=dict)
     # 本轮可直接执行命令的服务：分流选定或用 xiaoqing_commands 查过用法的；其他服务先查再用。
     selected_plugins: set[str] = field(default_factory=set)
+    # 其中命令说明写在系统提示里的：上下文压缩以后只有它们的说明还在，其余的回到“先查再用”。
+    system_plugins: frozenset[str] = frozenset()
     # 本轮选用或查过的服务，随该轮保存和裁剪。
     catalog_plugins: set[str] = field(default_factory=set)
     # 每项未决写入以命令码和参数区分，插件给出的确认命令指向原写入。
@@ -132,6 +137,8 @@ class ToolEnv:
     model_calls  : int   = 0
     model_seconds: float = 0.0
     tool_seconds : float = 0.0
+    # 这次任务里上下文压缩过：较早的消息已经换成进度摘要，任务结束时办事会话存压缩后的这份上下文。
+    compacted: bool = False
     # 本任务里可以用 read_image 查看的图片（编号 → 本机文件）：本轮附图和 chat_history 翻到的。
     images: dict[str, Path] = field(default_factory=dict)
     # 无人值守的这次运行里新记下的待批准项；当面的私聊里发起人还没决定的待批准项（交给执行模型看，它决定不了）。
@@ -225,6 +232,15 @@ def _files_arg(args: dict[str, Any]) -> list[str]:
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
         raise ToolError("files 必须是路径字符串列表")
     return [item for item in value if item.strip()]
+
+
+def _positive_int_arg(args: dict[str, Any], name: str) -> int | None:
+    """可选的正整数参数；没填或填的不是正整数时为 None，由调用处取默认值。"""
+
+    value = args.get(name)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
 
 
 def resolve_path(env: ToolEnv, raw: str) -> Path:
@@ -363,43 +379,76 @@ async def _run_shell(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     return await _run_in_workspace(env, env.shell.argv(command), timeout)
 
 
-def _read_text(path: Path, offset: int, limit: int) -> str:
-    """按字符分段读取；只把请求的那一段读进内存，大日志、大表格也不会整体载入。"""
+def _bounded_lines(stream: TextIO) -> Iterator[tuple[str, int]]:
+    """逐行给出行文的开头（至多 ``_MAX_LINE_CHARS`` 字）和整行的字数，都不含行尾换行。
+
+    每次读取都有上限：超长行（比如压成一行的 JSON）余下的部分读过即丢，不整行载入内存。
+    """
+
+    # 多读两个字符：刚好 _MAX_LINE_CHARS 字的行连同 \r\n 一次读完。
+    while head := stream.readline(_MAX_LINE_CHARS + 2):
+        length = len(head)
+        end    = head[-2:]
+        while not end.endswith("\n") and (piece := stream.readline(_READ_CHUNK)):
+            length += len(piece)
+            end = (end + piece)[-2:]
+        length -= 2 if end == "\r\n" else end.endswith("\n")
+        yield head[: min(length, _MAX_LINE_CHARS)], length
+
+
+def _read_lines(path: Path, start_line: int, limit: int | None, max_chars: int) -> str:
+    """从第 ``start_line`` 行起读到 ``limit`` 行或 ``max_chars`` 字为止（至少一行），每行标上行号。
+
+    数行、跳行和读行都分块进行，大日志、大表格也不会整体载入内存。
+    """
 
     if not path.is_file():
         raise ToolError(f"文件不存在: {path}")
-    size = path.stat().st_size
+    total = 0
+    last  = b"\n"
     with path.open("rb") as binary:
-        head = binary.read(4096)
-    if b"\x00" in head:
-        return f"{path} 是二进制文件，大小 {size} 字节。图片内容请使用 read_image。"
-    with path.open("r", encoding="utf-8", errors="replace") as stream:
-        skipped = 0
-        while skipped < offset:
-            piece = stream.read(min(_READ_SKIP_CHARS, offset - skipped))
-            if not piece:
+        chunk = binary.read(4096)
+        if b"\x00" in chunk:
+            size = path.stat().st_size
+            return f"{path} 是二进制文件，大小 {size} 字节。图片内容请使用 read_image。"
+        while chunk:
+            total += chunk.count(b"\n")
+            last  = chunk[-1:]
+            chunk = binary.read(_READ_CHUNK)
+    # 末尾没有换行的最后一行也算一行。
+    total += last != b"\n"
+    if total == 0:
+        return f"{path} 是空文件。"
+    if start_line > total:
+        return f"start_line 超出文件末尾：文件只有 {total} 行。"
+    shown: list[str] = []
+    used             = 0
+    stop             = None if limit is None else start_line - 1 + limit
+    # 换行只认 \n：行号和上面数出的总行数、edit_file 回报的行号是同一种数法。
+    with path.open("r", encoding="utf-8", errors="replace", newline="\n") as stream:
+        lines = islice(_bounded_lines(stream), start_line - 1, stop)
+        for number, (text, length) in enumerate(lines, start_line):
+            line = f"{number}: {text}"
+            if length > _MAX_LINE_CHARS:
+                line += f" …（这一行共 {length} 字，只显示前 {_MAX_LINE_CHARS} 字）"
+            if shown and used + len(line) > max_chars:
                 break
-            skipped += len(piece)
-        chunk = stream.read(limit)
-        more  = bool(stream.read(1))
-    if skipped < offset:
-        return f"offset 超出文件末尾：文件只有 {skipped} 个字符。"
-    if not chunk:
-        return "（已经读到文件末尾）"
-    end = offset + len(chunk)
-    if more:
-        chunk += f"\n…（文件 {size} 字节，已显示第 {offset}–{end} 个字符；用 offset={end} 继续读）"
-    return chunk
+            shown.append(line)
+            used += len(line) + 1
+    end  = start_line + len(shown) - 1
+    more = f"；用 start_line={end + 1} 继续读" if end < total else ""
+    return "\n".join([*shown, f"（文件共 {total} 行，已显示第 {start_line}–{end} 行{more}）"])
 
 
 async def _read_file(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     _ensure_local(env)
-    path   = resolve_path(env, string_arg(args, "path"))
-    offset = args.get("offset", 0)
-    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-        offset = 0
+    path       = resolve_path(env, string_arg(args, "path"))
+    start_line = _positive_int_arg(args, "start_line") or 1
+    limit      = _positive_int_arg(args, "limit")
     return ToolResult(
-        await asyncio.to_thread(_read_text, path, offset, env.config.max_tool_output_chars)
+        await asyncio.to_thread(
+            _read_lines, path, start_line, limit, env.config.max_tool_output_chars
+        )
     )
 
 
@@ -469,6 +518,75 @@ async def _write_file(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
         raise ToolError("内容太长；大文件请用 run_python 生成")
     size = await asyncio.to_thread(_write_text, path, content)
     return ToolResult(f"已写入 {path}（{size} 字节）")
+
+
+def _line_span(text: str) -> int:
+    """这段文字占几行：末尾的换行不另算一行，空串是零行。"""
+
+    return text.count("\n") + (text[-1:] not in ("", "\n"))
+
+
+def _replace_text(path: Path, old_text: str, new_text: str) -> str:
+    """把文件里唯一的一处 ``old_text`` 换成 ``new_text``；两者的换行都已归一成 ``\\n``。
+
+    按字节读写，不经过换行转换：除了被替换的那一段，文件的每个字节（BOM、混用的换行）都不变。
+    """
+
+    if not path.is_file():
+        raise ToolError(f"文件不存在: {path}")
+    # UTF-8 每字至多 4 字节：write_file 写得出的文件都改得了。
+    if path.stat().st_size > _MAX_WRITE_CHARS * 4:
+        raise ToolError("文件太大；请用 run_python 修改")
+    raw = path.read_bytes()
+    if b"\x00" in raw[:4096]:
+        raise ToolError(f"{path} 是二进制文件，不能按文本修改")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ToolError(f"{path} 不是 UTF-8 文本；请用 run_python 修改") from exc
+    # 模型给的换行多半是 \n：文件用 \r\n 且原文按 \r\n 对得上时，照 \r\n 匹配和写回，否则按 \n。
+    newline = "\r\n" if "\r\n" in text and old_text.replace("\n", "\r\n") in text else "\n"
+    old     = old_text.replace("\n", newline)
+    # 可重叠地数：连着几行一样时，原文从其中哪一行对起都对得上，同样分不清改哪一处。
+    first = text.find(old)
+    count = 0
+    found = first
+    while found != -1:
+        count += 1
+        found = text.find(old, found + 1)
+    if count == 0:
+        raise ToolError(
+            "没有修改：old_text 在文件里匹配 0 处。先用 read_file 确认原文，"
+            "old_text 要和文件逐字一致、不带行号前缀。"
+        )
+    if count > 1:
+        raise ToolError(
+            f"没有修改：old_text 在文件里匹配 {count} 处。先用 read_file 确认原文，"
+            "把前后几行一起写进 old_text，让它只匹配一处。"
+        )
+    line    = text.count("\n", 0, first) + 1
+    changed = text[:first] + new_text.replace("\n", newline) + text[first + len(old) :]
+    path.write_bytes(changed.encode("utf-8"))
+    return (
+        f"已修改 {path}：第 {line} 行起的 {_line_span(old_text)} 行"
+        f"换成了 {_line_span(new_text)} 行。"
+    )
+
+
+async def _edit_file(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
+    _ensure_local(env)
+    path     = resolve_path(env, string_arg(args, "path"))
+    old_text = args.get("old_text")
+    new_text = args.get("new_text")
+    if not isinstance(old_text, str) or not old_text:
+        raise ToolError("old_text 必须是非空字符串")
+    if not isinstance(new_text, str):
+        raise ToolError("new_text 必须是字符串；要删掉这段原文时填空串")
+    old_text = old_text.replace("\r\n", "\n")
+    new_text = new_text.replace("\r\n", "\n")
+    if old_text == new_text:
+        raise ToolError("old_text 和 new_text 相同，没有要改的")
+    return ToolResult(await asyncio.to_thread(_replace_text, path, old_text, new_text))
 
 
 async def _send_message(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
@@ -1383,19 +1501,38 @@ def _local_tools(env: ToolEnv, add: Callable[..., None]) -> None:
     add(
         "read_file",
         _read_file,
-        "读取文本文件内容（相对工作目录或绝对路径），长文件用 offset 分段读。",
+        "按行读取文本文件（相对工作目录或绝对路径），输出的每行前面带行号。"
+        "长文件按末尾提示的 start_line 接着读，只看一段时用 limit 限制行数。",
         "path",
-        path   = "string",
-        offset = {"type": "integer", "description": "从第几个字符开始，默认 0"},
+        path       = "string",
+        start_line = {"type": "integer", "minimum": 1, "description": "从第几行开始读，默认 1"},
+        limit      = {
+            "type"       : "integer",
+            "minimum"    : 1,
+            "description": "最多读多少行，默认读到输出上限为止",
+        },
     )
     add(
         "write_file",
         _write_file,
-        "写入（覆盖）一个 UTF-8 文本文件，自动创建目录。",
+        "写入（覆盖）一个 UTF-8 文本文件，自动创建目录；改已有文件的一部分用 edit_file。",
         "path",
         "content",
         path    = "string",
         content = "string",
+    )
+    add(
+        "edit_file",
+        _edit_file,
+        "把已有 UTF-8 文本文件里的一段原文换成新内容，其余部分不动；old_text 要和文件原文逐字一致"
+        "（不带 read_file 的行号前缀）并且只出现一次。先用 read_file 看准要改的行和上下文，"
+        "改完运行或再读一遍确认；整份重写或新建文件用 write_file。",
+        "path",
+        "old_text",
+        "new_text",
+        path     = "string",
+        old_text = {"type": "string", "description": "要换掉的原文"},
+        new_text = {"type": "string", "description": "换成的新内容；空串表示删掉这段原文"},
     )
 
 
@@ -1496,15 +1633,21 @@ def _service_tools(env: ToolEnv, add: Callable[..., None]) -> None:
         add(
             "codex_run",
             _codex_run,
-            "把较大的编程或文件处理任务交给本机 Codex CLI 执行并等待结果（通常几分钟）。"
-            "同一会话的 Codex 会记得之前的上下文。Codex 只能在它自己允许的目录里工作，"
-            "通常不填 cwd，用它的默认工作目录；结果文件路径会在回复里给出。"
-            "Codex 产出的图片会返回路径。",
+            "把大型工程交给本机 Codex CLI 执行并等待结果（通常几分钟），同一会话的 Codex 记得之前的上下文。"
+            "发起人点名要用 Codex，或者先看过目录、确认要跨很多文件改动时才用它；"
+            "读代码、查修 bug、写脚本、处理数据和几个文件的修改，先用自己的工具看清目录和规模，"
+            "再用 read_file、edit_file、write_file、run_python、run_shell 直接完成。"
+            "发起人指定了已有项目目录时，cwd 填这个目录；没指定目录、从零新建工程时省略 cwd，"
+            "由 Codex 在自己的默认工作目录里创建（不要填本会话的工作目录或 out 产出目录）。"
+            "结果文件的路径和 Codex 产出的图片路径在回报里给出。",
             "prompt",
             prompt = {"type": "string", "description": "给 Codex 的完整任务说明"},
             cwd    = {
                 "type"       : "string",
-                "description": "可选；必须在 Codex 允许的目录内，只在第一次创建会话时生效",
+                "description": "发起人指定了已有项目目录时必填，填该目录的绝对路径。"
+                "Codex 用不了这个目录时立即返回错误（不在它允许的范围内，或这个会话的工作目录已固定在别处而写不到），"
+                "这时改用自己的文件和代码工具处理，不要去掉 cwd 重试。"
+                "发起人没指定目录、从零新建工程时省略（不要填本会话的工作目录或 out 产出目录）。",
             },
             timeout_minutes="integer",
         )

@@ -517,13 +517,28 @@ class CodexQueueManager:
         """为调用插件执行一次 Codex 任务，完成后将文本与图片交还调用方。
 
         会话不存在时按 ``cwd_text`` 创建，已存在时沿用原工作目录和 Codex thread。
+        ``cwd_text`` 不在允许范围内，或沙盒只让写会话工作目录而它指到别处时，不启动 Codex，直接返回错误。
         等待超时或调用方取消时同步取消该任务，避免后台残留无人认领的执行。
         """
 
-        if label not in self.sessions:
+        session = self.sessions.get(label)
+        if session is None:
             created = await self.create_session(label, cwd_text, user_id=user_id, group_id=group_id)
             if label not in self.sessions:
                 return {"status": "error", "error": created.result_text}
+        elif cwd_text:
+            try:
+                target = normalize_cwd(cwd_text, self.config)
+            except CwdError as exc:
+                return {"status": "error", "error": str(exc)}
+            if self.config.sandbox == "workspace-write" and not target.is_relative_to(session.cwd):
+                return {
+                    "status": "error",
+                    "error": (
+                        f"这个会话的 Codex 工作目录固定在 {session.cwd}，沙盒只让它写这个目录，"
+                        f"改不了 {target}。请直接用本机文件工具处理这个目录。"
+                    ),
+                }
 
         disk_usage_bytes = await self._measure_disk_usage_bytes(
             max_bytes=self.config.emergency_disk_bytes

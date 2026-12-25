@@ -164,17 +164,16 @@ Whenever you edit these two files later, restart XiaoQing to apply the changes. 
 
 ### AI plugin configuration
 
-`/echo` works without AI credentials, but chatting needs a model. Put the service address in `ai.providers` and the model in `ai.models`, then name that model in each plugin's `ai.routes`. Several plugins can share one fallback order from `ai.chains`. In this `config/config.json` excerpt, chat and Pendo use the same text model. If the name you give a model is also its upstream name, `provider` is the only field you need:
+`/echo` works without AI credentials, but chatting needs a model. All AI settings go in the top-level `ai` section of `config/config.json`: put the service address in `ai.providers` and the model for each task in `ai.routes`, written as `<provider>/<upstream model name>`. In this excerpt, chat and Pendo use the same text model. `chat` is a global route, used by every plugin task named `chat`. `pendo.parse` applies only to Pendo's `parse` task:
 
 ```json
 {
   "ai": {
     "providers": {"deepseek": {"api_base": "https://api.deepseek.com"}},
-    "models": {"deepseek-flash": {"provider": "deepseek"}}
-  },
-  "plugins": {
-    "xiaoqing_chat": {"ai": {"routes": {"chat": "deepseek-flash"}}},
-    "pendo": {"ai": {"routes": {"parse": "deepseek-flash"}}}
+    "routes": {
+      "chat": "deepseek/deepseek-flash",
+      "pendo.parse": "deepseek/deepseek-flash"
+    }
   }
 }
 ```
@@ -467,7 +466,7 @@ If `/echo hello` gets no reply, follow the message from OneBot back to QQ:
 
 ### AI plugin calls fail
 
-1. Make sure the names in `config.ai.providers`, `config.ai.models`, `config.ai.chains`, and the plugin's route match.
+1. Check the route names and models in `config.ai.routes`, and make sure the `config.ai.models` aliases and `config.ai.providers` names they refer to match.
 2. Check `secrets.ai.providers.<provider>.api_key`.
 3. Check your proxy, network, quota, and model provider's status.
 4. In the plugin logs, find the route, profile, and `reason_code` in `public_error`. The `reason_code` tells you what kind of model-service error occurred, so you can find the request that failed.

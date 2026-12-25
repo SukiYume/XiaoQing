@@ -51,7 +51,7 @@
 |---|---|
 | 公开配置 | `config.plugins.<plugin_name>` |
 | 密码、token 等凭据 | `secrets.plugins.<plugin_name>` |
-| 各项任务使用的模型或共享链 | `config.plugins.<plugin_name>.ai.routes` 引用 `ai.models` 或 `ai.chains` |
+| 各项任务使用的模型 | `config.ai.routes`，键是各插件共用的 `<route>` 或专属的 `<plugin_name>.<route>`，见[插件 route](06-configuration.md#插件-route) |
 
 开头的 `config.` 和 `secrets.` 分别指 `config/config.json` 和 `config/secrets.json` 这两个文件。例如 `secrets.plugins.chat.token` 就是 `config/secrets.json` 里 `plugins` 下 `chat` 的 `token`。没写这两个前缀的 `plugins.<plugin_name>` 都在 `config/config.json` 里。
 
@@ -76,7 +76,7 @@
 /米家 关灯泡，开台灯
 ```
 
-第一次使用要先装 `xiaoai` 扩展依赖、私聊扫码登录并选定音箱，步骤见米家插件说明的[使用条件](../plugins/xiaoai/README.md#使用条件)和[扫码登录](../plugins/xiaoai/README.md#扫码登录)。用自然语言控制还要在 `plugins.xiaoai.ai.routes.plan` 里指定模型，`设备`、`能力` 和结构化调用不需要模型。
+第一次使用要先装 `xiaoai` 扩展依赖、私聊扫码登录并选定音箱，步骤见米家插件说明的[使用条件](../plugins/xiaoai/README.md#使用条件)和[扫码登录](../plugins/xiaoai/README.md#扫码登录)。用自然语言控制还要在 `ai.routes` 里给 `xiaoai.plan` 指定模型，`设备`、`能力` 和结构化调用不需要模型。
 
 **常用命令**
 
@@ -243,16 +243,20 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 
 ```json
 {
-  "plugins": {
-    "xiaoqing_life": {
-      "enabled": true,
-      "ai": {"routes": {"reasoning": "general", "vision": "vision", "transcription": "gpt-transcribe"}}
+  "ai": {
+    "routes": {
+      "reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"],
+      "vision": ["gpt-terra", "glm-4.6v"],
+      "transcription": "openai/gpt-transcribe"
     }
+  },
+  "plugins": {
+    "xiaoqing_life": {"enabled": true}
   }
 }
 ```
 
-`reasoning` 路由必须配置，没有时她不会上网，只记“模型未配置”。`vision`、`transcription` 路由和 PATH 里的 `ffmpeg`、`ffprobe` 可以省略：缺少时她不收梗图，看视频只读字幕和文字，没有字幕的部分没有语音转写。聊天插件另有开关 `life.enable_online_life`，默认是 `true`。两边任意一个关着时，聊天都和没装本插件时一样。
+路由写在顶层的 `ai.routes`，写法见[插件 route](06-configuration.md#插件-route)。`reasoning` 路由必须配置，没有时她不会上网，只记“模型未配置”。`vision`、`transcription` 路由和 PATH 里的 `ffmpeg`、`ffprobe` 可以省略：缺少时她不收梗图，看视频只读字幕和文字，没有字幕的部分没有语音转写。聊天插件另有开关 `life.enable_online_life`，默认是 `true`。两边任意一个关着时，聊天都和没装本插件时一样。
 
 **她会做的事**
 
@@ -316,16 +320,16 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 
 ```json
 {
+  "ai": {
+    "routes": {"reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"]}
+  },
   "plugins": {
-    "xiaoqing_memory": {
-      "enabled": true,
-      "ai": {"routes": {"reasoning": "general"}}
-    }
+    "xiaoqing_memory": {"enabled": true}
   }
 }
 ```
 
-没配 `reasoning` 时，插件仍能记录和取用，只是不整理。夜间整理要调用模型，每天默认最多 16 次。
+路由写在顶层的 `ai.routes`，写法见[插件 route](06-configuration.md#插件-route)。没配 `reasoning` 时，插件仍能记录和取用，只是不整理。夜间整理要调用模型，每天默认最多 16 次。
 
 **记录的内容**
 
@@ -437,16 +441,20 @@ Bot 管理员还可以让她用 Python 计算和画图、执行 Shell 命令、�
 
 ```json
 {
-  "plugins": {
-    "xiaoqing_agent": {
-      "enabled": true,
-      "ai": {"routes": {"agent": "interactive", "triage": "interactive", "vision": "vision"}}
+  "ai": {
+    "routes": {
+      "agent": ["gpt-terra@medium", "deepseek-flash"],
+      "triage": ["gpt-terra", "deepseek-flash"],
+      "vision": ["gpt-terra", "glm-4.6v"]
     }
+  },
+  "plugins": {
+    "xiaoqing_agent": {"enabled": true}
   }
 }
 ```
 
-插件默认关闭。`agent` 路由里的模型必须支持工具调用（`tools`）。
+插件默认关闭。路由写在顶层的 `ai.routes`，写法见[插件 route](06-configuration.md#插件-route)。`agent` 路由里的模型必须支持工具调用（`tools`）。
 
 **常用说法和命令**
 
@@ -485,7 +493,7 @@ Agent 用的是发起人此刻的权限，每次执行都会照常检查权限�
 
 **费用和限制**
 
-- 每句明确对她说的话都会调用一次 `triage` 路由的模型。办事时每一步调用一次 `agent` 路由的模型，一个任务默认最多 40 步、总共 30 分钟。
+- 每句明确对她说的话都会调用一次 `triage` 路由的模型。办事时每一步调用一次 `agent` 路由的模型，一个任务默认最多 80 步、总共 30 分钟。
 - 默认情况下，Bot 管理员的任务同时最多运行 3 个，其他人合计最多 4 个、每人最多 1 个，两份名额分开计算。名额满了会直接说明，不排队。
 
 > [!WARNING]

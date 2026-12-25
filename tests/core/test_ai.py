@@ -14,6 +14,7 @@ from aiohttp.test_utils import TestServer
 from PIL import Image
 
 from core.sdk.ai import (
+    REASONING_ITEMS,
     AIConfigError,
     AIRequestError,
     complete_configured_route,
@@ -23,10 +24,16 @@ from core.sdk.ai import (
     image_message_adapter,
     list_configured_models,
     resolve_route_config,
+    route_in_config,
     transcribe_configured_route,
 )
 from core.sdk.capabilities import AIService
-from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response, json_session
+from tests.helpers.http import (
+    QueuedAiohttpSession,
+    aiohttp_json_response,
+    aiohttp_text_response,
+    json_session,
+)
 
 
 def _completion(content: str = "ok", *, model: str = "remote-model") -> dict[str, Any]:
@@ -41,9 +48,8 @@ def _completion(content: str = "ok", *, model: str = "remote-model") -> dict[str
 @pytest.mark.parametrize("transcript", ["望远镜拍到了木星。", ""])
 async def test_audio_route_retries_with_the_same_complete_multipart(ai_settings, transcript):
     config, secrets = ai_settings
-    config["ai"]["models"]["primary-text"]["modalities"] = ["audio"]
-    config["plugins"]["demo"]["ai"]["routes"]["chat"].update(
-        models=["primary-text"], max_retry=1, retry_interval_seconds=0
+    config["ai"]["routes"]["demo.chat"].update(
+        models="primary/primary-model", max_retry=1, retry_interval_seconds=0
     )
     forms = []
 
@@ -68,8 +74,9 @@ async def test_audio_route_retries_with_the_same_complete_multipart(ai_settings,
     assert forms == [("primary-model", b"audio bytes")] * 2
 
 
-async def test_audio_route_validates_size_modalities_and_json_contract(ai_settings):
+async def test_audio_route_validates_size_and_json_contract(ai_settings):
     config, secrets = ai_settings
+    config["ai"]["routes"]["demo.chat"]["models"] = "primary-text"
 
     async def call(audio=b"audio", session=None):
         return await transcribe_configured_route(
@@ -83,10 +90,6 @@ async def test_audio_route_validates_size_modalities_and_json_contract(ai_settin
 
     with pytest.raises(AIConfigError):
         await call(b"")
-    with pytest.raises(AIConfigError):
-        await call()
-    config["ai"]["models"]["primary-text"]["modalities"] = ["audio"]
-    config["plugins"]["demo"]["ai"]["routes"]["chat"].update(models=["primary-text"], max_retry=0)
     with pytest.raises(AIRequestError, match="invalid_response"):
         await call(session=json_session({"text": 42}))
 
@@ -105,9 +108,8 @@ async def _embed(session, config, secrets, texts, **options):
 
 async def test_embedding_route_returns_one_vector_per_text_in_request_order(ai_settings):
     config, secrets = ai_settings
-    config["ai"]["models"]["primary-text"]["modalities"] = ["embedding"]
-    config["plugins"]["demo"]["ai"]["routes"]["chat"].update(models=["primary-text"])
-    rows    = [{"index": 1, "embedding": [0, 1]}, {"index": 0, "embedding": [0.6, 0.8]}]
+    config["ai"]["routes"]["demo.chat"]["models"] = "primary/primary-model"
+    rows = [{"index": 1, "embedding": [0, 1]}, {"index": 0, "embedding": [0.6, 0.8]}]
     session = QueuedAiohttpSession(
         aiohttp_json_response({"data": rows}), aiohttp_json_response({"data": rows})
     )
@@ -131,15 +133,12 @@ async def test_embedding_route_returns_one_vector_per_text_in_request_order(ai_s
         [{"index": 0, "embedding": [0.6, 0.8]}, {"index": 1}],
     ],
 )
-async def test_embedding_route_validates_count_modalities_and_json_contract(ai_settings, data):
+async def test_embedding_route_validates_count_and_json_contract(ai_settings, data):
     config, secrets = ai_settings
+    config["ai"]["routes"]["demo.chat"]["models"] = "primary-text"
 
     with pytest.raises(AIConfigError):
         await _embed(QueuedAiohttpSession(), config, secrets, [])
-    with pytest.raises(AIConfigError, match="does not support"):
-        await _embed(QueuedAiohttpSession(), config, secrets, ["甲", "乙"])
-    config["ai"]["models"]["primary-text"]["modalities"] = ["embedding"]
-    config["plugins"]["demo"]["ai"]["routes"]["chat"].update(models=["primary-text"], max_retry=0)
     with pytest.raises(AIRequestError, match="invalid_response"):
         await _embed(json_session({"data": data}), config, secrets, ["甲", "乙"])
 
@@ -150,54 +149,33 @@ def ai_settings() -> tuple[dict[str, Any], dict[str, Any]]:
         "ai": {
             "providers": {
                 "primary": {
-                    "api_base"     : "https://primary.example/v1",
-                    "endpoint_path": "/chat/completions",
-                    "proxy"        : "http://proxy.example:8080",
+                    "api_base": "https://primary.example/v1",
+                    "proxy"   : "http://proxy.example:8080",
                 },
-                "backup": {
-                    "api_base"     : "https://backup.example/api",
-                    "endpoint_path": "/chat/completions",
-                },
+                "backup": {"api_base": "https://backup.example/api"},
             },
-            "chains": {"ordered": ["primary-text", "backup-text"]},
             "models": {
                 "primary-text": {
-                    "provider"        : "primary",
-                    "model"           : "primary-model",
-                    "modalities"      : ["text"],
-                    "request_defaults": {"thinking": {"type": "disabled"}},
+                    "model"           : "primary/primary-model",
+                    "request_defaults": {"top_k": 20},
                 },
-                "backup-text": {
-                    "provider"  : "backup",
-                    "model"     : "backup-model",
-                    "modalities": ["text"],
-                },
-                "backup-vision": {
-                    "provider"  : "backup",
-                    "model"     : "vision-model",
-                    "modalities": ["text", "image"],
-                },
+                "backup-text"  : "backup/backup-model",
+                "backup-vision": {"model": "backup/vision-model", "vision": True},
             },
-        },
-        "plugins": {
-            "demo": {
-                "ai": {
-                    "routes": {
-                        "chat": {
-                            "models"                : "ordered",
-                            "temperature"           : 0.4,
-                            "max_tokens"            : 128,
-                            "timeout_seconds"       : 5,
-                            "total_timeout_seconds" : 15,
-                            "max_retry"             : 0,
-                            "retry_interval_seconds": 0,
-                            "request_defaults"      : {"response_format": {"type": "json_object"}},
-                        },
-                        "vision": {"models": ["backup-vision"], "max_retry": 0},
-                    }
-                }
-            }
-        },
+            "routes": {
+                "demo.chat": {
+                    "models"                : ["primary-text", "backup-text"],
+                    "temperature"           : 0.4,
+                    "max_tokens"            : 128,
+                    "timeout_seconds"       : 5,
+                    "total_timeout_seconds" : 15,
+                    "max_retry"             : 0,
+                    "retry_interval_seconds": 0,
+                    "request_defaults"      : {"response_format": {"type": "json_object"}},
+                },
+                "demo.vision": {"models": ["backup-vision"], "max_retry": 0},
+            },
+        }
     }
     secrets = {
         "ai": {
@@ -237,9 +215,9 @@ def test_ai_model_listing_preserves_order_without_exposing_credentials(ai_settin
 @pytest.mark.parametrize("mode", ["direct", "fallback", "cached", "vision_unavailable"])
 async def test_image_input_follows_the_selected_model_capability(ai_settings, tmp_path, mode):
     config, secrets = ai_settings
-    config["ai"]["models"]["primary-text"]["modalities"].append("image")
-    routes    = config["plugins"]["demo"]["ai"]["routes"]
-    responses = (
+    config["ai"]["models"]["primary-text"]["vision"] = True
+    routes                                           = config["ai"]["routes"]
+    responses                                        = (
         [aiohttp_json_response(_completion())]
         if mode == "direct"
         else [aiohttp_json_response({}, status=429)]
@@ -247,7 +225,7 @@ async def test_image_input_follows_the_selected_model_capability(ai_settings, tm
     if mode == "fallback":
         responses.append(aiohttp_json_response(_completion("第一行写着蓝色雨伞")))
     if mode == "vision_unavailable":
-        routes.pop("vision")
+        routes.pop("demo.vision")
     if mode != "direct":
         responses.append(aiohttp_json_response(_completion()))
     session = QueuedAiohttpSession(*responses)
@@ -295,46 +273,79 @@ async def test_image_input_follows_the_selected_model_capability(ai_settings, tm
         assert backup_content == content
 
 
-async def test_provider_names_the_output_budget_field(ai_settings):
-    """有的接口只认 max_completion_tokens：在供应商上写一次，路由照常用 max_tokens。"""
+@pytest.mark.parametrize(
+    ("provider", "model", "sent", "absent"),
+    [
+        (
+            {"api": "openai"},
+            "primary-text",
+            {"reasoning_effort": "none", "max_completion_tokens": 512},
+            ("max_tokens", "thinking"),
+        ),
+        (
+            {"api_base": "https://api.openai.com/v1"},
+            "primary-text@off",
+            {"reasoning_effort": "none", "max_completion_tokens": 512},
+            ("max_tokens", "thinking"),
+        ),
+        (
+            {"api": "deepseek"},
+            "primary-text",
+            {"thinking": {"type": "disabled"}, "max_tokens": 512},
+            ("reasoning_effort",),
+        ),
+        (
+            {"api": "deepseek"},
+            "primary-text@on",
+            {"thinking": {"type": "enabled"}, "max_tokens": 512},
+            ("reasoning_effort",),
+        ),
+        (
+            {"api_base": "https://api.deepseek.com"},
+            "primary-text@high",
+            {"thinking": {"type": "enabled"}, "reasoning_effort": "high"},
+            (),
+        ),
+        (
+            {"api": "zhipu"},
+            "primary-text",
+            {"thinking": {"type": "disabled"}},
+            ("reasoning_effort",),
+        ),
+        (
+            {"api_base": "https://open.bigmodel.cn/api/paas/v4"},
+            "primary-text@medium",
+            {"thinking": {"type": "enabled"}, "max_tokens": 512},
+            ("reasoning_effort",),
+        ),
+        ({}, "primary-text", {"max_tokens": 512}, ("reasoning_effort", "thinking")),
+        ({}, "primary-text@low", {"reasoning_effort": "low"}, ("thinking",)),
+        ({"api": "openai_chat"}, "primary-text@on", {"reasoning_effort": "medium"}, ("thinking",)),
+    ],
+)
+async def test_protocol_family_decides_how_thinking_and_the_output_budget_are_sent(
+    ai_settings, provider, model, sent, absent
+):
+    """部署者只写思考档位；各家接口用哪个字段表达它、输出预算叫什么，由供应商的协议家族决定。
+    家族取自供应商的 ``api``，没写时按接口域名认，认不出的是通用兼容接口。"""
 
     config, secrets = ai_settings
-    config["ai"]["providers"]["primary"]["max_tokens_field"]   = "max_completion_tokens"
-    config["ai"]["models"]["primary-text"]["request_defaults"] = {"reasoning_effort": "none"}
-    session                                                    = json_session(_completion())
+    config["ai"]["providers"]["primary"].update(provider)
+    config["ai"]["routes"]["demo.chat"]["models"] = model
+    session                                       = json_session(_completion())
     await _chat(session, config, secrets, max_tokens=512, top_p=0.9)
-    payload = session.requests[0][2]["json"]
-    assert payload["max_completion_tokens"] == 512
-    assert "max_tokens" not in payload
-    assert payload["reasoning_effort"] == "none"
-    assert payload["temperature"] == 0.4
-    assert payload["top_p"] == 0.9
-
-    config["ai"]["providers"]["primary"]["max_tokens_field"] = "tokens"
-    with pytest.raises(AIConfigError, match="max_tokens_field"):
-        list_configured_models(
-            config=config, secrets=secrets, plugin_name="demo", route_name="chat"
-        )
-
-
-@pytest.mark.parametrize("budget", [None, 512])
-async def test_fixed_sampling_model_omits_sampling_parameters(ai_settings, budget):
-    config, secrets = ai_settings
-    config["ai"]["providers"]["primary"]["max_tokens_field"] = "max_completion_tokens"
-    config["ai"]["models"]["primary-text"]["fixed_sampling"] = True
-    session                                                  = json_session(_completion())
-    await _chat(session, config, secrets, max_tokens=budget, top_p=0.9)
-    payload = session.requests[0][2]["json"]
-    assert payload["max_completion_tokens"] == (128 if budget is None else budget)
-    assert "max_tokens" not in payload
-    assert "temperature" not in payload
-    assert "top_p" not in payload
+    _method, url, kwargs = session.requests[0]
+    payload = kwargs["json"]
+    assert url.endswith("/chat/completions")
+    assert {key: payload.get(key) for key in sent} == sent
+    assert not set(absent) & set(payload)
+    assert (payload["temperature"], payload["top_p"]) == (0.4, 0.9)
 
 
 def test_plugin_declared_defaults_fill_what_the_config_leaves_out(ai_settings):
     config, _secrets = ai_settings
-    routes         = config["plugins"]["demo"]["ai"]["routes"]
-    routes["chat"] = ["primary-text"]
+    routes              = config["ai"]["routes"]
+    routes["demo.chat"] = ["primary-text"]
     declare_route_defaults(
         "demo",
         {"chat": {"temperature": 0.8, "max_tokens": 768, "timeout_seconds": 15, "max_retry": 2}},
@@ -345,12 +356,12 @@ def test_plugin_declared_defaults_fill_what_the_config_leaves_out(ai_settings):
         assert (declared.timeout_seconds, declared.total_timeout_seconds) == (15.0, 60.0)
         assert declared.max_retry == 2
         # 主配置里写明的优先；没写的仍取插件声明的。
-        routes["chat"] = {"models": ["primary-text"], "temperature": 0.2}
-        explicit       = resolve_route_config(config, "demo", "chat")
+        routes["demo.chat"] = {"models": ["primary-text"], "temperature": 0.2}
+        explicit            = resolve_route_config(config, "demo", "chat")
         assert (explicit.temperature, explicit.max_tokens) == (0.2, 768)
-        # 别的插件、别的 route 不受影响。
-        routes["other"] = "ordered"
-        other           = resolve_route_config(config, "demo", "other")
+        # 别的 route 不受影响。
+        routes["demo.other"] = ["primary-text", "backup-text"]
+        other                = resolve_route_config(config, "demo", "other")
         assert other.temperature is None
         assert other.model_names == ("primary-text", "backup-text")
         # 用哪些模型只能在主配置里定。
@@ -359,6 +370,26 @@ def test_plugin_declared_defaults_fill_what_the_config_leaves_out(ai_settings):
         assert resolve_route_config(config, "demo", "chat").max_tokens == 768
     finally:
         declare_route_defaults("demo", {})
+
+
+def test_plugin_route_wins_over_the_global_route_of_the_same_name(ai_settings):
+    """插件的一条 route 先找专属的 ``<插件>.<route>``，没有再用全局同名的；别的插件专属的不算。"""
+
+    config, _secrets = ai_settings
+    config["ai"]["routes"]["chat"] = "backup-text"
+
+    assert resolve_route_config(config, "demo", "chat").model_names == (
+        "primary-text",
+        "backup-text",
+    )
+    shared = resolve_route_config(config, "other", "chat")
+    assert (shared.model_names, shared.temperature) == (("backup-text",), None)
+    assert route_in_config(config, "other", "chat")
+    assert not route_in_config(config, "other", "vision")
+    with pytest.raises(AIConfigError, match="other.vision"):
+        resolve_route_config(config, "other", "vision")
+    with pytest.raises(AIConfigError, match="demo.chat"):
+        resolve_route_config(config, "other", "demo.chat")
 
 
 async def test_ai_route_uses_first_model_and_merges_explicit_request_layers(ai_settings):
@@ -379,7 +410,7 @@ async def test_ai_route_uses_first_model_and_merges_explicit_request_layers(ai_s
         "model"          : "primary-model",
         "messages"       : [{"role": "user", "content": "hello"}],
         "stream"         : False,
-        "thinking"       : {"type": "disabled"},
+        "top_k"          : 20,
         "response_format": {"type": "json_object"},
         "temperature"    : 0.4,
         "top_p"          : 0.9,
@@ -391,8 +422,8 @@ async def test_ai_route_uses_first_model_and_merges_explicit_request_layers(ai_s
 @pytest.mark.parametrize("status,retries", [(429, 0), (500, 1), (402, 0)])
 async def test_ai_exhausts_retry_budget_before_fallback(ai_settings, status, retries):
     config, secrets = ai_settings
-    config["plugins"]["demo"]["ai"]["routes"]["chat"]["max_retry"] = retries
-    session                                                        = QueuedAiohttpSession(
+    config["ai"]["routes"]["demo.chat"]["max_retry"] = retries
+    session                                          = QueuedAiohttpSession(
         *(aiohttp_json_response({}, status=status) for _ in range(retries + 1)),
         aiohttp_json_response(_completion("backup", model="backup-model")),
     )
@@ -438,6 +469,49 @@ async def test_ai_route_does_not_hide_authentication_failure_with_fallback(ai_se
     assert len(session.requests) == 1
 
 
+@pytest.mark.parametrize(
+    ("body", "media_type", "category"),
+    [
+        (
+            '{"error": {"code": "context_length_exceeded", "message": "This model\'s maximum'
+            ' context length is 8192 tokens."}}',
+            "application/json",
+            "request_too_large",
+        ),
+        (
+            '{"error": {"code": "1261", "message": "Prompt 超长"}}',
+            "application/json",
+            "request_too_large",
+        ),
+        (
+            '{"error": {"message": "temperature must be at most 2"}}',
+            "application/json",
+            "invalid_request",
+        ),
+        ("<html>Bad Request</html>", "text/html", "invalid_request"),
+    ],
+)
+async def test_ai_tells_an_overlong_context_from_other_bad_requests_and_retries_neither(
+    ai_settings, body, media_type, category
+):
+    """接口用 400 报上下文超长时归为 request_too_large，其余 400 仍是 invalid_request；
+    都不重试、不换模型，异常里没有响应正文。"""
+
+    config, secrets = ai_settings
+    config["ai"]["routes"]["demo.chat"]["max_retry"] = 2
+    session                                          = QueuedAiohttpSession(
+        aiohttp_text_response(body, media_type=media_type, status=400),
+        aiohttp_json_response(_completion("must-not-run")),
+    )
+
+    with pytest.raises(AIRequestError) as captured:
+        await _chat(session, config, secrets)
+
+    assert (captured.value.category, captured.value.status) == (category, 400)
+    assert str(captured.value) == f"ai_{category}"
+    assert len(session.requests) == 1
+
+
 async def test_ai_pinned_model_is_strict_and_skips_other_profiles(ai_settings):
     config, secrets = ai_settings
     session = json_session(_completion("pinned"))
@@ -461,11 +535,36 @@ async def test_ai_route_rejects_modality_mismatch_before_network(ai_settings):
     assert session.requests == []
 
 
-def test_ai_route_rejects_missing_model(ai_settings):
+@pytest.mark.parametrize(
+    ("section", "name", "value", "where"),
+    [
+        ("routes", "demo.chat", "missing", "config.ai.models.missing"),
+        ("routes", "demo.chat", "nowhere/some-model", "config.ai.providers.nowhere"),
+        ("models", "primary-text", {"model": "primary-model"}, "primary-text.model"),
+        ("models", "primary-text", {"model": "primary/primary-model", "visoin": True}, "visoin"),
+        ("models", "primary-text", {"model": "primary/m", "vision": "yes"}, "primary-text.vision"),
+        (
+            "models",
+            "primary-text",
+            {"model": "primary/m", "thinking": "max"},
+            "primary-text.thinking",
+        ),
+        (
+            "providers",
+            "primary",
+            {"api_base": "https://primary.example/v1", "api": "x"},
+            "primary.api",
+        ),
+        ("providers", "primary", {"api_base": "https://primary.example/v1", "path": "/v2"}, "path"),
+    ],
+)
+def test_ai_route_names_the_model_or_provider_entry_that_is_wrong(
+    ai_settings, section, name, value, where
+):
     config, secrets = ai_settings
-    config["ai"]["chains"]["ordered"] = ["missing"]
+    config["ai"][section][name] = value
 
-    with pytest.raises(AIConfigError, match="config.ai.models.missing"):
+    with pytest.raises(AIConfigError, match=where):
         list_configured_models(
             config=config, secrets=secrets, plugin_name="demo", route_name="chat"
         )
@@ -480,24 +579,52 @@ def test_ai_route_omits_provider_without_credentials(ai_settings):
     assert [model.name for model in models] == ["backup-text"]
 
 
-@pytest.mark.parametrize("chain", [[], "primary-text", ["primary-text", "primary-text"], [None]])
-def test_shared_chain_requires_distinct_profiles(ai_settings, chain):
+@pytest.mark.parametrize(
+    "models", [[], ["primary-text", "primary-text"], [None], "primary text", "primary-text@max"]
+)
+def test_route_needs_a_non_empty_list_of_distinct_model_references(ai_settings, models):
     config, _ = ai_settings
-    config["ai"]["chains"]["ordered"] = chain
-    with pytest.raises(AIConfigError, match="config.ai.chains.ordered"):
+    config["ai"]["routes"]["demo.chat"]["models"] = models
+    with pytest.raises(AIConfigError, match="config.ai.routes.demo.chat.models"):
         resolve_route_config(config, "demo", "chat")
 
 
-async def test_short_profile_selects_its_name_and_defaults_to_text(ai_settings):
+@pytest.mark.parametrize(
+    ("reference", "upstream", "thinking", "effort"),
+    [
+        ("flash", "deepseek-flash", "disabled", None),
+        ("deepseek/deepseek-v4", "deepseek-v4", "disabled", None),
+        ("deepseek/deepseek-v4@low", "deepseek-v4", "enabled", "low"),
+        ("pro", "deepseek-pro", "enabled", "high"),
+        ("pro@off", "deepseek-pro", "disabled", None),
+        ("thinker", "deepseek-thinker", "enabled", None),
+        ("thinker@medium", "deepseek-thinker", "enabled", "medium"),
+        ("thinker@none", "deepseek-thinker", "disabled", None),
+    ],
+)
+async def test_model_reference_is_an_alias_or_a_provider_model_and_may_set_thinking(
+    ai_settings, reference, upstream, thinking, effort
+):
+    """route 里的模型写简称或 ``<供应商>/<模型>``；末尾的 ``@<档位>`` 盖过简称自己的思考档位。
+    供应商叫 deepseek，接口地址是中转站，协议家族按名字认。"""
+
     config, secrets = ai_settings
-    config["ai"]["models"]["quick"]                   = {"provider": "primary"}
-    config["plugins"]["demo"]["ai"]["routes"]["chat"] = "quick"
-    session                                           = json_session(_completion())
-    result                                            = await _chat(session, config, secrets)
-    assert result.profile == session.requests[0][2]["json"]["model"] == "quick"
-    config["ai"]["chains"]["quick"] = ["primary-text"]
-    with pytest.raises(AIConfigError, match="conflicts"):
-        resolve_route_config(config, "demo", "chat")
+    config["ai"]["providers"]["deepseek"]  = {"api_base": "https://relay.example/v1"}
+    secrets["ai"]["providers"]["deepseek"] = {"api_key": "<DEEPSEEK_API_KEY>"}
+    config["ai"]["models"].update(
+        flash   = "deepseek/deepseek-flash",
+        pro     = "deepseek/deepseek-pro@high",
+        thinker = {"model": "deepseek/deepseek-thinker", "thinking": True},
+    )
+    config["ai"]["routes"]["demo.chat"]["models"] = reference
+    session                                       = json_session(_completion())
+
+    result = await _chat(session, config, secrets)
+
+    payload = session.requests[0][2]["json"]
+    assert result.profile == reference
+    assert (payload["model"], payload["thinking"]) == (upstream, {"type": thinking})
+    assert payload.get("reasoning_effort") == effort
 
 
 def test_ai_route_rejects_reserved_payload_overrides(ai_settings):
@@ -510,11 +637,287 @@ def test_ai_route_rejects_reserved_payload_overrides(ai_settings):
         )
 
     config, secrets = ai_settings
-    config["plugins"]["demo"]["ai"]["routes"]["chat"]["request_defaults"] = {"temperature": 1.9}
+    config["ai"]["routes"]["demo.chat"]["request_defaults"] = {"temperature": 1.9}
     with pytest.raises(AIConfigError, match="reserved"):
         list_configured_models(
             config=config, secrets=secrets, plugin_name="demo", route_name="chat"
         )
+
+
+_READ_FILE = {
+    "type"    : "function",
+    "function": {
+        "name"       : "read_file",
+        "description": "读文件",
+        "parameters" : {
+            "type"      : "object",
+            "properties": {"path": {"type": "string"}, "limit": {"type": "integer"}},
+            "required"  : ["path"],
+        },
+    },
+}
+
+
+_PLAN_SCHEMA = {"name": "plan", "schema": {"type": "object", "properties": {}}}
+
+
+def _read_call(call_id: str, path: str = "a.txt") -> dict[str, Any]:
+    arguments = f'{{"path": "{path}"}}'
+    return {
+        "id"      : call_id,
+        "type"    : "function",
+        "function": {"name": "read_file", "arguments": arguments},
+    }
+
+
+def _reasoning(item_id: str, chars: int = 40) -> dict[str, Any]:
+    return {"id": item_id, "type": "reasoning", "summary": [], "encrypted_content": "c" * chars}
+
+
+def _responses_reply(*output: dict[str, Any], incomplete: str = "") -> dict[str, Any]:
+    return {
+        "status"            : "incomplete" if incomplete else "completed",
+        "incomplete_details": {"reason": incomplete} if incomplete else None,
+        "output"            : list(output),
+        "usage"             : {
+            "input_tokens"         : 900,
+            "input_tokens_details" : {"cached_tokens": 600},
+            "output_tokens"        : 70,
+            "output_tokens_details": {"reasoning_tokens": 25},
+            "total_tokens"         : 970,
+        },
+    }
+
+
+def _thinking_openai(config: dict[str, Any]) -> None:
+    """primary 换成 OpenAI 协议，demo.chat 只用它开了思考的模型。"""
+
+    config["ai"]["providers"]["primary"]["api"] = "openai"
+    config["ai"]["models"]["primary-text"]      = "primary/primary-model"
+    config["ai"]["routes"]["demo.chat"]         = {
+        "models"     : "primary-text@medium",
+        "temperature": 0.4,
+        "max_tokens" : 128,
+        "max_retry"  : 0,
+    }
+
+
+async def test_openai_model_with_thinking_is_called_through_responses(ai_settings):
+    """OpenAI 的模型开思考时走 Responses：请求换成它的形状，响应读起来和 Chat Completions 一样。
+    同一个模型此前的推理项原样带回，别的模型留下的不带；几十万字的密文照常解析。"""
+
+    config, secrets = ai_settings
+    _thinking_openai(config)
+    earlier  = _reasoning("rs_0")
+    messages = [
+        {"role": "system", "content": "按步骤办事"},
+        {
+            "role"   : "user",
+            "content": [
+                {"type": "text", "text": "看图再读文件"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+            ],
+        },
+        {
+            "role"         : "assistant",
+            "content"      : "先读第一个",
+            "tool_calls"   : [_read_call("call_1")],
+            REASONING_ITEMS: {"model": "primary-model", "items": [earlier]},
+        },
+        {"role": "tool", "tool_call_id": "call_1", "name": "read_file", "content": "第一行"},
+        {
+            "role"             : "assistant",
+            "content"          : "",
+            "reasoning_content": "想了想",
+            "tool_calls"       : [_read_call("call_2")],
+            REASONING_ITEMS    : {"model": "other-model", "items": [_reasoning("rs_x")]},
+        },
+        {"role": "tool", "tool_call_id": "call_2", "name": "read_file", "content": None},
+    ]
+    produced = _reasoning("rs_1", chars=300_000)
+    session = json_session(
+        _responses_reply(
+            produced,
+            {"type": "message", "content": [{"type": "output_text", "text": "再读一个"}]},
+            {
+                "type"     : "function_call",
+                "id"       : "fc_1",
+                "call_id"  : "call_3",
+                "name"     : "read_file",
+                "arguments": '{"path": "b.txt"}',
+            },
+        )
+    )
+
+    result = await complete_configured_route(
+        session       = session,
+        config        = config,
+        secrets       = secrets,
+        plugin_name   = "demo",
+        route_name    = "chat",
+        messages      = messages,
+        tools         = [_READ_FILE],
+        tool_choice   = {"type": "function", "function": {"name": "read_file"}},
+        extra_payload = {"response_format": {"type": "json_schema", "json_schema": _PLAN_SCHEMA}},
+    )
+
+    _method, url, kwargs = session.requests[0]
+    assert url == "https://primary.example/v1/responses"
+    assert kwargs["json"] == {
+        "model": "primary-model",
+        "input": [
+            {"role": "system", "content": "按步骤办事"},
+            {
+                "role"   : "user",
+                "content": [
+                    {"type": "input_text", "text": "看图再读文件"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+                ],
+            },
+            earlier,
+            {"role": "assistant", "content": "先读第一个"},
+            {
+                "type"     : "function_call",
+                "call_id"  : "call_1",
+                "name"     : "read_file",
+                "arguments": '{"path": "a.txt"}',
+            },
+            {"type": "function_call_output", "call_id": "call_1", "output": "第一行"},
+            {
+                "type"     : "function_call",
+                "call_id"  : "call_2",
+                "name"     : "read_file",
+                "arguments": '{"path": "a.txt"}',
+            },
+            {"type": "function_call_output", "call_id": "call_2", "output": ""},
+        ],
+        "store"            : False,
+        "include"          : ["reasoning.encrypted_content"],
+        "reasoning"        : {"effort": "medium"},
+        "max_output_tokens": 128,
+        "tools"            : [{"type": "function", "strict": False, **_READ_FILE["function"]}],
+        "tool_choice"      : {"type": "function", "name": "read_file"},
+        "text"             : {"format": {"type": "json_schema", **_PLAN_SCHEMA}},
+    }
+    message = result.response["choices"][0]["message"]
+    assert (result.content, result.finish_reason) == ("再读一个", "tool_calls")
+    assert message["tool_calls"] == [_read_call("call_3", "b.txt")]
+    assert message[REASONING_ITEMS] == {"model": "primary-model", "items": [produced]}
+    assert result.response["usage"] == {
+        "prompt_tokens"            : 900,
+        "prompt_tokens_details"    : {"cached_tokens": 600},
+        "completion_tokens"        : 70,
+        "completion_tokens_details": {"reasoning_tokens": 25},
+        "total_tokens"             : 970,
+    }
+
+
+@pytest.mark.parametrize(
+    ("reason", "finish"), [("max_output_tokens", "length"), ("content_filter", "content_filter")]
+)
+async def test_responses_output_cut_short_keeps_what_arrived_and_says_why(
+    ai_settings, reason, finish
+):
+    """输出撞到长度上限时结束原因是 length，和 Chat Completions 一样，调用方按同一套办法处理半截输出。"""
+
+    config, secrets = ai_settings
+    _thinking_openai(config)
+    half = {
+        "type"     : "function_call",
+        "call_id"  : "call_1",
+        "name"     : "write_file",
+        "arguments": '{"path": "a.txt", "content": "写到一半',
+    }
+    session = json_session(_responses_reply(_reasoning("rs_1"), half, incomplete=reason))
+
+    result = await _chat(session, config, secrets)
+
+    [call] = result.response["choices"][0]["message"]["tool_calls"]
+    assert result.finish_reason == finish
+    assert call["function"] == {"name": "write_file", "arguments": half["arguments"]}
+
+
+@pytest.mark.parametrize(
+    ("data", "category"),
+    [
+        ({}, "invalid_response"),
+        ({"output": "text"}, "invalid_response"),
+        ({"output": [{"type": "message", "content": "text"}]}, "invalid_response"),
+        (_responses_reply(_reasoning("rs_1"), incomplete="max_output_tokens"), "empty_response"),
+    ],
+)
+async def test_responses_reply_without_text_or_calls_is_a_failed_request(
+    ai_settings, data, category
+):
+    config, secrets = ai_settings
+    _thinking_openai(config)
+
+    with pytest.raises(AIRequestError) as captured:
+        await _chat(json_session(data), config, secrets)
+
+    assert captured.value.category == category
+
+
+@pytest.mark.parametrize(
+    ("backup", "prior_reasoning", "padded"),
+    [("backup-text@high", False, True), ("backup-text", True, True), ("backup-text", False, False)],
+)
+async def test_falling_back_from_responses_to_chat_completions_keeps_the_history_acceptable(
+    ai_settings, backup, prior_reasoning, padded
+):
+    """OpenAI 开思考的模型做过几步后换到 Chat Completions 的模型：推理项不发过去。备用模型开了思考，
+    或历史里已有 ``reasoning_content`` 时，带工具调用却没有这个键的模型消息补一个空的。"""
+
+    config, secrets = ai_settings
+    _thinking_openai(config)
+    config["ai"]["providers"]["backup"]["api"]    = "deepseek"
+    config["ai"]["routes"]["demo.chat"]["models"] = ["primary-text@medium", backup]
+    item                                          = _reasoning("rs_1")
+    step                                          = {
+        "role"         : "assistant",
+        "content"      : "",
+        "tool_calls"   : [_read_call("call_1")],
+        REASONING_ITEMS: {"model": "primary-model", "items": [item]},
+    }
+    messages = [
+        {"role": "user", "content": "读两个文件"},
+        step,
+        {"role": "tool", "tool_call_id": "call_1", "content": "第一行"},
+    ]
+    if prior_reasoning:
+        messages += [
+            {
+                "role"             : "assistant",
+                "content"          : "",
+                "reasoning_content": "接着读第二个",
+                "tool_calls"       : [_read_call("call_2", "b.txt")],
+            },
+            {"role": "tool", "tool_call_id": "call_2", "content": "第二行"},
+        ]
+    session = QueuedAiohttpSession(
+        aiohttp_json_response({}, status=503), aiohttp_json_response(_completion("读完了"))
+    )
+
+    result = await complete_configured_route(
+        session     = session,
+        config      = config,
+        secrets     = secrets,
+        plugin_name = "demo",
+        route_name  = "chat",
+        messages    = messages,
+        tools       = [_READ_FILE],
+    )
+
+    (_, first_url, first), (_, second_url, second) = session.requests
+    assert result.profile == backup
+    assert first_url.endswith("/responses") and item in first["json"]["input"]
+    assert second_url == "https://backup.example/api/chat/completions"
+    sent = second["json"]["messages"]
+    assert all(REASONING_ITEMS not in message for message in sent)
+    assert sent[1].get("reasoning_content") == ("" if padded else None)
+    assert sent[1]["tool_calls"] == step["tool_calls"]
+    # 调用方手里的消息没有被改动：回到原来的模型时推理项还在。
+    assert step[REASONING_ITEMS]["items"] == [item] and "reasoning_content" not in step
 
 
 async def test_ai_route_total_timeout_bounds_response_reading(ai_settings):
@@ -524,7 +927,7 @@ async def test_ai_route_total_timeout_bounds_response_reading(ai_settings):
             yield b"{}"
 
     config, secrets = ai_settings
-    config["plugins"]["demo"]["ai"]["routes"]["chat"]["total_timeout_seconds"] = 0.1
+    config["ai"]["routes"]["demo.chat"]["total_timeout_seconds"] = 0.1
     response = aiohttp_json_response(_completion())
     response.content = _SlowBody()
     session = QueuedAiohttpSession(response)
@@ -572,7 +975,7 @@ async def test_ai_missing_pinned_key_and_empty_chain_fail_before_network(ai_sett
 
 async def test_ai_route_settings_reach_payload_and_log_without_credentials(ai_settings, caplog):
     config, secrets = ai_settings
-    route = config["plugins"]["demo"]["ai"]["routes"]["chat"]
+    route = config["ai"]["routes"]["demo.chat"]
     route.update(
         temperature            = 0.23,
         top_p                  = 0.67,
@@ -665,8 +1068,8 @@ async def test_ai_transport_error_does_not_expose_private_provider(ai_settings):
             raise aiohttp.ClientConnectionError(f"Cannot connect to host {canary}")
 
     config, secrets = ai_settings
-    config["ai"]["providers"]["primary"]["api_base"]            = f"http://{canary}/v1"
-    config["plugins"]["demo"]["ai"]["routes"]["chat"]["models"] = ["primary-text"]
+    config["ai"]["providers"]["primary"]["api_base"] = f"http://{canary}/v1"
+    config["ai"]["routes"]["demo.chat"]["models"]    = ["primary-text"]
     with pytest.raises(AIRequestError, match="^ai_transport$") as caught:
         await _chat(FailingSession(), config, secrets)
 

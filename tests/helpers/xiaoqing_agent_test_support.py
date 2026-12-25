@@ -34,12 +34,16 @@ def tool_call(name: str, arguments: dict[str, Any] | str) -> dict[str, Any]:
 
 
 def ai_response(
-    content: str = "", calls: list[dict[str, Any]] | None = None, **extra: Any
+    content: str                       = "",
+    calls: list[dict[str, Any]] | None = None,
+    *,
+    finish_reason: str = "stop",
+    **extra: Any,
 ) -> dict[str, Any]:
     message: dict[str, Any] = {"role": "assistant", "content": content, **extra}
     if calls:
         message["tool_calls"] = calls
-    return {"choices": [{"message": message, "finish_reason": "stop"}]}
+    return {"choices": [{"message": message, "finish_reason": finish_reason}]}
 
 
 Scripted = dict[str, Any] | Exception | Callable[[str, list[dict[str, Any]], dict[str, Any]], Any]
@@ -65,7 +69,7 @@ class FakeAI:
             item = item(route, messages, kwargs)
             if asyncio.iscoroutine(item):
                 item = await item
-        return AICompletionResult(item, "fake", "stop")
+        return AICompletionResult(item, "fake", str(item["choices"][0].get("finish_reason") or ""))
 
 
 def agent_context(
@@ -73,6 +77,7 @@ def agent_context(
     *,
     ai           = None,
     agent_config = None,
+    routes       = None,
     user_id      = ADMIN_ID,
     group_id     = None,
     is_admin     = True,
@@ -80,7 +85,7 @@ def agent_context(
     unattended   = False,
     **capabilities,
 ):
-    """以当前用户权限运行真实插件上下文，记录测试传输的交付。"""
+    """以当前用户权限运行真实插件上下文，记录测试传输的交付。``routes`` 是主配置的 ``ai.routes``。"""
     options = {"enabled": True, **(agent_config or {})}
     model   = ai or FakeAI()
     if is_admin:
@@ -111,6 +116,7 @@ def agent_context(
             "bot_name"        : "小青",
             "timezone"        : "Asia/Shanghai",
             "command_prefixes": ["/"],
+            "ai"              : {"routes": routes or {}},
             "plugins"         : {"xiaoqing_agent": options},
         },
         get_command_catalog = lambda: catalog,
