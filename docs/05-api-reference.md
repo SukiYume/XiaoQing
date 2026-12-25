@@ -872,9 +872,9 @@ return segments(result.content)
 - 模型请求失败时，抛出 `AIRequestError`，可以从 `category` 查看错误类别，从 `status` 查看 HTTP 状态码（没有时为 `None`）。这次调用超过 route 的总时限时，类别是 `route_timeout`。
 - 共享 HTTP Session 不可用时，抛出 `RuntimeError`。
 
-`openai` 家族的模型开思考时，Core 经 Responses 接口请求，再把响应换成 Chat Completions 的形状（见[思考档位](06-configuration.md#思考档位)），所以 `response` 的结构不随接口变化。`choices[0].message` 里是 `content` 和 `tool_calls`；输出撞到 `max_tokens` 上限、已经有正文或工具调用时，`finish_reason` 是 `length`，什么都还没输出时这次调用以 `empty_response` 失败；`usage` 里是 `prompt_tokens`、`prompt_tokens_details.cached_tokens`、`completion_tokens`、`completion_tokens_details.reasoning_tokens` 和 `total_tokens`。工具定义照 Chat Completions 的写法传，可选参数保持可选。
+`openai` 家族的模型经 Responses 接口请求，Core 把响应换成 Chat Completions 的形状（见[思考档位](06-configuration.md#思考档位)），所以 `response` 的结构不随接口变化。`choices[0].message` 里是 `content` 和 `tool_calls`；输出撞到 `max_tokens` 上限、已经有正文或工具调用时，`finish_reason` 是 `length`，什么都还没输出时这次调用以 `empty_response` 失败；`usage` 里是 `prompt_tokens`、`prompt_tokens_details.cached_tokens`、`completion_tokens`、`completion_tokens_details.reasoning_tokens` 和 `total_tokens`。工具定义照 Chat Completions 的写法传，可选参数保持可选。
 
-经 Responses 接口得到的模型消息多一个键 `reasoning_items`（常量 `core.sdk.ai.REASONING_ITEMS`），值是 `{"model": 上游模型名, "items": [加密的推理项, …]}`。把历史发回模型的插件要把这个键留在消息上，例如带工具的多步调用。Core 只在请求发给同一个上游模型时把推理项带回去，发往 `/chat/completions` 的请求里没有这个键。请求带工具，并且目标模型开了思考或历史里已有 `reasoning_content` 时，Core 给缺少 `reasoning_content` 的工具调用消息补一个空串，DeepSeek 的思考模式要求这类消息都带这个键。同一份历史因此可以在 route 里不同接口的模型之间接着用。
+经 Responses 接口得到的模型消息多一个键 `reasoning_items`（常量 `core.sdk.ai.REASONING_ITEMS`），值是 `{"model": 上游模型名, "items": [加密的推理项, …]}`。把历史发回模型的插件要把这个键留在消息上，例如带工具的多步调用。Core 只在请求发给同一个上游模型时把推理项带回去，发往 `/chat/completions` 的请求里没有这个键。这类请求带工具，并且目标模型开了思考或历史里已有 `reasoning_content` 时，Core 给缺少 `reasoning_content` 的工具调用消息补一个空串，DeepSeek 的思考模式要求这类消息都带这个键。同一份历史因此可以在 route 里不同接口的模型之间接着用。
 
 `list_models()` 按 route 中的顺序，返回有密钥的模型：
 

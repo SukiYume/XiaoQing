@@ -87,7 +87,7 @@ flowchart TD
 
 保留下来的模型消息带着原有的推理，思考模式的接口在请求带工具时要求历史里每一轮的推理都带回。`loop._assistant_message` 留下两种：DeepSeek 的 `reasoning_content`，只要是字符串就留，空串也留；OpenAI Responses 接口的加密推理项，在 `core.sdk.ai.REASONING_ITEMS` 这个键里。更早的推理只随被移出的那一段离开上下文。
 
-`agent` route 中途换模型时，循环不改消息，差异由 Core 在发请求时处理：推理项只带回给产生它的上游模型，发往 Chat Completions 的请求里没有这个键；请求带工具，并且目标模型开了思考或历史里已有 `reasoning_content` 时，缺少 `reasoning_content` 的工具调用消息补一个空串。加密的推理项只在产生它的这一轮里有用，`sessions.settle_turn` 把一轮存进会话前去掉它。
+`agent` route 中途换模型时，循环不改消息，差异由 Core 在发请求时处理：推理项只带回给产生它的上游模型，发往 Chat Completions 的请求里没有这个键；这类请求带工具，并且目标模型开了思考或历史里已有 `reasoning_content` 时，缺少 `reasoning_content` 的工具调用消息补一个空串。加密的推理项只在产生它的这一轮里有用，`sessions.settle_turn` 把一轮存进会话前去掉它。
 
 `finish_reason` 是 `length` 时，`run_agent_loop` 不执行这一步的工具调用。调用留在上下文里，参数换成合法 JSON（写到的长度和开头一小段），各配一条回报说明没有执行、写到第几字被截断，模型据此把内容拆短；执行记录里留的是模型的原始输出。只有正文时，正文不当作交付，另追加一条提示。连续超过 `_MAX_TRUNCATED_REPLIES` 次就以 `failed` 结束。
 

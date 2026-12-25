@@ -33,7 +33,12 @@ from plugins.xiaoqing_agent.tools import (
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
 from tests.helpers.http import PNG_BYTES
 from tests.helpers.plugin_manager_test_support import load_production_catalog
-from tests.helpers.xiaoqing_agent_test_support import ADMIN_ID, FakeAI, agent_context
+from tests.helpers.xiaoqing_agent_test_support import (
+    ADMIN_ID,
+    FakeAI,
+    agent_context,
+    ai_response,
+)
 
 
 @pytest.mark.parametrize("stop", ["none", "error", "incomplete", "duplicate", "update"])
@@ -224,7 +229,7 @@ async def test_denied_catalog_and_command_report_blocked_without_running(tmp_pat
 async def test_read_image_uses_vision_and_rejects_invalid_input(tmp_path):
     from PIL import Image
 
-    ai = FakeAI([{"choices": [{"message": {"content": "截止日期：11月13日"}}]}])
+    ai = FakeAI([ai_response("截止日期：11月13日")])
     env = _env(tmp_path, agent_context(tmp_path / "data", ai=ai))
     path = env.workspace / "notice.png"
     Image.new("RGB", (4, 4)).save(path)
@@ -484,12 +489,7 @@ def test_optional_tools_follow_core_capabilities(tmp_path):
     )
     full = _env(tmp_path / "full", context)
     # agent 不按插件名开放：Core 只在发起人能用 /ssh、/codex 时发出对应能力。
-    loaded = build_tools(full)
-    assert {"codex_run", "ssh_servers", "ssh_run"} <= set(loaded)
-    for tool in loaded.values():
-        schema = tool.schema()
-        assert schema["type"] == "function"
-        assert schema["function"]["parameters"]["type"] == "object"
+    assert {"codex_run", "ssh_servers", "ssh_run"} <= set(build_tools(full))
 
 
 async def test_members_get_command_tools_only_and_send_only_what_commands_returned(

@@ -75,9 +75,9 @@
 | `vision` | 供 `read_image` 使用，也为只支持文字的执行模型把图片转写成文字。模型要能看图，也就是 `ai.models` 里写了 `"vision": true` | 0.2 | 20 秒 | 60 秒 | 1 次 |
 
 - `vision` 的输出上限是 800 token。要改这些参数，把那条 route 写成对象，如 `"agent": {"models": ["gpt-terra@medium", "deepseek-flash"], "timeout_seconds": 240}`。
-- 选模型时，`agent` 放工具调用稳定、上下文窗口大的模型，备用模型排在后面：限流、超时和服务端错误先在当前模型上重试，重试用完再换下一个。`triage` 单独指定一个快的模型，它失败得快，不拖慢聊天。`context_chars` 按 `agent` 这条 route 里上下文窗口最小的模型来定。
-- Core 按顺序尝试有密钥的模型，遇到允许切换的错误时使用下一项。route 里的模型都缺密钥时返回配置错误。模型、route 和密钥的写法见 [AI/VLM 注册表](../../docs/06-configuration.md#aivlm-注册表)。
-- `agent` 里的模型可以带思考档位，如示例里的 `gpt-terra@medium`。OpenAI 的模型带了档位就经 Responses 接口调用，思考和工具调用可以同时用，这时不发送温度；不带档位时经 Chat Completions 调用，思考关闭。DeepSeek 和智谱的模型带档位时开启各自的思考模式。各档位在各家接口上的写法见[思考档位](../../docs/06-configuration.md#思考档位)。
+- 选模型时，`agent` 放工具调用稳定、上下文窗口大的模型，备用模型排在后面。`triage` 单独指定一个快的模型，它失败得快，不拖慢聊天。`context_chars` 按 `agent` 这条 route 里上下文窗口最小的模型来定。
+- Core 按顺序尝试有密钥的模型：限流、超时和服务端错误先在当前模型上重试，重试用完再换下一个。route 里的模型都缺密钥时返回配置错误。模型、route 和密钥的写法见 [AI/VLM 注册表](../../docs/06-configuration.md#aivlm-注册表)。
+- `agent` 里的模型可以带思考档位，如示例里的 `gpt-terra@medium`。OpenAI 的模型经 Responses 接口调用，思考和工具调用可以同时用；温度只在档位是 `none` 时发送，示例里的 `triage` 和 `vision` 用的 `gpt-terra` 就是这样。DeepSeek 和智谱的模型写 `on` 或具体强度时开启各自的思考模式。各档位在各家接口上的写法见[思考档位](../../docs/06-configuration.md#思考档位)。
 - 任务中途从一个模型换到另一个模型时，前面的步骤原样接着用，开思考的 OpenAI 模型后面可以排 DeepSeek 的模型，开不开思考都行。Core 只把加密的推理内容带回给产生它的那个模型，并按 DeepSeek 思考模式的要求给工具调用消息补上 `reasoning_content`。
 
 发起人直接发图，或者用引用一条带图的消息时，图片都算本轮附图。怎么处理取决于实际用到的执行模型：
@@ -428,7 +428,7 @@ Bot 管理员写明任务 ID 时，可以用 `status` 和 `stop` 操作其他会
 
 - 本机工具（`run_python`、`run_shell`、`read_file`、`write_file`、`edit_file`）只有 Core 向发起人签发了 `local_tools` 才有，也就是 Bot 管理员。`ssh_servers`、`ssh_run` 和 `codex_run` 还要求 `qingssh`、`codex` 已经加载。
 - `wait` 在有本机工具、SSH 或 Codex 之一时提供。
-- `chat_history` 要求 `xiaoqing_chat` 已经加载，`read_image` 要求 AI 能力可用，`xiaoqing_commands` 和 `xiaoqing_command` 要求命令执行能力可用。
+- `chat_history` 要求 `xiaoqing_chat` 已经加载。`read_image`、`xiaoqing_commands` 和 `xiaoqing_command` 每次任务都有。
 - 四个定时任务工具在私聊和群里都有，没人在场的运行里不提供 `schedule_task` 和 `cancel_schedule`。
 - `timeout_seconds` 不填时用 `tool_timeout_seconds`，上限是 `max_tool_timeout_seconds`，也不会超过任务剩余时间。
 

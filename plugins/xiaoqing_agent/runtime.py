@@ -435,8 +435,8 @@ class AgentRuntime:
     ) -> tuple[ToolEnv, dict[str, Tool], list[dict[str, Any]], Session]:
         """准备这一轮：接上发起人的办事会话（隔太久没说话就开新会话），追加这句话。
 
-        新加载的服务（分流这次选的、会话里还没用过的）把命令说明附在这一轮的请求里；
-        会话里已经用过的服务说明前面就有，直接沿用。私聊里他还有待批准项时，先按这句话照他的回答办
+        分流这次选的服务和会话里用过的服务，命令说明按当前目录和权限重新生成，放进系统提示。
+        私聊里他还有待批准项时，先按这句话照他的回答办
         （``_answer_pending``），回报和还在等他的几条写进这一轮的请求。
         """
 
@@ -719,8 +719,6 @@ class AgentRuntime:
         """把这一轮接到会话后面，保留执行结果和本轮选用的服务名；这次任务里上下文压缩过时，
         ``messages`` 是带着进度摘要的整段上下文，更早各轮的消息由它接替。"""
 
-        if not messages:
-            return
         reply = outcome.text if outcome is not None else "（这件事被停下了，没有做完。）"
         turn  = {
             "task_id" : task.task_id,

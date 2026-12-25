@@ -480,12 +480,12 @@ Windows 生产启动链会把 Bot 的标准输出另存为 `logs/bot-monitor.log
 AI 配置都写在 `config/config.json` 顶层的 `ai` 里，分三节：
 
 - `ai.providers` 写每家模型服务的接口地址和代理。
-- `ai.models` 给常用的模型起简称，并写明它能不能看图、默认开不开思考。这一节可以省略。
+- `ai.models` 给常用的模型起简称，并写明它能不能看图、默认用哪个思考档位。这一节可以省略。
 - `ai.routes` 写每项任务按什么顺序尝试哪些模型。
 
 每家服务的密钥写在 `config/secrets.json` 的 `ai.providers.<name>.api_key`。手动修改文件后，重启进程加载新配置。`ai` 块启动时不检查，Core 在使用 route 时才检查，写错的调用会报配置错误。
 
-Provider 名、模型简称和 route 名由字母、数字、下划线、点和连字符组成，以字母或数字开头，最长 128 个字符。下面的示例里，`chat`、`reasoning`、`vision`、`agent`、`triage` 和 `embedding` 是全局 route，各插件里同名的任务都用它们；`pendo.parse` 只给 Pendo 的 `parse` 任务用。`agent` 的主模型 `gpt-terra@medium` 开 `medium` 档思考，`embedding` 直接写了模型标识。
+Provider 名、模型简称和 route 名由字母、数字、下划线、点和连字符组成，以字母或数字开头，最长 128 个字符。下面的示例里，`chat`、`reasoning`、`vision`、`agent`、`triage` 和 `embedding` 是全局 route，各插件里同名的任务都用它们；`pendo.parse` 只给 Pendo 的 `parse` 任务用。简称 `gpt-terra` 写了 `"thinking": "none"`，`chat`、`triage` 这些 route 用它时思考关闭；`agent` 写的 `gpt-terra@medium` 盖过简称里的档位，开 `medium` 档思考。`embedding` 直接写了模型标识。
 
 ```json
 {
@@ -496,7 +496,7 @@ Provider 名、模型简称和 route 名由字母、数字、下划线、点和�
       "zhipu": {"api_base": "https://open.bigmodel.cn/api/paas/v4"}
     },
     "models": {
-      "gpt-terra": {"model": "openai/gpt-6.1-terra", "vision": true},
+      "gpt-terra": {"model": "openai/gpt-6.1-terra", "vision": true, "thinking": "none"},
       "deepseek-flash": "deepseek/deepseek-flash",
       "glm-5.2": "zhipu/glm-5.2@on"
     },
@@ -525,7 +525,7 @@ Provider 是提供模型接口的服务。`ai.providers.<name>` 接受下面三�
 
 省略 `api` 时，Core 先看 Provider 名：名字是 `openai`、`deepseek` 或 `zhipu` 时就是同名的家族。名字对不上时再看 `api_base` 的主机：`openai.com`、`deepseek.com`、`bigmodel.cn` 和它们的子域名分别对应 `openai`、`deepseek`、`zhipu`。其余的接口都是 `openai_chat`，也就是通用的 OpenAI 兼容接口。经自建网关转发某一家的接口时，用 `api` 写明家族。
 
-对话请求发到 `<api_base>/chat/completions` 或 `<api_base>/responses`，语音转写发到 `<api_base>/audio/transcriptions`，向量请求发到 `<api_base>/embeddings`。
+`openai` 家族的对话请求发到 `<api_base>/responses`，其余家族的发到 `<api_base>/chat/completions`。语音转写发到 `<api_base>/audio/transcriptions`，向量请求发到 `<api_base>/embeddings`。
 
 ### 模型
 
@@ -540,7 +540,7 @@ Provider 是提供模型接口的服务。`ai.providers.<name>` 接受下面三�
 |---|---|---|
 | `model` | string | 必填，`<provider>/<上游模型名>`，末尾可带 `@<思考档位>` |
 | `vision` | boolean | 默认 `false`。模型能直接看图时设为 `true` |
-| `thinking` | boolean 或思考档位 | 默认关闭。`true` 等同 `on`，`false` 等同 `none` |
+| `thinking` | boolean 或思考档位 | 可以不写。`true` 等同 `on`，`false` 等同 `none` |
 | `request_defaults` | object | 每次请求这个模型都带上的附加字段，用来写上游接口的私有参数。不能写 `model`、`messages`、`stream`、`temperature`、`top_p`、`max_tokens`、`tools` 和 `tool_choice` |
 
 直接写在 route 里的 `<provider>/<上游模型名>` 只接收文字，要让模型看图，就给它起一个带 `"vision": true` 的简称。语音转写和向量各有专用的接口，这两类 route 直接写模型标识即可，例如 `"transcription": "openai/gpt-transcribe"`。
@@ -549,20 +549,24 @@ Provider 是提供模型接口的服务。`ai.providers.<name>` 接受下面三�
 
 ### 思考档位
 
-思考档位有六种写法：`none` 和 `off` 关闭思考，`on` 开启思考但不指定强度，`low`、`medium`、`high` 开启思考并指定强度。一个模型的档位可以写在三处，Core 取最先写明的一处：route 里模型标识末尾的 `@<档位>`、简称条目的 `thinking`、简称条目 `model` 末尾的 `@<档位>`。三处都没写时思考关闭。
+思考档位有七种写法：`none` 和 `off` 关闭思考，`on` 开启思考但不指定强度，`low`、`medium`、`high`、`xhigh` 开启思考并指定强度。一个模型的档位可以写在三处，Core 取最先写明的一处：route 里模型标识末尾的 `@<档位>`、简称条目的 `thinking`、简称条目 `model` 末尾的 `@<档位>`。三处都没写时，这个模型没有档位，各家接口的处理见下表。
 
 各家接口表达思考的字段不同，Core 按 Provider 的协议家族填写。route 里的输出上限统一写 `max_tokens`，Core 发请求时换成这一家的字段：
 
-| 协议家族 | 思考关闭 | 思考开启 | 输出上限字段 |
-|---|---|---|---|
-| `openai` | `/chat/completions`，带 `"reasoning_effort": "none"` | `/responses`，带 `"reasoning": {"effort": "<档位>"}`，`on` 按 `medium` | `/chat/completions` 用 `max_completion_tokens`，`/responses` 用 `max_output_tokens` |
-| `deepseek` | `/chat/completions`，带 `"thinking": {"type": "disabled"}` | `/chat/completions`，带 `"thinking": {"type": "enabled"}`；档位是 `low`、`medium`、`high` 时另带 `"reasoning_effort": "<档位>"` | `max_tokens` |
-| `zhipu` | `/chat/completions`，带 `"thinking": {"type": "disabled"}` | `/chat/completions`，带 `"thinking": {"type": "enabled"}` | `max_tokens` |
-| `openai_chat` | `/chat/completions`，不带思考字段 | `/chat/completions`，带 `"reasoning_effort": "<档位>"`，`on` 按 `medium` | `max_tokens` |
+| 协议家族 | 请求路径 | 没写档位 | `none`、`off` | `on` 或具体强度 | 输出上限字段 |
+|---|---|---|---|---|---|
+| `openai` | `/responses` | 不带 `reasoning`，上游按模型的默认处理 | 带 `"reasoning": {"effort": "none"}` | 带 `"reasoning": {"effort": "<强度>"}`，`on` 按 `medium` | `max_output_tokens` |
+| `deepseek` | `/chat/completions` | 带 `"thinking": {"type": "disabled"}` | 同没写档位 | 带 `"thinking": {"type": "enabled"}`；`low`、`medium`、`high` 另带 `"reasoning_effort": "<强度>"` | `max_tokens` |
+| `zhipu` | `/chat/completions` | 带 `"thinking": {"type": "disabled"}` | 同没写档位 | 带 `"thinking": {"type": "enabled"}` | `max_tokens` |
+| `openai_chat` | `/chat/completions` | 不带思考字段 | 同没写档位 | 带 `"reasoning_effort": "<强度>"`，`on` 按 `medium` | `max_tokens` |
 
-OpenAI 的 Chat Completions 在请求带工具时不接受思考档位，所以 `openai` 家族的模型开思考时走 Responses 接口。Core 把消息和工具定义换成 Responses 的格式，再把响应换回 Chat Completions 的形状，插件按同一种结构读取正文、工具调用和用量。Responses 接口不接受 `temperature` 和 `top_p`，这两项采样参数对它不起作用。请求里的 `response_format` 换成 Responses 的 `text.format`。
+经 Responses 接口请求时，Core 把消息和工具定义换成 Responses 的格式，再把响应换回 Chat Completions 的形状，插件按同一种结构读取正文、工具调用和用量。请求里的 `response_format` 换成 Responses 的 `text.format`。
 
-组成 `/chat/completions` 请求时，Core 先写入上表的思考字段，再加入模型的 `request_defaults`，然后加入 route 的 `request_defaults`，后加入的覆盖同名字段。采样参数和输出上限先取 route 里的值，这次调用另外传了值时，以这次传入的为准。`/responses` 请求按同样的顺序加入两级 `request_defaults`。
+思考开着的 OpenAI 模型不接受 `temperature` 和 `top_p`，所以 Core 只在档位是 `none` 或 `off` 时把这两项发给 `openai` 家族的模型。要让 route 的采样参数对一个 OpenAI 模型起作用，就给它写上 `none`，像示例里的 `gpt-terra`。有的 OpenAI 模型关不掉思考，写 `none` 时上游返回 400，这类模型不写档位，或者写 `low` 到 `xhigh` 中的一档。
+
+`deepseek` 和 `zhipu` 家族没有 `xhigh` 这一档，写了时调用报配置错误。
+
+组成请求时，Core 先写入上表的思考字段，再加入模型的 `request_defaults`，然后加入 route 的 `request_defaults`，后加入的覆盖同名字段。采样参数和输出上限先取 route 里的值，这次调用另外传了值时，以这次传入的为准。
 
 ### 插件 route
 
@@ -595,7 +599,7 @@ route 的值是一个模型标识，或者按尝试顺序排列的非空列表�
 | 字段 | Core 默认值与范围 | 说明 |
 |---|---|---|
 | `models` | 必填 | 一个模型标识，或非空的模型标识列表 |
-| `temperature` | 可选，`0..2` | 这条 route 的采样温度 |
+| `temperature` | 可选，`0..2` | 这条 route 的采样温度。`openai` 家族的模型只在思考档位是 `none` 时收到它和 `top_p`，见[思考档位](#思考档位) |
 | `top_p` | 可选，`0..1` | 累积概率采样（nucleus sampling）的上限 |
 | `max_tokens` | 可选，`1..1000000` | 最多输出多少 token |
 | `timeout_seconds` | `30`，`0.1..600` | 一次上游请求最多用多少秒 |
@@ -616,11 +620,11 @@ route 的值是一个模型标识，或者按尝试顺序排列的非空列表�
 | `xiaoqing_agent.agent` | 办事执行 | 0.2 / — | — | 180 / 900 | 3，间隔 2 秒起 |
 | `xiaoqing_agent.triage` | 分流 | 0.1 / — | — | 15 / 20 | 1 |
 | `xiaoqing_agent.vision` | `read_image` 读本地图片 | 0.2 / — | 800 | 20 / 60 | 1 |
-| `xiaoqing_life.reasoning` | 消化、研究、睡前整理、看视频的分段摘要和看完的整理 | 0.6 / 0.9 | 2048 | 30 / 120 | 1 |
+| `xiaoqing_life.reasoning` | 消化、研究、睡前整理、看视频的分段摘要和看完的整理 | 0.6 / 0.9 | 2048 | 30 / 120 | 1，间隔 1 秒 |
 | `xiaoqing_life.vision` | 梗图判定、视频截图描述 | 0.2 / 0.9 | 800 | 20 / 60 | 1 |
-| `xiaoqing_life.transcription` | 视频语音转写 | — / — | — | 45 / 100 | 1 |
-| `xiaoqing_memory.reasoning` | 夜间整理：写笔记、并页面、核对 | 0.3 / 0.9 | 3000 | 60 / 180 | 1 |
-| `pendo.parse` | 自然语言解析 | 0.3 / — | 1000 | 30 / 60 | 1 |
+| `xiaoqing_life.transcription` | 视频语音转写 | — / — | — | 45 / 100 | 1，间隔 1 秒 |
+| `xiaoqing_memory.reasoning` | 夜间整理：写笔记、并页面、核对 | 0.3 / 0.9 | 3000 | 60 / 180 | 1，间隔 2 秒 |
+| `pendo.parse` | 自然语言解析 | 0.3 / — | 1000 | 30 / 60 | 1，间隔 1 秒 |
 | `xiaoai.plan` | 米家操作规划 | 0 / — | 1600 | 25 / 28 | 0 |
 | `ads_paper.summary` | 论文摘要 | 0.7 / — | 1200 | 60 / 90 | 0 |
 

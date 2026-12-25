@@ -1662,8 +1662,7 @@ def build_tools(env: ToolEnv) -> dict[str, Tool]:
     """
 
     tools: dict[str, Tool] = {}
-    capabilities           = env.context.capabilities
-    local                  = capabilities.local_tools is not None
+    local                  = env.context.capabilities.local_tools is not None
 
     def add(
         name: str,
@@ -1695,17 +1694,16 @@ def build_tools(env: ToolEnv) -> dict[str, Tool]:
             images_only = "boolean",
             before      = "string",
         )
-    if capabilities.ai is not None:
-        add(
-            "read_image",
-            _read_image,
-            "仔细查看一张图片并回答 question（默认描述画面并逐字转写文字）。"
-            "image 填本轮附图或 chat_history 给出的图片编号（如 img-3fa9c1428ae0）"
-            + ("，也可以填本机图片路径。" if local else "。"),
-            "image",
-            image    = "string",
-            question = "string",
-        )
+    add(
+        "read_image",
+        _read_image,
+        "仔细查看一张图片并回答 question（默认描述画面并逐字转写文字）。"
+        "image 填本轮附图或 chat_history 给出的图片编号（如 img-3fa9c1428ae0）"
+        + ("，也可以填本机图片路径。" if local else "。"),
+        "image",
+        image    = "string",
+        question = "string",
+    )
     if local or {
         "qingssh.agent_command",
         "codex.agent_task",

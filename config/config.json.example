@@ -50,7 +50,7 @@
       "zhipu": {"api_base": "https://open.bigmodel.cn/api/paas/v4"}
     },
     "models": {
-      "gpt-terra": {"model": "openai/gpt-6.1-terra", "vision": true},
+      "gpt-terra": {"model": "openai/gpt-6.1-terra", "vision": true, "thinking": "none"},
       "deepseek-flash": "deepseek/deepseek-flash",
       "deepseek-pro": "deepseek/deepseek-v4-pro@high",
       "glm-5.2": "zhipu/glm-5.2@on",

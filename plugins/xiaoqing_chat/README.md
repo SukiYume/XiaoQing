@@ -88,6 +88,7 @@ Core 按顺序尝试有密钥的模型，遇到允许切换的错误时使用下
 - API Key 写在 `config/secrets.json` 的 `ai.providers.<provider>.api_key`。
 - `vision` 里的模型必须能看图，也就是 `ai.models` 里写了 `"vision": true`。
 - `embedding` 里写提供向量接口的模型，示例配置用 OpenAI 的 `text-embedding-3-small`。不配这条路由时，群友的说法按字面重合挑。
+- OpenAI 的模型只在思考档位是 `none` 时收到上表的 `temperature` 和 `top_p`，示例配置的 `gpt-terra` 在简称条目里写了 `"thinking": "none"`。换用别的 OpenAI 模型聊天时同样写上；关不掉思考的模型写不了 `none`，采样参数对它不起作用，见[思考档位](../../docs/06-configuration.md#思考档位)。
 - 你明确要长文时，这一轮会按要求的字数放宽 `max_tokens`（最多 8192）和单次超时（最多 90 秒）。图片摘要因为输出上限被截断时，会把 `max_tokens` 加倍再试一次。
 - 路由也支持对象，例如 `"chat": {"models": ["gpt-terra", "deepseek-flash"], "timeout_seconds": 20}`。
 - 行为配置文件里不能写 `ai`，加载时会报错，要求写在 `config.ai.routes`。

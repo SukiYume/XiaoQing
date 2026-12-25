@@ -4,7 +4,7 @@
 任务按什么顺序尝试哪些模型。模型标识是简称或 ``<供应商>/<上游模型名>``，末尾可带 ``@<思考档位>``。
 插件按任务声明采样、预算、超时和重试参数，route 里写了同名参数时以 route 为准。
 各家接口表达思考档位的字段、输出预算的字段名和请求路径由 Core 按供应商的协议家族决定；
-OpenAI 的模型开思考时走 Responses 接口，请求和响应在这里与 Chat Completions 的形状互换。
+OpenAI 家族走 Responses 接口，请求和响应在这里与 Chat Completions 的形状互换。
 Core 在实际请求时读取供应商凭据。
 """
 
@@ -49,14 +49,16 @@ AIMessageAdapter = Callable[
 
 _NAME    = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}"
 _NAME_RE = re.compile(_NAME + r"\Z")
-# 思考档位的各种写法 → 规范写法：空串是关闭，on 是开启但不指定档位。
+# 思考档位的各种写法 → 规范写法：none 是写明关闭，on 是开启但不指定强度。
+# 一处都没写时档位是空串，怎么请求由协议家族决定。
 _THINKING_LEVELS = {
-    "none"  : "",
-    "off"   : "",
+    "none"  : "none",
+    "off"   : "none",
     "on"    : "on",
     "low"   : "low",
     "medium": "medium",
     "high"  : "high",
+    "xhigh" : "xhigh",
 }
 # 模型标识：简称，或 <供应商>/<上游模型名>；末尾可带 @<思考档位>。
 _MODEL_REF_RE = re.compile(
@@ -152,7 +154,7 @@ _AI_JSON_MIME = MimePolicy(
 MAX_EMBED_TEXTS = 64
 _EMBED_JSON_LIMITS = JsonLimits(max_bytes=_AI_BODY_LIMITS.max_decoded_bytes, max_nodes=200_000)
 # 给模型的输出预算在各接口里的字段名，只用来在日志里找到它。
-_OUTPUT_BUDGET_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+_OUTPUT_BUDGET_KEYS = ("max_tokens", "max_output_tokens")
 
 
 # 模型把 JSON 包进代码围栏时，首尾各有一段围栏标记。
@@ -207,7 +209,7 @@ class AICompletionResult:
 
 @dataclass(frozen=True, slots=True)
 class _ModelDefinition:
-    """一个模型标识解析出的定义；``thinking`` 是规范写法（见 ``_THINKING_LEVELS``）。"""
+    """一个模型标识解析出的定义；``thinking`` 是规范写法（见 ``_THINKING_LEVELS``），没写时是空串。"""
 
     provider        : str
     model           : str
@@ -319,7 +321,7 @@ def _thinking(value: Any, label: str) -> str:
     """配置里写的思考档位（布尔值或 ``_THINKING_LEVELS`` 里的写法）的规范写法。"""
 
     if isinstance(value, bool):
-        return "on" if value else ""
+        return "on" if value else "none"
     if isinstance(value, str) and value in _THINKING_LEVELS:
         return _THINKING_LEVELS[value]
     raise AIConfigError(f"{label} must be a boolean or one of {', '.join(_THINKING_LEVELS)}")
@@ -353,7 +355,7 @@ def _model_definition(models: Mapping[str, Any], ref: str) -> _ModelDefinition:
 
     直写的 ``<供应商>/<模型>`` 只看文字、不能看图；简称取 ``config.ai.models`` 里的同名条目，
     条目写成字符串时等同只写了 ``model`` 的对象。思考档位取最先写明的一处：标识末尾的
-    ``@<档位>``、条目的 ``thinking``、条目 ``model`` 末尾的 ``@<档位>``；都没写就是关闭。
+    ``@<档位>``、条目的 ``thinking``、条目 ``model`` 末尾的 ``@<档位>``；都没写就是空串。
     """
 
     label                    = f"AI model {ref}"
@@ -567,11 +569,14 @@ def _model_targets(
         secret_label    = f"secrets.ai.providers.{provider}"
         provider_secret = _mapping(secret_providers.get(provider, {}), secret_label)
         api_base        = _api_base(provider_config, label)
-        target          = _AIModelTarget(
+        api             = _api_family(provider, provider_config, api_base, label)
+        if definition.thinking == "xhigh" and api in ("deepseek", "zhipu"):
+            raise AIConfigError(f"model {name}: the {api} API has no xhigh thinking level")
+        target = _AIModelTarget(
             name     = name,
             provider = provider,
             model    = definition.model,
-            api      = _api_family(provider, provider_config, api_base, label),
+            api      = api,
             api_base = api_base,
             api_key=_optional_string(provider_secret, "api_key", label=secret_label),
             proxy            = _proxy(provider_config, label),
@@ -706,34 +711,29 @@ class _RequestOptions:
     texts        : list[str] | None = None
 
 
-def _uses_responses(target: _AIModelTarget) -> bool:
-    """OpenAI 的模型开思考时走 Responses 接口：Chat Completions 在请求带工具时不接受思考档位。"""
+def _thinks(target: _AIModelTarget) -> bool:
+    """这个模型开着思考：档位是 ``on`` 或具体强度。"""
 
-    return target.api == "openai" and bool(target.thinking)
+    return target.thinking not in ("", "none")
 
 
 def _effort(thinking: str) -> str:
-    """开了思考却没给档位（``on``）时，OpenAI 系的接口按 ``medium`` 请求。"""
+    """开了思考却没给强度（``on``）时，OpenAI 系的接口按 ``medium`` 请求。"""
 
     return "medium" if thinking == "on" else thinking
 
 
 def _thinking_fields(target: _AIModelTarget) -> dict[str, Any]:
-    """Chat Completions 请求里表达思考档位的字段，各协议家族写法不同。"""
+    """Chat Completions 请求里表达思考档位的字段，各协议家族写法不同；没写档位和写了 ``none`` 同样处理。"""
 
     thinking = target.thinking
-    if target.api == "openai":
-        return {"reasoning_effort": "none"}
-    if target.api == "zhipu":
-        return {"thinking": {"type": "enabled" if thinking else "disabled"}}
-    if target.api == "deepseek":
-        if not thinking:
-            return {"thinking": {"type": "disabled"}}
-        return {
-            "thinking": {"type": "enabled"},
-            **({} if thinking == "on" else {"reasoning_effort": thinking}),
-        }
-    return {"reasoning_effort": _effort(thinking)} if thinking else {}
+    if target.api == "openai_chat":
+        return {"reasoning_effort": _effort(thinking)} if _thinks(target) else {}
+    if not _thinks(target):
+        return {"thinking": {"type": "disabled"}}
+    if target.api == "zhipu" or thinking == "on":
+        return {"thinking": {"type": "enabled"}}
+    return {"thinking": {"type": "enabled"}, "reasoning_effort": thinking}
 
 
 def _chat_messages(target: _AIModelTarget, options: _RequestOptions) -> list[dict[str, Any]]:
@@ -745,7 +745,7 @@ def _chat_messages(target: _AIModelTarget, options: _RequestOptions) -> list[dic
 
     messages: list[dict[str, Any]] = materialize_snapshot_value(options.messages)
     padded                         = bool(options.tools) and (
-        bool(target.thinking) or any("reasoning_content" in message for message in messages)
+        _thinks(target) or any("reasoning_content" in message for message in messages)
     )
     for message in messages:
         message.pop(REASONING_ITEMS, None)
@@ -778,8 +778,6 @@ def _chat_payload(
     if options.tool_choice is not None:
         payload["tool_choice"] = materialize_snapshot_value(options.tool_choice)
     payload.update(options.extra_payload)
-    if target.api == "openai" and "max_tokens" in payload:
-        payload["max_completion_tokens"] = payload.pop("max_tokens")
     return payload
 
 
@@ -853,22 +851,28 @@ def _responses_input(messages: list[dict[str, Any]], model: str) -> list[dict[st
 def _responses_payload(
     target: _AIModelTarget, route: AIRouteConfig, options: _RequestOptions
 ) -> dict[str, Any]:
-    """Responses 请求体。只有开了思考的模型走这个接口，它不接受 ``temperature`` 和 ``top_p``。
+    """Responses 请求体：思考档位 < 模型默认值 < 路由默认值 < 调用参数。
 
+    档位写了 ``none`` 就关闭思考，只有这时带 ``temperature`` 和 ``top_p``：思考开着的模型不接受这两项。
+    写了 ``on`` 或具体强度就按它请求。没写档位时不带 ``reasoning``，由上游按模型的默认处理，
+    关不掉思考的模型也能这样请求。
     推理项不存在上游（``store`` 关闭），所以让响应带回密文，下一次请求再原样送回去。
     """
 
     payload: dict[str, Any] = {
-        "model"    : target.model,
-        "input"    : _responses_input(materialize_snapshot_value(options.messages), target.model),
-        "store"    : False,
-        "include"  : ["reasoning.encrypted_content"],
-        "reasoning": {"effort": _effort(target.thinking)},
+        "model"  : target.model,
+        "input"  : _responses_input(materialize_snapshot_value(options.messages), target.model),
+        "store"  : False,
+        "include": ["reasoning.encrypted_content"],
     }
+    if target.thinking:
+        payload["reasoning"] = {"effort": _effort(target.thinking)}
     payload.update(target.request_defaults)
     payload.update(route.request_defaults)
-    if route.max_tokens is not None:
-        payload["max_output_tokens"] = route.max_tokens
+    sampling: dict[str, Any] = {"max_output_tokens": route.max_tokens}
+    if target.thinking == "none":
+        sampling.update(temperature=route.temperature, top_p=route.top_p)
+    payload.update({key: value for key, value in sampling.items() if value is not None})
     if options.tools:
         payload["tools"] = [
             _responses_tool(tool) for tool in materialize_snapshot_value(options.tools)
@@ -995,7 +999,7 @@ async def _request_target(
     elif options.texts is not None:
         url     = target.api_base + "/embeddings"
         payload = {"model": target.model, "input": options.texts, **options.extra_payload}
-    elif _uses_responses(target):
+    elif target.api == "openai":
         responses = True
         url       = target.api_base + "/responses"
         payload   = _responses_payload(target, route, options)

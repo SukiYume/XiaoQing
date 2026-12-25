@@ -480,12 +480,12 @@ If the disk is full or another process is using the log file, lines that cannot 
 All AI settings go in the top-level `ai` section of `config/config.json`, which has three parts:
 
 - `ai.providers` holds the API address and proxy for each model service.
-- `ai.models` gives short aliases to the models you use often, and says whether each one accepts images and whether it thinks by default. This part is optional.
+- `ai.models` gives short aliases to the models you use often, and says whether each one accepts images and which thinking level it uses by default. This part is optional.
 - `ai.routes` says which models each task tries, and in what order.
 
 Put a key for each provider in `config/secrets.json` under `ai.providers.<name>.api_key`. Restart the application to load file edits. The `ai` block is not checked at startup. Core checks it when a route is used, and a bad setting makes that call fail with a configuration error.
 
-Provider names, model aliases, and route names use letters, digits, underscores, periods, and hyphens, start with a letter or digit, and are at most 128 characters long. In this example, `chat`, `reasoning`, `vision`, `agent`, `triage`, and `embedding` are global routes, used by every plugin task with the same name. `pendo.parse` applies only to Pendo's `parse` task. The primary model of `agent`, `gpt-terra@medium`, thinks at the `medium` level, and `embedding` names its model directly.
+Provider names, model aliases, and route names use letters, digits, underscores, periods, and hyphens, start with a letter or digit, and are at most 128 characters long. In this example, `chat`, `reasoning`, `vision`, `agent`, `triage`, and `embedding` are global routes, used by every plugin task with the same name. `pendo.parse` applies only to Pendo's `parse` task. The alias `gpt-terra` sets `"thinking": "none"`, so routes such as `chat` and `triage` use it with thinking off. `agent` writes `gpt-terra@medium`, which overrides the alias and thinks at the `medium` level. `embedding` names its model directly.
 
 ```json
 {
@@ -496,7 +496,7 @@ Provider names, model aliases, and route names use letters, digits, underscores,
       "zhipu": {"api_base": "https://open.bigmodel.cn/api/paas/v4"}
     },
     "models": {
-      "gpt-terra": {"model": "openai/gpt-6.1-terra", "vision": true},
+      "gpt-terra": {"model": "openai/gpt-6.1-terra", "vision": true, "thinking": "none"},
       "deepseek-flash": "deepseek/deepseek-flash",
       "glm-5.2": "zhipu/glm-5.2@on"
     },
@@ -525,7 +525,7 @@ A provider is a service that hosts a model API. `ai.providers.<name>` accepts th
 
 When `api` is omitted, Core looks at the provider name first: a provider named `openai`, `deepseek`, or `zhipu` belongs to the family of the same name. If the name doesn't match, Core looks at the host in `api_base`: `openai.com`, `deepseek.com`, `bigmodel.cn`, and their subdomains map to `openai`, `deepseek`, and `zhipu`. Every other API is `openai_chat`, the generic OpenAI-compatible API. If you reach one of these services through your own gateway, set `api` to its family.
 
-Conversation requests go to `<api_base>/chat/completions` or `<api_base>/responses`, speech transcription goes to `<api_base>/audio/transcriptions`, and embedding requests go to `<api_base>/embeddings`.
+Conversation requests of the `openai` family go to `<api_base>/responses`, and those of the other families go to `<api_base>/chat/completions`. Speech transcription goes to `<api_base>/audio/transcriptions`, and embedding requests go to `<api_base>/embeddings`.
 
 ### Model
 
@@ -540,7 +540,7 @@ The value of `ai.models.<alias>` is a `<provider>/<upstream model name>` string,
 |---|---|---|
 | `model` | string | Required. `<provider>/<upstream model name>`, optionally ending in `@<thinking level>` |
 | `vision` | boolean | Defaults to `false`. Set it to `true` if the model accepts images |
-| `thinking` | boolean or thinking level | Off by default. `true` means `on` and `false` means `none` |
+| `thinking` | boolean or thinking level | Optional. `true` means `on` and `false` means `none` |
 | `request_defaults` | object | Extra fields sent with every request to this model, for parameters specific to the upstream API. Do not put `model`, `messages`, `stream`, `temperature`, `top_p`, `max_tokens`, `tools`, or `tool_choice` here |
 
 A `<provider>/<upstream model name>` written directly in a route accepts text only. To let a model read images, give it an alias with `"vision": true`. Speech transcription and embeddings have their own endpoints, so those routes can name the model directly, such as `"transcription": "openai/gpt-transcribe"`.
@@ -549,20 +549,24 @@ Define each upstream model only once. Each route picks its own level with `@<thi
 
 ### Thinking level
 
-A thinking level is written in one of six ways: `none` and `off` turn thinking off, `on` turns it on without choosing a strength, and `low`, `medium`, and `high` turn it on at that strength. A model's level can be set in three places, and Core uses the first one that is set: the `@<level>` at the end of the model reference in the route, the alias entry's `thinking`, and the `@<level>` at the end of the alias entry's `model`. If none of them is set, thinking is off.
+A thinking level is written in one of seven ways: `none` and `off` turn thinking off, `on` turns it on without choosing a strength, and `low`, `medium`, `high`, and `xhigh` turn it on at that strength. A model's level can be set in three places, and Core uses the first one that is set: the `@<level>` at the end of the model reference in the route, the alias entry's `thinking`, and the `@<level>` at the end of the alias entry's `model`. If none of them is set, the model has no level, and the table below shows what each API does then.
 
 Each API expresses thinking with different fields, and Core fills them in according to the provider's protocol family. Always write the output limit as `max_tokens` in routes. Core changes it to the family's field when it sends a request:
 
-| Protocol family | Thinking off | Thinking on | Output limit field |
-|---|---|---|---|
-| `openai` | `/chat/completions` with `"reasoning_effort": "none"` | `/responses` with `"reasoning": {"effort": "<level>"}`. `on` means `medium` | `max_completion_tokens` on `/chat/completions`, `max_output_tokens` on `/responses` |
-| `deepseek` | `/chat/completions` with `"thinking": {"type": "disabled"}` | `/chat/completions` with `"thinking": {"type": "enabled"}`, plus `"reasoning_effort": "<level>"` when the level is `low`, `medium`, or `high` | `max_tokens` |
-| `zhipu` | `/chat/completions` with `"thinking": {"type": "disabled"}` | `/chat/completions` with `"thinking": {"type": "enabled"}` | `max_tokens` |
-| `openai_chat` | `/chat/completions` with no thinking field | `/chat/completions` with `"reasoning_effort": "<level>"`. `on` means `medium` | `max_tokens` |
+| Protocol family | Request path | No level | `none`, `off` | `on` or a strength | Output limit field |
+|---|---|---|---|---|---|
+| `openai` | `/responses` | No `reasoning` field. The upstream service uses the model's default | `"reasoning": {"effort": "none"}` | `"reasoning": {"effort": "<strength>"}`. `on` means `medium` | `max_output_tokens` |
+| `deepseek` | `/chat/completions` | `"thinking": {"type": "disabled"}` | Same as no level | `"thinking": {"type": "enabled"}`, plus `"reasoning_effort": "<strength>"` for `low`, `medium`, and `high` | `max_tokens` |
+| `zhipu` | `/chat/completions` | `"thinking": {"type": "disabled"}` | Same as no level | `"thinking": {"type": "enabled"}` | `max_tokens` |
+| `openai_chat` | `/chat/completions` | No thinking field | Same as no level | `"reasoning_effort": "<strength>"`. `on` means `medium` | `max_tokens` |
 
-OpenAI's Chat Completions API does not accept a thinking level in a request that carries tools, so an `openai`-family model with thinking on uses the Responses API. Core converts the messages and tool definitions to the Responses format and converts the response back to the Chat Completions shape, so plugins read the text, tool calls, and usage from one structure. The Responses API does not accept `temperature` or `top_p`, so these two sampling settings have no effect there. A `response_format` in the request becomes `text.format` of the Responses API.
+For a request through the Responses API, Core converts the messages and tool definitions to the Responses format and converts the response back to the Chat Completions shape, so plugins read the text, tool calls, and usage from one structure. A `response_format` in the request becomes `text.format` of the Responses API.
 
-When Core builds a `/chat/completions` request, it starts with the thinking fields from the table, then adds the model's `request_defaults`, then the route's `request_defaults`. A later field replaces an earlier one with the same name. Core then uses the route's sampling settings and output limit. If a call provides its own values, Core uses those instead. A `/responses` request adds the two levels of `request_defaults` in the same order.
+An OpenAI model with thinking on does not accept `temperature` or `top_p`, so Core sends these two settings to an `openai`-family model only when its level is `none` or `off`. To make a route's sampling settings apply to an OpenAI model, give the model the level `none`, as `gpt-terra` has in the example. Some OpenAI models cannot turn thinking off, and the upstream service answers 400 when the level is `none`. Leave the level out for such a model, or use one from `low` to `xhigh`.
+
+The `deepseek` and `zhipu` families have no `xhigh` level. Using it there makes the call fail with a configuration error.
+
+When Core builds a request, it starts with the thinking fields from the table, then adds the model's `request_defaults`, then the route's `request_defaults`. A later field replaces an earlier one with the same name. Core then uses the route's sampling settings and output limit. If a call provides its own values, Core uses those instead.
 
 ### Plugin route
 
@@ -595,7 +599,7 @@ If a route is an object, you can use the fields below. For each value, Core firs
 | Field | Core default and range | Description |
 |---|---|---|
 | `models` | Required | One model reference, or a nonempty list of model references |
-| `temperature` | optional, `0..2` | Sampling temperature for this route |
+| `temperature` | optional, `0..2` | Sampling temperature for this route. An `openai`-family model receives it and `top_p` only when its thinking level is `none`. See [Thinking level](#thinking-level) |
 | `top_p` | optional, `0..1` | The cumulative probability limit for nucleus sampling |
 | `max_tokens` | optional, `1..1000000` | The output token limit |
 | `timeout_seconds` | `30`, `0.1..600` | How long one upstream request can take |
@@ -616,11 +620,11 @@ Plugins set their defaults in code with `declare_route_defaults`. The bundled pl
 | `xiaoqing_agent.agent` | Task execution | 0.2 / — | — | 180 / 900 | 3, starting at 2 s apart |
 | `xiaoqing_agent.triage` | Triage | 0.1 / — | — | 15 / 20 | 1 |
 | `xiaoqing_agent.vision` | `read_image` on local images | 0.2 / — | 800 | 20 / 60 | 1 |
-| `xiaoqing_life.reasoning` | Digest, research, wind-down, video segment summaries, and the write-up after watching | 0.6 / 0.9 | 2048 | 30 / 120 | 1 |
+| `xiaoqing_life.reasoning` | Digest, research, wind-down, video segment summaries, and the write-up after watching | 0.6 / 0.9 | 2048 | 30 / 120 | 1, after 1 s |
 | `xiaoqing_life.vision` | Meme image check, video screenshot descriptions | 0.2 / 0.9 | 800 | 20 / 60 | 1 |
-| `xiaoqing_life.transcription` | Video speech transcription | — / — | — | 45 / 100 | 1 |
-| `xiaoqing_memory.reasoning` | Nightly consolidation: notes, pages, verification | 0.3 / 0.9 | 3000 | 60 / 180 | 1 |
-| `pendo.parse` | Natural-language parsing | 0.3 / — | 1000 | 30 / 60 | 1 |
+| `xiaoqing_life.transcription` | Video speech transcription | — / — | — | 45 / 100 | 1, after 1 s |
+| `xiaoqing_memory.reasoning` | Nightly consolidation: notes, pages, verification | 0.3 / 0.9 | 3000 | 60 / 180 | 1, after 2 s |
+| `pendo.parse` | Natural-language parsing | 0.3 / — | 1000 | 30 / 60 | 1, after 1 s |
 | `xiaoai.plan` | Mi Home action planning | 0 / — | 1600 | 25 / 28 | 0 |
 | `ads_paper.summary` | Paper summaries | 0.7 / — | 1200 | 60 / 90 | 0 |
 

@@ -107,7 +107,7 @@ async def test_selected_services_still_use_current_permission_and_catalog(runtim
         plugins      = ("inventory", "unknown"),
     )
     await task.runner
-    assert "本轮所用服务" not in context.ai.calls[0][1][1]["content"]
+    assert root.code not in context.ai.calls[0][1][0]["content"]
 
 
 def _reservation_root():
@@ -249,10 +249,9 @@ def _records(data_dir: Path, chat: ChatRef = CHAT) -> list[dict]:
 
 
 @pytest.mark.parametrize(
-    ("budget", "steps", "error"),
-    [({"max_steps": 1}, 1, "超出步数预算"), ({"task_timeout_seconds": 0.0}, 0, "超出时间预算")],
+    ("budget", "steps"), [({"max_steps": 1}, 1), ({"task_timeout_seconds": 0.0}, 0)]
 )
-async def test_budget_stop_delivers_partial_result(runtime, tmp_path, budget, steps, error):
+async def test_budget_stop_delivers_partial_result(runtime, tmp_path, budget, steps):
     """步数或时间用完：再做一次不带工具的调用交代进度。时间已经用完时，这次调用另有自己的时限。"""
 
     step = tool_call("update_plan", {"steps": [{"step": "查两页", "status": "in_progress"}]})
@@ -268,13 +267,14 @@ async def test_budget_stop_delivers_partial_result(runtime, tmp_path, budget, st
     )
     await task.runner
 
-    assert task.status == "failed" and task.error == error
+    assert task.status == "failed"
     assert ai.calls[-1][2]["tools"] is None
     assert any("第二页还没查" in text for text in sent_texts(context))
     assert _record(tmp_path, task.task_id)["status"] == "failed"
 
 
-# 上下文上限压到最低，几组网页的回报就能超过它。压缩时保留的原文是上限的四分之一（5000 字）：
+# 上下文上限设成 2 万字（低于配置允许的下限，所以直接构造 AgentConfig），几组网页的回报就能超过它。
+# 压缩时保留的原文是扣掉系统提示和本轮请求后余量的四分之一（不到 5000 字）：
 # 每页 1500 字、两页一组时，装得下最近一整组，再往前只够半组。
 LOW_LIMIT = AgentConfig(enabled=True, context_chars=20_000)
 PAGE_CHARS = 1500

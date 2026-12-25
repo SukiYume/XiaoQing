@@ -69,7 +69,7 @@ class FakeAI:
             item = item(route, messages, kwargs)
             if asyncio.iscoroutine(item):
                 item = await item
-        return AICompletionResult(item, "fake", str(item["choices"][0].get("finish_reason") or ""))
+        return AICompletionResult(item, "fake", item["choices"][0]["finish_reason"])
 
 
 def agent_context(

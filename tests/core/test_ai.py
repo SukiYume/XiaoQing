@@ -277,18 +277,6 @@ async def test_image_input_follows_the_selected_model_capability(ai_settings, tm
     ("provider", "model", "sent", "absent"),
     [
         (
-            {"api": "openai"},
-            "primary-text",
-            {"reasoning_effort": "none", "max_completion_tokens": 512},
-            ("max_tokens", "thinking"),
-        ),
-        (
-            {"api_base": "https://api.openai.com/v1"},
-            "primary-text@off",
-            {"reasoning_effort": "none", "max_completion_tokens": 512},
-            ("max_tokens", "thinking"),
-        ),
-        (
             {"api": "deepseek"},
             "primary-text",
             {"thinking": {"type": "disabled"}, "max_tokens": 512},
@@ -313,21 +301,35 @@ async def test_image_input_follows_the_selected_model_capability(ai_settings, tm
             ("reasoning_effort",),
         ),
         (
+            {"api": "zhipu"},
+            "primary-text@none",
+            {"thinking": {"type": "disabled"}},
+            ("reasoning_effort",),
+        ),
+        (
             {"api_base": "https://open.bigmodel.cn/api/paas/v4"},
             "primary-text@medium",
             {"thinking": {"type": "enabled"}, "max_tokens": 512},
             ("reasoning_effort",),
         ),
         ({}, "primary-text", {"max_tokens": 512}, ("reasoning_effort", "thinking")),
+        ({}, "primary-text@off", {"max_tokens": 512}, ("reasoning_effort", "thinking")),
         ({}, "primary-text@low", {"reasoning_effort": "low"}, ("thinking",)),
         ({"api": "openai_chat"}, "primary-text@on", {"reasoning_effort": "medium"}, ("thinking",)),
+        (
+            {"api": "openai_chat"},
+            "primary-text@xhigh",
+            {"reasoning_effort": "xhigh"},
+            ("thinking",),
+        ),
     ],
 )
 async def test_protocol_family_decides_how_thinking_and_the_output_budget_are_sent(
     ai_settings, provider, model, sent, absent
 ):
-    """部署者只写思考档位；各家接口用哪个字段表达它、输出预算叫什么，由供应商的协议家族决定。
-    家族取自供应商的 ``api``，没写时按接口域名认，认不出的是通用兼容接口。"""
+    """部署者只写思考档位；Chat Completions 的各家接口用哪个字段表达它，由供应商的协议家族决定，
+    没写档位和写了 ``none`` 发出的请求相同。家族取自供应商的 ``api``，没写时按接口域名认，
+    认不出的是通用兼容接口。"""
 
     config, secrets = ai_settings
     config["ai"]["providers"]["primary"].update(provider)
@@ -570,6 +572,18 @@ def test_ai_route_names_the_model_or_provider_entry_that_is_wrong(
         )
 
 
+@pytest.mark.parametrize("api", ["deepseek", "zhipu"])
+def test_deepseek_and_zhipu_have_no_xhigh_thinking_level(ai_settings, api):
+    config, secrets = ai_settings
+    config["ai"]["providers"]["primary"]["api"]   = api
+    config["ai"]["routes"]["demo.chat"]["models"] = "primary-text@xhigh"
+
+    with pytest.raises(AIConfigError, match="primary-text@xhigh"):
+        list_configured_models(
+            config=config, secrets=secrets, plugin_name="demo", route_name="chat"
+        )
+
+
 def test_ai_route_omits_provider_without_credentials(ai_settings):
     config, secrets = ai_settings
     del secrets["ai"]["providers"]["primary"]["api_key"]
@@ -689,8 +703,8 @@ def _responses_reply(*output: dict[str, Any], incomplete: str = "") -> dict[str,
     }
 
 
-def _thinking_openai(config: dict[str, Any]) -> None:
-    """primary 换成 OpenAI 协议，demo.chat 只用它开了思考的模型。"""
+def _openai_primary(config: dict[str, Any]) -> None:
+    """primary 换成 OpenAI 协议，demo.chat 只用它的一个模型，思考档位 medium。"""
 
     config["ai"]["providers"]["primary"]["api"] = "openai"
     config["ai"]["models"]["primary-text"]      = "primary/primary-model"
@@ -702,12 +716,61 @@ def _thinking_openai(config: dict[str, Any]) -> None:
     }
 
 
-async def test_openai_model_with_thinking_is_called_through_responses(ai_settings):
-    """OpenAI 的模型开思考时走 Responses：请求换成它的形状，响应读起来和 Chat Completions 一样。
+@pytest.mark.parametrize(
+    ("provider", "entry", "model", "reasoning", "sampled"),
+    [
+        ({"api": "openai"}, {}, "primary-text@none", {"effort": "none"}, True),
+        (
+            {"api_base": "https://api.openai.com/v1"},
+            {"thinking": False},
+            "primary-text",
+            {"effort": "none"},
+            True,
+        ),
+        ({"api": "openai"}, {}, "primary-text", None, False),
+        (
+            {"api": "openai"},
+            {"thinking": "none"},
+            "primary-text@medium",
+            {"effort": "medium"},
+            False,
+        ),
+        ({"api": "openai"}, {}, "primary-text@on", {"effort": "medium"}, False),
+        ({"api": "openai"}, {}, "primary-text@xhigh", {"effort": "xhigh"}, False),
+    ],
+)
+async def test_openai_thinking_level_decides_the_reasoning_field_and_sampling(
+    ai_settings, provider, entry, model, reasoning, sampled
+):
+    """``openai`` 家族的模型都走 Responses。写了 ``none`` 才关闭思考并带采样参数；写了档位按档位请求，
+    route 里的档位盖过简称的；没写档位时不带 ``reasoning``，由上游按模型默认处理。"""
+
+    config, secrets = ai_settings
+    config["ai"]["providers"]["primary"].update(provider)
+    config["ai"]["models"]["primary-text"].update(entry)
+    config["ai"]["routes"]["demo.chat"]["models"] = model
+    session                                       = json_session(
+        _responses_reply({"type": "message", "content": [{"type": "output_text", "text": "ok"}]})
+    )
+
+    await _chat(session, config, secrets, max_tokens=512, top_p=0.9)
+
+    _method, url, kwargs = session.requests[0]
+    payload = kwargs["json"]
+    assert url.endswith("/responses")
+    assert payload.get("reasoning") == reasoning
+    assert (payload.get("temperature"), payload.get("top_p")) == (
+        (0.4, 0.9) if sampled else (None, None)
+    )
+    assert payload["max_output_tokens"] == 512
+
+
+async def test_openai_model_is_called_through_responses(ai_settings):
+    """OpenAI 的模型走 Responses：请求换成它的形状，响应读起来和 Chat Completions 一样。
     同一个模型此前的推理项原样带回，别的模型留下的不带；几十万字的密文照常解析。"""
 
     config, secrets = ai_settings
-    _thinking_openai(config)
+    _openai_primary(config)
     earlier  = _reasoning("rs_0")
     messages = [
         {"role": "system", "content": "按步骤办事"},
@@ -821,7 +884,7 @@ async def test_responses_output_cut_short_keeps_what_arrived_and_says_why(
     """输出撞到长度上限时结束原因是 length，和 Chat Completions 一样，调用方按同一套办法处理半截输出。"""
 
     config, secrets = ai_settings
-    _thinking_openai(config)
+    _openai_primary(config)
     half = {
         "type"     : "function_call",
         "call_id"  : "call_1",
@@ -850,7 +913,7 @@ async def test_responses_reply_without_text_or_calls_is_a_failed_request(
     ai_settings, data, category
 ):
     config, secrets = ai_settings
-    _thinking_openai(config)
+    _openai_primary(config)
 
     with pytest.raises(AIRequestError) as captured:
         await _chat(json_session(data), config, secrets)
@@ -865,11 +928,11 @@ async def test_responses_reply_without_text_or_calls_is_a_failed_request(
 async def test_falling_back_from_responses_to_chat_completions_keeps_the_history_acceptable(
     ai_settings, backup, prior_reasoning, padded
 ):
-    """OpenAI 开思考的模型做过几步后换到 Chat Completions 的模型：推理项不发过去。备用模型开了思考，
+    """OpenAI 的模型做过几步后换到 Chat Completions 的模型：推理项不发过去。备用模型开了思考，
     或历史里已有 ``reasoning_content`` 时，带工具调用却没有这个键的模型消息补一个空的。"""
 
     config, secrets = ai_settings
-    _thinking_openai(config)
+    _openai_primary(config)
     config["ai"]["providers"]["backup"]["api"]    = "deepseek"
     config["ai"]["routes"]["demo.chat"]["models"] = ["primary-text@medium", backup]
     item                                          = _reasoning("rs_1")

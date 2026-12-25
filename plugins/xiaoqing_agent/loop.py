@@ -101,14 +101,6 @@ def _message_content(message: dict[str, Any]) -> str:
     return ""
 
 
-def response_message(response: dict[str, Any]) -> dict[str, Any]:
-    choices = response.get("choices")
-    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-        return {}
-    message = choices[0].get("message")
-    return message if isinstance(message, dict) else {}
-
-
 def parse_tool_calls(message: dict[str, Any]) -> list[ToolCall]:
     """只接收结构完整的调用；缺失或重复的 ID 用稳定序号补齐。"""
 
@@ -225,7 +217,7 @@ async def complete(
             reasoning_tokens=(usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
         )
     )
-    return response_message(result.response), result.finish_reason
+    return result.response["choices"][0]["message"], result.finish_reason
 
 
 def _split_point(messages: list[dict[str, Any]], keep_chars: int) -> int:

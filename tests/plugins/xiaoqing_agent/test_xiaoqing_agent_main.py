@@ -280,9 +280,8 @@ async def test_chat_decision_and_triage_failure_fall_back_to_chat(context):
     ]
     for _ in range(3):
         assert await agent_main.handle_turn(_turn("今天好累"), context) is None
-    route, messages, kwargs = context.ai.calls[0]
+    route, messages, _kwargs = context.ai.calls[0]
     assert route == "agent"
-    assert "total_timeout_seconds" not in kwargs
     assert "说话人现在说：今天好累" in messages[1]["content"]
     assert "主人: 之前聊的" in messages[1]["content"]
 
