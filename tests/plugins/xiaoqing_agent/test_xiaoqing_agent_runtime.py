@@ -354,12 +354,14 @@ def _page_groups() -> list[dict]:
 
 
 def _page_runner(seen: Callable[[str], object] = str) -> AsyncMock:
-    """每条命令回 ``PAGE_CHARS`` 字的正文，开头写着是哪条命令；执行前先把命令交给 ``seen``。"""
+    """每条命令回 ``PAGE_CHARS`` 字的正文（甲1 更长，用来核对写摘要时截留头尾），开头和结尾都写明是哪条命令。"""
 
     def run(command, **_kwargs):
         seen(command)
+        length = 2600 if command == "/page 甲1" else PAGE_CHARS
+        body   = f"{command} 的正文：" + "页" * length + f"（{command} 完）"
         return DeliverySegments(
-            [{"type": "text", "data": {"text": f"{command} 的正文：" + "页" * PAGE_CHARS}}],
+            [{"type": "text", "data": {"text": body}}],
             outcome=CommandOutcome("completed"),
         )
 
@@ -415,17 +417,28 @@ async def test_a_long_context_gives_way_to_a_summary_without_splitting_calls_fro
         if command == "/page 乙2":
             runtime.add_note(CHAT, "", changed, ADMIN)
 
-    steps  = [*_page_groups(), ai_response("都看完了")]
-    ai     = _worker(steps, summary)
+    first = {
+        **_pages("甲1", "甲2"),
+        REASONING_ITEMS: {"model": "m", "items": [{"encrypted_content": "密" * 5000}]},
+    }
+    first["choices"][0]["message"][REASONING_ITEMS] = first.pop(REASONING_ITEMS)
+    steps = [first, *_page_groups()[1:], ai_response("都看完了")]
+    ai = _worker(steps, summary)
     runner = _page_runner(change_midway)
     context = agent_context(tmp_path, catalog=(_page_root(),), command_runner=runner, ai=ai)
     task = _read_pages(runtime, context, "把这几组网页都看一遍，找出错字")
     await task.runner
     assert task.status == "done" and task.steps == len(steps)
 
-    # 只压缩了一次，写摘要的那次调用不带工具；紧接着的请求就是压缩后的上下文。
+    # 只压缩了一次，写摘要的那次调用用纯文本记录，不带执行系统提示、推理密文、原图和过长的中间输出。
     (at,) = [index for index, call in enumerate(ai.calls) if call[2]["tools"] is None]
     system, turn = ai.calls[0][1]
+    summary_messages, summary_kwargs = ai.calls[at][1], ai.calls[at][2]
+    assert [item["role"] for item in summary_messages] == ["system", "user"]
+    assert summary_messages[0] != system and summary_kwargs["adapt_messages"] is None
+    serialized = summary_messages[1]["content"]
+    assert "/page 甲1 的正文：" in serialized and "（/page 甲1 完）" in serialized
+    assert "页" * 2000 not in serialized and "密" * 10 not in str(summary_messages)
     kept    = ai.calls[at + 1][1]
     results = [item["content"] for item in kept if item["role"] == "tool"]
     assert kept[:2] == [system, turn] and _unpaired(kept) == []
@@ -433,7 +446,8 @@ async def test_a_long_context_gives_way_to_a_summary_without_splitting_calls_fro
     assert results and all(len(text) > PAGE_CHARS for text in results)
     record = (tmp_path / "transcripts" / f"{task.task_id}.json").read_text(encoding="utf-8")
     assert all(f"/page {group}{side} 的正文" in record for group in GROUPS for side in "12")
-    assert changed in str(ai.calls[at][1]) and kept[2]["role"] == "user"
+    assert "页" * 2600 in record
+    assert changed in serialized and kept[2]["role"] == "user"
     if isinstance(summary, str):
         assert [index for index, item in enumerate(kept) if summary in str(item["content"])] == [2]
         assert summary not in record

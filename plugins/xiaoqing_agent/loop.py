@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,7 @@ from core.sdk.ai import REASONING_ITEMS, AIError, AIRequestError
 from core.shared.log import LogEvent
 
 from .tasks import AgentTask, Outcome
-from .tools import Tool, ToolEnv, execute_tool, settled_status
+from .tools import Tool, ToolEnv, execute_tool, settled_status, truncate
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +34,9 @@ _MAX_OVERFLOW_RECOVERIES = 2
 WRAP_UP_SECONDS = 90.0
 # 进度摘要没写出来时，移出上下文的每条发起人一侧的消息留下开头这么多字，放得下一份完整的旧摘要。
 _KEPT_MESSAGE_CHARS = 4000
+# 写进度摘要时，每条发起人或助手正文、每条工具参数或工具回报各自保留头尾这么多字。
+_SUMMARY_TEXT_CHARS = 8000
+_SUMMARY_TOOL_CHARS = 2000
 # 被截断的调用留在上下文里时，参数只留开头这么多字，够模型认出当时在写什么。
 _TRUNCATED_PREVIEW_CHARS = 200
 _WRAP_UP_PROMPT          = (
@@ -50,15 +54,16 @@ _TRUNCATED_CALL = (
 # 被截断的是写文件的调用时，接在回报后面。
 _TRUNCATED_WRITE_HINT = "长文件先用 write_file 写开头一段，再用 edit_file 一段段接上。"
 _SUMMARY_PROMPT       = (
-    "（系统提示）上面这段对话即将移出上下文。不要调用工具，也不要对发起人说话，只写一份接着干活用的"
-    "进度摘要；上面已有更早的进度摘要时，把它并进来一起更新。依次写清：\n"
+    "把给出的这段即将移出上下文的办事对话整理成一份接着干活用的进度摘要。"
+    "不要顺着对话继续回答发起人，只输出摘要正文；对话里已有更早的进度摘要时，把它并进来一起更新。"
+    "依次写清：\n"
     "1. 发起人的目标和中途补充的要求，按提出的先后写，关键约束照抄原话；"
     "后来的要求改掉了先前的，写明现在以哪一条为准\n"
     "2. 已查明的事实和关键位置：文件路径、行号、函数名、ID，用过的命令和参数写法\n"
     "3. 已修改或产出的文件，各自改了什么\n"
     "4. 失败过的尝试和原因\n"
     "5. 当前进度和下一步待办\n"
-    "只写上面出现过的内容；密钥、令牌等凭据的值不写。2000 字以内。"
+    "只写对话里出现过的内容；密钥、令牌等凭据的值不写。2000 字以内。"
 )
 _CHECKPOINT_PREFIX = (
     "（系统提示）更早的对话已移出上下文，下面是当时写下的进度摘要，接着它继续。\n\n"
@@ -175,7 +180,11 @@ def _append(
 
 
 async def complete(
-    env: ToolEnv, messages: list[dict[str, Any]], tools: dict[str, Tool] | None
+    env: ToolEnv,
+    messages: list[dict[str, Any]],
+    tools: dict[str, Tool] | None,
+    *,
+    adapt: bool = True,
 ) -> tuple[dict[str, Any], str]:
     """一次 agent 模型调用，返回模型的消息和结束原因；次数与耗时记在 ``env`` 上。
 
@@ -194,7 +203,7 @@ async def complete(
                 messages,
                 tools          = [tool.schema() for tool in tools.values()] if tools else None,
                 tool_choice    = "auto" if tools else None,
-                adapt_messages = env.adapt_messages,
+                adapt_messages = env.adapt_messages if adapt else None,
                 pinned_model   = env.pinned_model,
             )
     except TimeoutError as exc:
@@ -239,16 +248,39 @@ def _split_point(messages: list[dict[str, Any]], keep_chars: int) -> int:
     return cut
 
 
+def _serialize_for_summary(messages: Sequence[dict[str, Any]]) -> str:
+    """把待压缩的一段消息压成纯文本记录：去掉推理内容和附图，过长的工具参数和回报只留头尾。"""
+
+    blocks: list[str] = []
+    for message in messages:
+        role = message.get("role")
+        text = _message_content(message).strip()
+        if role == "user" and text:
+            blocks.append(f"[发起人]:\n{truncate(text, _SUMMARY_TEXT_CHARS)}")
+        elif role == "assistant":
+            if text:
+                blocks.append(f"[助手]:\n{truncate(text, _SUMMARY_TEXT_CHARS)}")
+            for call in message.get("tool_calls") or ():
+                function = call["function"]
+                args     = truncate(str(function["arguments"]), _SUMMARY_TOOL_CHARS)
+                blocks.append(f"[调用工具 {function['name']}]: {args}")
+        elif role == "tool":
+            label  = f" {name}" if (name := message.get("name")) else ""
+            output = truncate(str(message.get("content") or "").strip(), _SUMMARY_TOOL_CHARS)
+            blocks.append(f"[工具结果{label}]:\n{output}")
+    return "\n\n".join(blocks)
+
+
 async def _compact(
     env: ToolEnv, messages: list[dict[str, Any]], turn: dict[str, Any], keep_chars: int
 ) -> bool:
     """把较早的对话换成一份进度摘要，保留最近 ``keep_chars`` 字的原文；没有可移出的历史时返回 False。
 
-    摘要由一次不带工具的模型调用写出，移出的那段里已有更早的摘要时一并交给它更新。本轮请求 ``turn``
-    始终留在上下文里（附图也按这个对象找它）：它落在移出的那段时排在摘要前面，摘要里它之后的进展和
-    补充要求才不会跑到它前头。摘要没写出来时任务照常继续，摘要的位置只留那段里发起人一侧的消息。
-    中途查到的命令说明随那段对话移出，这些服务回到“先看说明再写入”。这里只替换 ``messages``
-    里的元素，不改消息本身：它们和执行记录、办事会话里的是同一批对象。
+    移出的那段先压成纯文本（不带人设系统提示、推理密文和原图，长工具参数与回报只留头尾），再由一次不带工具的
+    模型调用写出摘要；已有更早的摘要时一并交给它更新。本轮请求 ``turn`` 始终留在上下文里（附图也按这个对象
+    找它）：它落在移出的那段时排在摘要前面，摘要里它之后的进展和补充要求才不会跑到它前头。摘要没写出来时
+    任务照常继续，摘要的位置只留那段里发起人一侧的消息。中途查到的命令说明随那段对话移出，这些服务回到
+    “先看说明再写入”。这里只替换 ``messages`` 里的元素，不改消息本身：它们和执行记录、办事会话里的是同一批对象。
     """
 
     cut    = _split_point(messages, keep_chars)
@@ -264,7 +296,13 @@ async def _compact(
     failure       = None
     try:
         reply, _ = await complete(
-            env, [messages[0], *head, {"role": "user", "content": _SUMMARY_PROMPT}], None
+            env,
+            [
+                {"role": "system", "content": _SUMMARY_PROMPT},
+                {"role": "user", "content": _serialize_for_summary(head)},
+            ],
+            None,
+            adapt=False,
         )
         summary = _message_content(reply).strip()
     except (AIError, RuntimeError) as exc:

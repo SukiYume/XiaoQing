@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xiaoqing"
-version = "7.3.0"
+version = "7.3.1"
 description = "基于 Python asyncio 的多通道机器人框架，支持插件、跨端身份和长期记忆"
 readme = "README.md"
 license = "MIT"
