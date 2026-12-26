@@ -18,25 +18,29 @@ from core.sdk.persona import PersonaCard
 from core.sdk.plugin_base import resolve_bot_name
 from core.sdk.router import CommandCatalogNode, command_access
 
+from .skills import OWN_SKILLS_DIR
 from .tasks import AgentTask, Unattended, describe_record, record_initiator
 
 # Agent 每轮读取当前阶段的执行规则。
 _PROMPT_DIR = Path(__file__).resolve().parent
 
-# Bot 管理员的任务可以执行代码、读写本机文件，和 /shell 同权限。
+# 能用本机工具（执行代码、读写本机文件，和 /shell 同权限）的任务看到的运行环境和做法。
 _LOCAL_ENVIRONMENT = """- 系统：{os_name}；Python {py_version}（{python}）。本机系统时区可能不同，代码里取当前时间请用 zoneinfo.ZoneInfo("{timezone}")
 - Shell：{shell}
 - 工作目录：{workspace}（这个会话专用，文件会一直保留，之后的任务可以接着用）
 - 每轮请求里会给出这次的产出目录"""
 
-_LOCAL_METHOD = """产出和中间文件写在本会话工作目录里。其他会话的工作目录和聊天记录，发起人要你去看时才看。
+_LOCAL_METHOD = """产出和中间文件写在本会话工作目录里，在别的项目目录干活时也一样，不往项目里建临时目录。其他会话的工作目录和聊天记录，发起人要你去看时才看。
+在发起人指定的项目目录里动手前，先看这个目录和它的仓库根目录有没有 AGENTS.md 或 CLAUDE.md，有就用 read_file 读，照里面的环境、测试和风格要求做。
 计算和数据处理使用工具实际运行；图片内容使用 read_image 获取。
 当前软件环境保持原样，安装或升级依赖需要发起人明确提出。"""
 
 _COMMANDS_ONLY_ENVIRONMENT = """- 你能用的是 XiaoQing 现成功能，命令按发起人本人的身份执行。
-- 你跑不了代码，也用不了本机文件、SSH 和 Codex。"""
+- 你跑不了代码，也用不了本机文件；SSH 和 Codex 只有工具表里列着时才能用。"""
 
-_COMMAND_HINT = "XiaoQing 现成功能：\n{capabilities}"
+_COMMAND_HINT = "XiaoQing 现成功能（只列入口和用途）：\n{capabilities}"
+_SKILL_HINT   = """技能（和这件事对得上时，先用 read_file 读它的 SKILL.md 再动手，同目录的 references/ 和 scripts/ 按里面的指引取用）：
+{skills}"""
 # 代码所在的目录：这个文件在 <代码目录>/plugins/xiaoqing_agent/ 下。
 _CODE_ROOT             = Path(__file__).resolve().parents[2]
 _CAPABILITY_HELP_CHARS = 120
@@ -67,6 +71,7 @@ def self_description(context: PluginContextProtocol) -> str:
     return _read_stage_prompt("自述").format(
         version       = VERSION,
         code          = _CODE_ROOT,
+        skills        = Path(context.data_dir) / OWN_SKILLS_DIR,
         documentation = f"- 源码版的插件开发指南位于 {guide}。" if guide.is_file() else "",
         config        = run_root / "config" / "config.json",
         data          = Path(context.data_dir).parent,
@@ -101,27 +106,19 @@ def command_allowed(node: CommandCatalogNode, principal: PluginPrincipal) -> boo
     return command_access(node, principal) in {None, "context"}
 
 
-def capability_summary(
-    roots: Sequence[CommandCatalogNode],
-    principal: PluginPrincipal,
-    *,
-    for_triage: bool = False,
-) -> str:
-    """列出各顶层入口的用法与用途，让判断与执行知道 XiaoQing 能做什么。
+def capability_summary(roots: Sequence[CommandCatalogNode], principal: PluginPrincipal) -> str:
+    """每个顶层入口一行：用法、说明的第一句和所属服务，让判断与执行知道 XiaoQing 能做什么。
 
-    这个人用不了的功能只显示用途和用不了，便于准确识别请求；执行仍由 Core 校验。
+    这个人用不了的功能也列出并标明用不了，便于准确识别请求；执行仍由 Core 校验。
     """
 
     lines: list[str] = []
     for root in roots:
         if not root.list_in_agent:
             continue
-        allowed   = command_allowed(root, principal)
-        help_text = root.help_text.strip()
-        if for_triage or not allowed:
-            help_text = help_text.split("。", 1)[0]
-        scope = "（仅私聊）" if root.contexts == ("private",) else ""
-        if not allowed:
+        help_text = root.help_text.strip().split("。", 1)[0]
+        scope     = "（仅私聊）" if root.contexts == ("private",) else ""
+        if not command_allowed(root, principal):
             scope += "（群管理员才能用）" if root.permission == "group_admin" else "（你用不了）"
         usage   = root.usage.strip()
         command = usage if usage.startswith("/") else f"/{root.name}"
@@ -252,12 +249,14 @@ def build_system_message(
     bot_name: str,
     sender: str,
     task: AgentTask,
+    local: bool,
     timezone: str,
     scene: str,
     python: str,
     shell: str,
     workspace: str,
     capabilities: str        = "",
+    skills: str              = "",
     contracts: Sequence[str] = (),
     memory: str              = "",
     self_text: str           = "",
@@ -265,15 +264,17 @@ def build_system_message(
     """执行阶段的系统提示：身份、环境、原则、记忆和人设。配置稳定时保持相同前缀。
 
     ``memory`` 是开会话时从统一记忆取的记忆：关于发起人的事，在群里办事时还有这个群大家一起在做
-    的事；会话内不变。``self_text`` 是
-    Bot 管理员办事时给的自述（``self_description``），接在运行环境后面。
+    的事；会话内不变。``local`` 是这个任务能不能用本机工具：解释器、Shell、工作目录和本机上的做法只在
+    能用时写进去；``self_text``（``self_description`` 的自述，接在运行环境后面）和 ``skills``
+    （``skills.skill_index`` 的索引）写着本机路径，也只在这时给。
     """
 
     extra = [_COMMAND_HINT.format(capabilities=capabilities or "（用 xiaoqing_commands 查看）")]
+    if skills:
+        extra.append(_SKILL_HINT.format(skills=skills))
     if contracts:
         extra.append("当前服务的命令说明（可直接执行）：\n" + "\n\n".join(contracts))
-    if task.admin:
-        requester   = f"Bot 管理员{sender}"
+    if local:
         environment = _LOCAL_ENVIRONMENT.format(
             os_name    = f"{platform.system()} {platform.release()}",
             py_version = sys.version.split()[0],
@@ -286,12 +287,11 @@ def build_system_message(
             environment += "\n\n" + self_text.strip()
         method = _LOCAL_METHOD
     else:
-        requester   = sender or "一位用户"
         environment = _COMMANDS_ONLY_ENVIRONMENT
         method      = ""
     system = _read_stage_prompt("执行").format(
         bot         = bot_name,
-        requester   = requester,
+        requester   = f"Bot 管理员{sender}" if task.admin else sender or "一位用户",
         scene       = scene,
         environment = environment,
         method      = method,
@@ -335,6 +335,7 @@ def _unattended_section(unattended: Unattended, timezone: str, private: bool) ->
 def build_turn_message(
     *,
     task: AgentTask,
+    local: bool,
     now: str,
     timezone: str,
     out_dir: str,
@@ -349,6 +350,7 @@ def build_turn_message(
 
     ``since`` 是上一轮结束的时刻。聊天包含这之后的消息和发起人引用的那条。
     ``recent`` 在新会话里提供近期任务。``image_refs`` 是本轮附图在 read_image 里的编号。
+    产出目录、附图的本机路径和图片链接只给能用本机工具的任务（``local``）。
     ``pending`` 是 ``approvals.pending_block``：他这句话已经决定了的待批准项的回报和还在等他的；
     定时任务到点的一轮另有一节说明没人在场。
     """
@@ -373,9 +375,10 @@ def build_turn_message(
         sections.append("最近聊天（标着（本人）的是发起人说的）：\n" + "\n".join(chat_lines[-12:]))
     if recent:
         sections.append(
-            "这个会话最近的任务：\n" + "\n".join(describe_record(item) for item in recent)
+            "这个会话最近的任务：\n"
+            + "\n".join(describe_record(item, show_paths=local) for item in recent)
         )
-    if task.admin:
+    if local:
         sections.append(f"这次的产出放在：{out_dir}")
         if task.image_files:
             sections.append(

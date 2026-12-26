@@ -35,8 +35,8 @@ from .config import (
     MAX_OUTPUT_LENGTH,
 )
 
-# agent 一次性命令的输出预算；调用方会再按自己的上下文预算截断。
-SERVICE_OUTPUT_CHARS = 32_000
+# agent 一次性命令最多带回这么多字的输出；调用方存下全文，只把头尾交给模型。
+SERVICE_OUTPUT_CHARS = 2_000_000
 
 # 连接每个阶段的上限；建立代理通道时也按它等待。
 _DIAL_TIMEOUTS = {

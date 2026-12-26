@@ -1,6 +1,6 @@
 # XiaoQing Agent 架构
 
-`xiaoqing_agent` 在插件层替发起人办事：聊天插件把明确叫小青的话交过来，它先判断是不是要办事，再让执行模型调用工具，把结果交回聊天或主动发出。本文写给要读或修改代码的人，说明模块分工、当轮回复和后台任务怎么衔接、长任务的上下文怎么压缩，以及待批准项怎么核对。配置、命令、权限、工具、数据文件和日志见 [README](README.md)。
+`xiaoqing_agent` 在插件层替发起人办事：聊天插件把明确叫小青的话交过来，它先判断是不是要办事，再让执行模型调用工具，把结果交回聊天或主动发出。本文写给要读或修改代码的人，说明模块分工、当轮回复和后台任务怎么衔接、长任务的上下文怎么压缩、办事会话怎么存、后台进程怎么回收，以及待批准项怎么核对。配置、命令、权限、工具、数据文件和日志见 [README](README.md)。
 
 文中路径除非写全，都相对 `plugins/xiaoqing_agent/`。
 
@@ -17,10 +17,11 @@ flowchart TD
     MAIN --> RT["runtime.py\n名额 / 交付 / 关闭"]
     RT --> LOOP["loop.py\n模型与工具循环"]
     RT --> MEM["memory.py\nmemory.recall / record"]
+    RT --> SK["skills.py\n技能索引"]
     RT -->|"companion.offer"| COMP
     LOOP --> TOOLS["tools.py"]
     TOOLS --> CR["command_runner\nCore 命令执行"]
-    TOOLS --> LT["local_tools\nprocess_tree"]
+    TOOLS --> LT["local_tools\nprocesses.py / process_tree"]
     TOOLS --> SSH["qingssh\nagent_command"]
     TOOLS --> CDX["codex\nagent_task"]
     TOOLS --> HIS["chat.history"]
@@ -31,15 +32,17 @@ flowchart TD
 |---|---|
 | `main.py` | 插件入口和 `/agent` 命令。提供的服务见 [README 的服务和能力](README.md#服务和能力)（`agent.handle_turn` 把判断和执行分两步，判断时聊天侧可同时生成回复）；另有重置范围时的 `forget` 和换主账号时的 `migrate_owner` |
 | `triage.py` | 用 `triage` 路由判断这句话是闲聊、新任务、问进度、停止还是补充要求；另一次调用只按发起人的原话读出他对待批准项的回答，并逐条核对 |
-| `prompts.py` | 从同目录的 `agent.md` 读取判断、执行、批准和自述四段规则，加入当前人设、环境和上下文；给 Bot 管理员的任务填好自述里的路径；按发起人权限提供命令清单，用不了的入口标“（你用不了）”或“（群管理员才能用）” |
-| `runtime.py` | 登记任务和名额（管理员、其他人分开），在后台执行，当轮回复或主动发结果（主动发出的话先经 `chat.finish_text` 收尾），记录送达情况，补发结果，停止任务和关闭时收尾；执行过参数带凭据的命令时在写记录前隐去参数值；换主账号时合并数据 |
+| `prompts.py` | 从同目录的 `agent.md` 读取判断、执行、批准和自述四段规则，加入当前人设、环境、技能索引和上下文；填好自述里的路径；生成判断和执行共用的功能总表（`capability_summary`，每个顶层入口一行，只取说明的第一句），用不了的入口标“（你用不了）”或“（群管理员才能用）” |
+| `runtime.py` | 登记任务和名额（管理员、其他人分开），在后台执行，当轮回复或主动发结果（主动发出的话先经 `chat.finish_text` 收尾），记录送达情况，补发结果，停止任务和关闭时收尾；本机路径（运行环境、产出目录、自述和技能索引）只写进 Core 签发了 `local_tools` 的任务；执行过参数带凭据的命令时在写记录前隐去参数值；换主账号时合并数据 |
 | `loop.py` | 执行循环：模型选工具，程序执行；处理运行中的补充要求、步数和时间上限，把过长的上下文压成进度摘要，从上下文超限和输出截断里恢复，并记录完整过程 |
-| `tools.py` | 定义和执行工具。工具表按发起人能力生成，本机工具每次调用前向 Core 复核 |
+| `tools.py` | 定义和执行工具。工具表按发起人能力生成，本机工具每次调用前向 Core 复核；命令输出超过上限时，`_preview` 截出头尾交给模型，全文存进工作目录的 `.xiaoqing/outputs/` |
+| `processes.py` | 一个任务的后台进程：启动、把输出写进日志、整棵进程树回收，见[后台进程](#后台进程) |
+| `skills.py` | 扫描自有和共用的技能目录，读出每份 `SKILL.md` 的 frontmatter，排成系统提示里的索引 |
 | `shells.py` | 选出跑命令用的 shell（按配置，或 Windows 优先 Git Bash、退回 PowerShell）。命令执行、进程树回收和输出上限使用 Core 的 `core.shared.process_tree`，和 `/shell` 是同一套 |
 | `delivery.py` | 将文字与图片合并发送，语音、视频单独发送，其他文件上传。逐项结算附件回执，返回整次交付的送达状态 |
 | `receipts.py` | 保存命令带回的发送回执，根据附件的实际发送结果提交；没发出或任务结束时释放占用 |
 | `tasks.py` | 任务数据、聊天会话与发起人身份，以及按会话保存的任务记录和执行记录 |
-| `sessions.py` | 保存每位发起人在每个会话里的连续办事消息；隔久了从头开始，轮数超限时从最早一轮开始丢；一轮结束时补齐消息结构，压缩过的一轮接替更早各轮的消息 |
+| `sessions.py` | 保存每位发起人在每个会话里的连续办事消息；隔久了从头开始，轮数超限时从最早一轮开始丢；撤回最近几轮，记住固定的模型；一轮结束时补齐消息结构，压缩过的一轮接替更早各轮的消息，见[办事会话文件](#办事会话文件) |
 | `memory.py` | 开新会话时从统一记忆取得发起人的记忆并给取到的笔记记一次使用，办完后写一条办事经过；让记忆隐去一个会话里的凭据 |
 | `schedules.py` | 定时任务的四个工具，私聊和群里都能用；把时间和重复方式转换成 Core 日程表的触发方式，并写出每条的一行说明 |
 | `approvals.py` | 保存没人在场时的待批准项和免问清单；判断哪些调用能直接执行、每条能免掉什么，记下和取走待批准项，生成发给发起人的说明 |
@@ -99,6 +102,29 @@ flowchart TD
 
 ---
 
+## 办事会话文件
+
+`SessionStore` 给每个（会话, 发起人）存一份 JSON：`session_id`、`revision`、`updated_at`、`system`、`memory`、`model` 和各轮 `turns`，读改写都持有路径锁。会话用过的服务由 `Session.plugins` 从留着的各轮推出，不单独存。
+
+- **接上或新开**：`load` 只给出还能接着用的会话，也就是有轮次或固定了模型，并且 `updated_at` 距今不到 `session_idle_minutes`。`runtime._prepare` 只给还没有轮次的会话取记忆和最近任务摘要；已经有轮次的会话，近期聊天只带上一轮结束以后的。
+- **写回**：任务结束时，`append` 在两种情况下追加这一轮：文件里还是同一个 `session_id`，或者文件的 `revision` 和任务开始时一样。追加、撤回和清空都让 `revision` 加一。`/agent new` 写入一个 `revision` 更大的“已清空”标记，清空前就在跑的任务因此不会把旧会话写回来。
+- **固定模型**：`pin_model` 改 `model`，把 `updated_at` 记成现在，不加 `revision`。快过期的会话因此从这一刻重新计算过期，上一轮结束到这一刻之间的聊天也不再当作近期聊天带上。新会话的第一件事还在跑时，文件里没有它的会话，固定的模型先存成一份没有轮次的会话，那件事结束时照样接得上。`append` 以文件里的 `model` 为准，任务进行中换的模型留得住；文件的 `updated_at` 比任务开始时读到的还早，说明那是过期的旧会话，它的模型不沿用。`_prepare` 只在 Bot 管理员的任务里把它放进 `ToolEnv.pinned_model`，`loop.complete` 每次调用模型都带上，压缩摘要和收尾也在内。
+- **撤回**：`undo` 从最后一轮往前删。留下的轮次一条消息都没有时，说明它们的消息已经并进撤掉的那一轮的进度摘要，就一并删掉。`updated_at` 记成撤回的时刻，还留着轮次时，撤掉的那几轮在聊天里的往来不再当作近期聊天带上；撤空时下一件事按新会话开始，近期聊天和最近任务摘要照常带上。
+
+---
+
+## 后台进程
+
+`process` 工具的进程由 `ToolEnv.processes`（`ProcessTable`）管理，一个任务一份：
+
+1. `ProcessTable.start` 先打开日志文件，打不开时抛出 `OSError`，命令不启动。再用 `core.shared.process_tree.start_process` 启动命令，stderr 并进 stdout，登记成 `BackgroundProcess`。这几步包在 `await_owned` 里，中途取消时也先登记好，之后一定回收得到。
+2. 每个 `BackgroundProcess` 有两个协程。`_watch` 等命令退出，随即终止它留下的整棵进程树，再记下时刻：`running` 为假时树里已经没有进程在跑，状态和 `MAX_RUNNING` 都按它算。`_record` 把输出读到一块写一块；日志写到 `MAX_LOG_BYTES` 或写入出错时，把原因记进 `failure`，终止整棵进程树，再把余下的输出读完丢掉。`poll` 等的是 `_watch`，命令退出后再等 `_record` 写完管道里剩下的输出。
+3. `runtime._run` 在执行循环外面的 `finally` 里调用 `stop_all`，做完、出错、超时、停下、重置会话和关闭都经过这里，先收回进程再收尾和交付。`decide_in_person` 执行同意的调用后也同样回收，启动过后台进程时在结果里写明它已经随这次决定结束。
+
+`run_python` 和 `run_shell` 用的 `run_process` 也建在 `start_process` 返回的 `ProcessTree` 上，两条路用同一套 Windows Job 和 POSIX 进程组回收。
+
+---
+
 ## 待批准项
 
 待批准项只属于私聊：记下、回答和执行都按发起人在私聊里的身份。群里排的定时任务到点时，`tools.hold_for_approval` 不记待批准项，只回报这一步要他本人在群里说；免问清单同样只有私聊里排的任务有（`AgentRuntime._with_exemptions` 和 `schedules.cancel_own` 在群里不动它）。
@@ -116,7 +142,7 @@ flowchart TD
 
 ### 免问清单的键
 
-`write` 命令按命令码免问。`execute` 命令和 README 表里的六个工具按 `approvals.call_key` 记一次调用：工具名、一个空格，再加参数的规范 JSON（键排序、不留空白）。命令写成 `call_key("xiaoqing_command", {"command": 命令文本})`。命令码里没有空白，两种键不会撞上。墓碑拦下同一轮里重复的旧调用时，比的也是这个键。
+`write` 命令按命令码免问。`execute` 命令和 `approvals.HELD_TOOLS` 里的工具（`process` 只有 `start` 要问）按 `approvals.call_key` 记一次调用：工具名、一个空格，再加参数的规范 JSON（键排序、不留空白）。命令写成 `call_key("xiaoqing_command", {"command": 命令文本})`。命令码里没有空白，两种键不会撞上。墓碑拦下同一轮里重复的旧调用时，比的也是这个键。
 
 ---
 

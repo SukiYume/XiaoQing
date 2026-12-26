@@ -464,22 +464,28 @@ Bot 管理员还可以让她用 Python 计算和画图、执行 Shell 命令、�
 小青，明天上午帮我查一下有没有新文章
 /agent status
 /agent stop all
-/agent result <任务ID>
+/agent undo
 /agent schedule
 /agent approve <编号>
 ```
 
-前三条直接对小青说。`/agent` 所有人都能用，`status` 看运行中的任务，`stop` 停止，`result` 补发结果，`schedule` 看和取消你排着的定时任务，`approve` 同意一件等你点头的事。`schedule` 在私聊里列出你排的全部，在群里只列你在这个群排的。`approve` 和 `reject` 只在私聊里用。
+前三条直接对小青说。`/agent` 所有人都能用，`status` 看运行中的任务，`stop` 停止，`undo` 撤回最近一轮办事的对话，`schedule` 看和取消你排着的定时任务，`approve` 同意一件等你点头的事。`schedule` 在私聊里列出你排的全部，在群里只列你在这个群排的。`approve` 和 `reject` 只在私聊里用。Bot 管理员还可以用 `/agent model` 看或更换自己这段办事会话用的模型。
 
 **权限**
 
 Agent 用的是发起人此刻的权限，每次执行都会照常检查权限和场景。小青已有的命令和你直接发送时一样；Python、Shell 和文件读写跟随 `/shell`，SSH 跟随 `/ssh`，Codex 跟随 `/codex`，这三条命令在各自的 `plugin.json` 里声明为只给 Bot 管理员。Bot 管理员在私聊里还能让她去其他会话办事，例如看某个群的最近聊天、以她的身份说句话或撤回消息，这些操作都通过 `/channel` 完成。
 
+**本机上的活（Bot 管理员）**
+
+- 她可以在后台跑耗时的脚本或本地服务，一边跑一边检查，任务结束时全部停掉。
+- 事情和某个技能对得上时，她先读那份 `SKILL.md` 再动手。她自己的技能放在 `data/xiaoqing_agent/skills/`；这台机器上共用的 `~/.agents/skills` 和 `~/.agent/skills` 默认也能用，可以用 `system_skills` 关掉。
+- 在你指定的项目目录里干活时，她先读那里的 `AGENTS.md` 或 `CLAUDE.md`，中间文件留在自己的工作目录，不写进项目。
+
 **办事的节奏**
 
 - 你明确跟小青说话时，`triage` 路由先判断你是在闲聊、提出新任务、询问进度、要求停止，还是给正在做的任务补充要求。
 - 任务在后台执行。`inline_wait_seconds`（默认 12 秒）内做完，结果就是这一轮的回复。没做完时，这一轮回复她动手时说的那句话（例如“我去查查”），没说就不回；任务转到后台继续，完成后她把结果发回原会话，群里先 @ 发起人。结果没发出去时，用 `/agent result` 补发。
-- 同一个人在同一个会话里说“第二个”“把刚才那笔改成 15”，她接着前面的事办。隔 120 分钟没说话，或者发 `/agent new`，从头开始。
+- 同一个人在同一个会话里说“第二个”“把刚才那笔改成 15”，她接着前面的事办。隔 120 分钟没说话，或者发 `/agent new`，从头开始。事情走偏时，用 `/agent undo` 撤回最近一轮再接着说；已经写好的文件和执行过的操作不会撤销。
 - 每个会话有长期保留的工作目录。群里的任务大家都能查看，只有发起人和 Bot 管理员能停止或补充。
 
 **让她以后再做**
@@ -1157,7 +1163,7 @@ https://example.com/article
 | `voice` | `/语音`、`/念`、`/tts` | 公开 | 私聊、群聊 |
 | `wolframalpha` | `/alpha`、`/wolfram`、`/wa`、`/计算` | 公开 | 私聊、群聊 |
 | `xiaoai` | `/xiaoai`、`/小爱`、`/米家` | Bot 管理员 | 私聊 |
-| `xiaoqing_agent` | `/agent` | 公开（工具按发起人权限） | 私聊、群聊 |
+| `xiaoqing_agent` | `/agent` | 公开（`model` 要 Bot 管理员，工具按发起人权限） | 私聊、群聊 |
 | `xiaoqing_chat` | `/xc` | 公开 | 私聊、群聊 |
 | `xiaoqing_chat` | `/channel` | Bot 管理员 | 私聊 |
 | `xiaoqing_companion` | `/companion`、`/主动` | 公开（群里开关本群的账本要群管理员） | 私聊、群聊 |

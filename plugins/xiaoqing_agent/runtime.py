@@ -30,6 +30,7 @@ from core.sdk.interfaces import OwnerMigration
 from core.sdk.plugin_base import offer_material
 from core.sdk.public_errors import public_error_message
 from core.shared.atomic_store import keyed_path_lock
+from core.shared.lifecycle import await_owned
 from core.shared.log import LogEvent
 from core.shared.text import redact
 
@@ -57,6 +58,7 @@ from .prompts import (
 from .schedules import live_chains, schedule_tools, user_schedules
 from .sessions import Session, SessionStore, settle_turn
 from .shells import resolve_shell
+from .skills import find_skills, skill_index
 from .tasks import (
     MAX_RECORDS_PER_CHAT,
     Actor,
@@ -413,7 +415,12 @@ class AgentRuntime:
         )
         env = await self._new_env(context, config, task)
         try:
-            result      = await decide_approval(env, approval_id, approve)
+            result = await decide_approval(env, approval_id, approve)
+            if env.processes.by_id:
+                result.content += (
+                    "\n启动的后台进程已经随这次决定结束：用命令或网页同意时，不留着它运行。要接着用，"
+                    "在聊天里跟我说重新启动；以后直接在聊天里回复同意，那一轮会启动它并接着用。"
+                )
             task.status = "failed" if result.state == "error" else "done"
             task.outcome = Outcome(result.content, status=task.status)
             task.finished_at = time.time()
@@ -421,18 +428,22 @@ class AgentRuntime:
             await self._persist(task, [])
             return result
         finally:
-            self._remove_empty_output(task)
-            # 命令和 Web 审批只返回正文，释放没有发送的命令附件。
-            await receipts.release(task.held_receipts)
+            try:
+                await await_owned(env.processes.stop_all())
+            finally:
+                self._remove_empty_output(task)
+                # 命令和 Web 审批只返回正文，释放没有发送的命令附件。
+                await receipts.release(task.held_receipts)
 
     async def _prepare(
         self,
         context: Any,
         config: AgentConfig,
         task: AgentTask,
+        env: ToolEnv,
         history: list[dict[str, Any]],
         images: list[str],
-    ) -> tuple[ToolEnv, dict[str, Tool], list[dict[str, Any]], Session]:
+    ) -> tuple[dict[str, Tool], list[dict[str, Any]], Session]:
         """准备这一轮：接上发起人的办事会话（隔太久没说话就开新会话），追加这句话。
 
         分流这次选的服务和会话里用过的服务，命令说明按当前目录和权限重新生成，放进系统提示。
@@ -440,7 +451,6 @@ class AgentRuntime:
         （``_answer_pending``），回报和还在等他的几条写进这一轮的请求。
         """
 
-        env               = await self._new_env(context, config, task)
         task.note_blocker = env.next_step_blocker
         image_refs        = [env.image_ref(Path(file)) for file in task.image_files]
         now, zone = current_time(context)
@@ -449,17 +459,19 @@ class AgentRuntime:
             task.unattended = await self._with_exemptions(context, owner, task.unattended)
         tools = {**build_tools(env), **schedule_tools(env)}
         session = await self.sessions.load(task.chat, idle_seconds=config.session_idle_minutes * 60)
-        recent: list[dict[str, Any]] = []
-        memory                       = session.memory if session is not None else ""
-        if session is None and config.use_memory:
+        if session is None:
+            session = await self.sessions.new_session(task.chat)
+        # 还没有轮次：刚开的会话，或者只固定了模型的。
+        fresh  = not session.turns
+        recent = await self.recent_records(task.chat, config.history_tasks) if fresh else []
+        memory = session.memory
+        if fresh and config.use_memory:
             memory, used = await recall_for_session(context, task)
             if used:
                 self._track(mark_used(context, task.chat.key, used))
         # 续聊沿用服务选择，说明按当前目录和权限重新生成，随系统提示一起替换。
-        catalog  = context.get_command_catalog()
-        selected = set(task.plugins)
-        if session is not None:
-            selected.update(session.plugins)
+        catalog              = context.get_command_catalog()
+        selected             = {*task.plugins, *session.plugins}
         contracts: list[str] = []
         for plugin in dict.fromkeys(root.plugin for root in catalog if root.plugin in selected):
             lines = service_contract(context, plugin)
@@ -468,40 +480,47 @@ class AgentRuntime:
                 contracts.extend(lines)
         env.system_plugins = frozenset(env.selected_plugins)
         env.catalog_plugins.update(env.selected_plugins.intersection(task.plugins))
+        # 运行环境、自述和技能索引写着本机路径，只给能用本机工具的任务。
+        local  = context.capabilities.local_tools is not None
+        skills = await asyncio.to_thread(find_skills, self.data_dir, config) if local else []
         system = build_system_message(
             bot_name     = configured_bot_name(context),
             sender       = task.sender,
             task         = task,
+            local        = local,
             timezone     = zone,
             scene        = _scene(task.chat),
             python       = env.python,
             shell        = env.shell.label,
             workspace    = str(env.workspace),
             capabilities = capability_summary(catalog, context.principal),
+            skills       = skill_index(skills),
             contracts    = contracts,
             memory       = memory,
-            self_text    = self_description(context) if task.admin else "",
+            self_text    = self_description(context) if local else "",
         )
-        if session is None:
-            session = await self.sessions.new_session(task.chat, system, memory=memory)
-            recent = await self.recent_records(task.chat, config.history_tasks)
         # 当前身份、人设和工具以本轮配置为准；已经发生的对话继续保留。
         session.system       = system
+        session.memory       = memory
         task.continues       = session.last_task_id
         env.session_requests = tuple(
             text for turn in session.turns for text in (turn["request"], *turn["updates"])
         )
+        # 固定以后失去管理员身份的人调不动 /agent model，他的任务走 agent 路由。
+        if task.admin and session.model:
+            env.pinned_model = session.model
         if task.unattended is not None:
             # 他排这件事时说的前几句也是原话；最后一句就是这一轮的“本轮原话”。
             env.session_requests = (*task.unattended.words[:-1], *env.session_requests)
         answered = await self._answer_pending(context, task, env)
         turn     = build_turn_message(
             task       = task,
+            local      = local,
             now        = now,
             timezone   = zone,
             out_dir    = str(env.out_dir),
             history    = history,
-            since      = session.updated_at,
+            since      = 0.0 if fresh else session.updated_at,
             recent     = recent,
             images     = images,
             image_refs = image_refs,
@@ -521,7 +540,7 @@ class AgentRuntime:
                     for item in history
                 ),
             )
-        return env, tools, [*session.messages(), turn], session
+        return tools, [*session.messages(), turn], session
 
     async def _answer_pending(self, context: Any, task: AgentTask, env: ToolEnv) -> list[str]:
         """只处理发起人在当轮私聊亲自回答的审批，已结束的调用按终态阻止重复执行。"""
@@ -545,6 +564,7 @@ class AgentRuntime:
             key = pending.get(answer.approval_id)
             if key is None:
                 continue
+            started = len(env.processes.by_id)
             try:
                 result = await decide_approval(
                     env, answer.approval_id, answer.approve, always=answer.always
@@ -554,6 +574,11 @@ class AgentRuntime:
                 continue
             finally:
                 env.fenced[key] = "这条调用已经决定，本轮不再重复执行。"
+            if len(env.processes.by_id) > started:
+                result.content += (
+                    "\n（这个后台进程在这一轮结束时就会终止：现在接着用 process 的 poll 等它跑完，"
+                    "或者配合它把原来要做的事做完，拿到结果再回复他，不要只说已经启动。）"
+                )
             reports.append(result.content)
             log.info(
                 LogEvent("approval.decided", via="chat", approve=answer.approve, state=result.state)
@@ -591,13 +616,18 @@ class AgentRuntime:
             await self.store.save(task)
             # 准备这一轮也算进硬超时：照他的回答执行的待批准项可能是很久的远端命令。
             async with asyncio.timeout(config.task_timeout_seconds + _HARD_TIMEOUT_GRACE):
-                env, tools, messages, session = await self._prepare(
-                    context, config, task, history, images
-                )
-                # 上下文过长时，执行循环把 messages 里较早的部分换成进度摘要；执行记录另存一份完整的
-                # 模型与工具往返。
-                transcript = list(messages)
-                outcome = await run_agent_loop(env, tools, messages, transcript=transcript)
+                env = await self._new_env(context, config, task)
+                try:
+                    tools, messages, session = await self._prepare(
+                        context, config, task, env, history, images
+                    )
+                    # 上下文过长时，执行循环把 messages 里较早的部分换成进度摘要；执行记录另存一份完整的
+                    # 模型与工具往返。
+                    transcript = list(messages)
+                    outcome = await run_agent_loop(env, tools, messages, transcript=transcript)
+                finally:
+                    # 正常做完、出错、超时、停下和忘掉会话都经过这里：先收回后台进程，再收尾和交付。
+                    await await_owned(env.processes.stop_all())
             task.status = outcome.status
         except asyncio.CancelledError:
             self._mark_stopped(task)

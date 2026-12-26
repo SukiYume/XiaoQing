@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -15,8 +16,10 @@ from unittest.mock import AsyncMock, Mock
 from core.runtime.context import PluginContext
 from core.sdk.ai import AICompletionResult
 from core.sdk.interfaces import PluginCapabilities, PluginPrincipal
+from plugins.xiaoqing_agent.shells import resolve_shell
 from tests.helpers.app_test_support import run_user_schedule
 from tests.helpers.assertions import message_parts, text_segments_text
+from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.settings_snapshot import plugin_test_context
 
 ADMIN_ID  = 10001
@@ -143,13 +146,56 @@ def sent_texts(context: PluginContext) -> list[str]:
     return [text_segments_text(message_parts(action)) for action in context.actions]
 
 
+def shell_python(script: Path) -> str:
+    """agent 的默认 shell 里用当前解释器运行 ``script`` 的命令文本。"""
+
+    call = "& " if resolve_shell().label == "PowerShell" else ""
+    return f'{call}"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
+
+
+# 父进程先起一个不占输出管道的子进程；两个进程各自不停地往心跳文件追加，一分钟后自己结束。
+_HEARTBEATS = """\
+import subprocess, sys, time
+name = sys.argv[1] if sys.argv[1:] else "parent"
+if name == "parent":
+    quiet = subprocess.DEVNULL
+    subprocess.Popen([sys.executable, __file__, "child"], stdin=quiet, stdout=quiet, stderr=quiet)
+end = time.monotonic() + 60
+while time.monotonic() < end:
+    with open(f"{__file__}.{name}", "a") as beats:
+        beats.write("x")
+    time.sleep(0.02)
+"""
+
+
+class ProcessTreeProbe:
+    """一棵父子两层的真实进程树：``command`` 启动它，按心跳文件还在不在增长判断两个进程的死活。"""
+
+    def __init__(self, directory: Path) -> None:
+        self.script = directory / "heartbeats.py"
+        self.script.write_text(_HEARTBEATS, encoding="utf-8")
+        self.command = shell_python(self.script)
+
+    def _beats(self) -> list[int]:
+        files = [Path(f"{self.script}.{name}") for name in ("parent", "child")]
+        return [path.stat().st_size if path.exists() else 0 for path in files]
+
+    async def started(self) -> None:
+        await wait_until(lambda: all(self._beats()), timeout=30)
+
+    async def gone(self) -> bool:
+        before = self._beats()
+        await asyncio.sleep(0.3)
+        return self._beats() == before
+
+
 def script_model(app: Any, monkeypatch: Any, script: list[Scripted]) -> FakeAI:
     """把真实应用 ``app`` 的模型边界换成按 ``script`` 依次回答的假模型，返回它。"""
 
     model = FakeAI(script)
 
     async def scripted(**request: Any) -> AICompletionResult:
-        return await model.complete(request["route_name"], request["messages"])
+        return await model.complete(request.pop("route_name"), request.pop("messages"), **request)
 
     monkeypatch.setattr("core.app.plugin_context.complete_configured_route", scripted)
     monkeypatch.setattr(app, "http_session", SimpleNamespace(closed=False))

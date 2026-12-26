@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import errno
+import io
+import os
 import re
+import shutil
 import sys
 import time
+import urllib.request
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +24,7 @@ import pytest
 from core.sdk.delivery import CommandOutcome, DeliverySegments
 from core.sdk.router import build_command_catalog_node
 from core.shared.constants import MAX_MESSAGE_TEXT_LENGTH
-from plugins.xiaoqing_agent.approvals import ApprovalStore, approval_requests
+from plugins.xiaoqing_agent.approvals import ApprovalStore, approval_requests, call_key
 from plugins.xiaoqing_agent.config import AgentConfig
 from plugins.xiaoqing_agent.schedules import schedule_tools
 from plugins.xiaoqing_agent.shells import resolve_shell
@@ -36,8 +43,10 @@ from tests.helpers.plugin_manager_test_support import load_production_catalog
 from tests.helpers.xiaoqing_agent_test_support import (
     ADMIN_ID,
     FakeAI,
+    ProcessTreeProbe,
     agent_context,
     ai_response,
+    shell_python,
 )
 
 
@@ -328,9 +337,9 @@ def test_python_tool_computes_and_reports_new_files(tmp_path):
         assert "exit_code=0" in result.content
         assert str(2**100) in result.content
         assert "data.csv" in result.content
-        script = env.workspace / ".agent" / "scripts" / "abc123-01.py"
+        script = env.workspace / ".xiaoqing" / "scripts" / "abc123-01.py"
         assert script.is_file()
-        assert ".agent" not in result.content.split("新增或修改的文件:")[-1]
+        assert ".xiaoqing" not in result.content.split("新增或修改的文件:")[-1]
 
         failed = await execute_tool(tools, env, "run_python", {"code": "raise SystemExit('boom')"})
         assert "exit_code=1" in failed.content and "boom" in failed.content
@@ -365,6 +374,305 @@ def test_shell_tool_runs_in_the_workspace(tmp_path):
         assert "marker.txt" in result.content
 
     run_with_subprocess_loop(scenario)
+
+
+def _saved_output(env: ToolEnv, content: str) -> Path:
+    """回报里指给模型的完整输出文件。"""
+
+    [saved] = (env.workspace / ".xiaoqing" / "outputs").glob("*.log")
+    assert str(saved) in content
+    return saved
+
+
+@pytest.mark.parametrize("streams", [("stdout",), ("stderr",), ("stdout", "stderr")])
+@pytest.mark.parametrize("name", ["run_python", "run_shell"])
+def test_long_command_output_is_saved_whole_and_read_back_by_line(tmp_path, name, streams):
+    """文件的行号和命令打印的一致；stdout 和 stderr 都有时，stderr 接在后面，中间隔一行标题。"""
+
+    env = _env(tmp_path, config=AgentConfig(enabled=True, max_tool_output_chars=1000))
+    tools  = build_tools(env)
+    script = tmp_path / "noisy.py"
+    first, last = streams[0], streams[-1]
+    code = "import sys\n" + "".join(
+        f"for n in range(1, 2001): print(f'{stream}-{{n}}', file=sys.{stream})\n"
+        for stream in streams
+    )
+    script.write_text(code, encoding="utf-8")
+
+    async def scenario() -> None:
+        short = await execute_tool(tools, env, "run_python", {"code": "print('短')"})
+        assert "短" in short.content
+        assert not (env.workspace / ".xiaoqing" / "outputs").exists()
+
+        args   = {"code": code} if name == "run_python" else {"command": shell_python(script)}
+        result = await execute_tool(tools, env, name, args)
+        assert "exit_code=0" in result.content and f"{first}-1000" not in result.content
+        saved = _saved_output(env, result.content)
+        lines = saved.read_text(encoding="utf-8").splitlines()
+        total = 2000 if len(streams) == 1 else 4001
+        assert len(lines) == total and f"{total} 行" in result.content
+        assert lines[:2000] == [f"{first}-{n}" for n in range(1, 2001)]
+        assert lines[-2000:] == [f"{last}-{n}" for n in range(1, 2001)]
+
+        found = await execute_tool(
+            tools, env, "read_file", {"path": str(saved), "start_line": 1000, "limit": 1}
+        )
+        assert found.content.startswith(f"1000: {first}-1000\n")
+
+        # 存不下全文时，命令的结果照常回报，不指给模型不存在的文件。
+        shutil.rmtree(saved.parent)
+        saved.parent.write_text("占着这个名字", encoding="utf-8")
+        unsaved = await execute_tool(tools, env, name, args)
+        assert unsaved.state == "ok" and "exit_code=0" in unsaved.content
+        assert f"{first}-2000" in unsaved.content and str(saved.parent) not in unsaved.content
+
+    run_with_subprocess_loop(scenario)
+
+
+@pytest.mark.parametrize("local", [True, False])
+@pytest.mark.parametrize("name", ["ssh_run", "codex_run"])
+async def test_long_remote_output_is_saved_only_for_tasks_that_can_read_it(tmp_path, name, local):
+    """能读本机文件的任务拿到完整输出的路径；不能的只看到截断后的输出，也不留文件。"""
+
+    output  = "\n".join(f"第 {n} 行" for n in range(1, 1001))
+    context = agent_context(
+        tmp_path / "data",
+        is_admin = local,
+        services = {
+            "qingssh.agent_command": AsyncMock(return_value={"exit_code": 0, "output": output}),
+            "codex.agent_task"     : AsyncMock(
+                return_value={"status": "done", "exit_code": 0, "final_text": output}
+            ),
+        },
+    )
+    env = _env(tmp_path, context, config=AgentConfig(enabled=True, max_tool_output_chars=1000))
+    args   = {"server": "lab", "command": "make"} if name == "ssh_run" else {"prompt": "修好它"}
+    result = await execute_tool(build_tools(env), env, name, args)
+    assert result.state == "ok" and "第 500 行" not in result.content
+    if local:
+        saved = _saved_output(env, result.content)
+        assert saved.read_text(encoding="utf-8") == output and "1000 行" in result.content
+    else:
+        assert not (env.workspace / ".xiaoqing").exists()
+        assert "read_file" not in result.content
+
+
+def _run_and_reclaim(env: ToolEnv, scenario: Callable[[], Awaitable[None]]) -> None:
+    """跑完一段用到后台进程的场景，成败都收回它启动的进程。"""
+
+    async def guarded() -> None:
+        try:
+            await scenario()
+        finally:
+            await env.processes.stop_all()
+
+    run_with_subprocess_loop(guarded)
+
+
+async def _start(env: ToolEnv, command: str, **args: Any) -> str:
+    """用 ``process`` 工具启动 ``command``，返回进程编号；日志在会话工作目录里。"""
+
+    result = await execute_tool(
+        build_tools(env), env, "process", {"action": "start", "command": command, **args}
+    )
+    assert result.state == "ok"
+    logs  = re.escape(str(env.workspace / ".xiaoqing" / "procs"))
+    found = re.search(logs + r"[\\/]([\w-]+)\.log", result.content)
+    assert found is not None and result.content.count(found[1]) == 2
+    return found[1]
+
+
+async def _poll(env: ToolEnv, proc_id: str, wait_seconds: float = 0) -> str:
+    args   = {"action": "poll", "id": proc_id, "wait_seconds": wait_seconds}
+    result = await execute_tool(build_tools(env), env, "process", args)
+    assert result.state == "ok"
+    return result.content
+
+
+async def _poll_until(env: ToolEnv, proc_id: str, pattern: str) -> re.Match[str]:
+    """反复 ``poll``，直到输出里出现 ``pattern``。"""
+
+    for _ in range(100):
+        found = re.search(pattern, await _poll(env, proc_id))
+        if found:
+            return found
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"后台进程的输出里一直没有 {pattern}")
+
+
+def test_a_background_service_is_polled_used_and_stopped(tmp_path):
+    env    = _env(tmp_path)
+    script = tmp_path / "service.py"
+    script.write_text(
+        "import http.server\n"
+        "server = http.server.HTTPServer(('127.0.0.1', 0), http.server.SimpleHTTPRequestHandler)\n"
+        "print('port', server.server_port)\n"
+        "server.serve_forever()\n",
+        encoding="utf-8",
+    )
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "hello.txt").write_text("服务正常", encoding="utf-8")
+
+    async def scenario() -> None:
+        # 在外部目录里运行：日志仍在会话工作目录，外部目录里不多出任何东西。
+        proc_id = await _start(env, shell_python(script), cwd=str(project))
+        port = (await _poll_until(env, proc_id, r"port (\d+)"))[1]
+
+        def fetch() -> str:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/hello.txt", timeout=10) as reply:
+                return str(reply.read().decode())
+
+        assert await asyncio.to_thread(fetch) == "服务正常"
+        # 服务为这次请求写的访问日志（stderr）接着出现在同一份输出里。
+        await _poll_until(env, proc_id, r"GET /hello\.txt")
+        assert "running" in await _poll(env, proc_id)
+
+        stop    = {"action": "stop", "id": proc_id}
+        stopped = await execute_tool(build_tools(env), env, "process", stop)
+        assert "running" not in stopped.content and "GET /hello.txt" in stopped.content
+        with pytest.raises(OSError):
+            await asyncio.to_thread(fetch)
+        assert [path.name for path in project.iterdir()] == ["hello.txt"]
+
+    _run_and_reclaim(env, scenario)
+
+
+@pytest.mark.parametrize("unattended", [False, True])
+def test_poll_waits_only_until_the_process_exits(tmp_path, unattended):
+    """没人在场时也一样：免问过的 ``start`` 直接启动，查看和停止它不用再等发起人点头。"""
+
+    script = tmp_path / "quick.py"
+    script.write_text(
+        "import time\nprint('开始')\ntime.sleep(1)\nprint('结束')\n", encoding="utf-8"
+    )
+    command = shell_python(script)
+    if unattended:
+        exempt = frozenset({call_key("process", {"action": "start", "command": command})})
+        env = _scheduled_env(tmp_path, tmp_path / "data", unattended=_RUN, exempt=exempt)
+    else:
+        env = _env(tmp_path)
+
+    async def scenario() -> None:
+        proc_id = await _start(env, command)
+        started = time.monotonic()
+        report = await _poll(env, proc_id, wait_seconds=30)
+        assert time.monotonic() - started < 15
+        assert "exit_code=0" in report and "2 行" in report and "结束" in report
+        stop = {"action": "stop", "id": proc_id}
+        assert (await execute_tool(build_tools(env), env, "process", stop)).state == "ok"
+        assert env.held == []
+
+    _run_and_reclaim(env, scenario)
+
+
+@pytest.mark.parametrize("exits", [False, True])
+def test_the_whole_process_tree_ends_with_its_command(tmp_path, exits):
+    """命令被 ``stop`` 停下，或者自己退出：它起的子孙进程都随之终止，自己退出时不用等 ``stop``。"""
+
+    env     = _env(tmp_path)
+    probe   = ProcessTreeProbe(tmp_path)
+    command = probe.command
+    if exits:
+        launcher = tmp_path / "launcher.py"
+        launcher.write_text(
+            "import os, subprocess, sys, time\n"
+            f"script = {str(probe.script)!r}\n"
+            "quiet = subprocess.DEVNULL\n"
+            "subprocess.Popen([sys.executable, script], stdin=quiet, stdout=quiet, stderr=quiet)\n"
+            "while not all(os.path.exists(f'{script}.{name}') for name in ('parent', 'child')):\n"
+            "    time.sleep(0.05)\n",
+            encoding="utf-8",
+        )
+        command = shell_python(launcher)
+
+    async def scenario() -> None:
+        proc_id = await _start(env, command)
+        await probe.started()
+        if exits:
+            assert "exit_code=0" in await _poll(env, proc_id, wait_seconds=30)
+        else:
+            assert not await probe.gone()
+            stop = {"action": "stop", "id": proc_id}
+            await execute_tool(build_tools(env), env, "process", stop)
+        assert await probe.gone()
+
+    _run_and_reclaim(env, scenario)
+
+
+class _FullDisk(io.FileIO):
+    """磁盘满了的文件：建得出来，写不进去。"""
+
+    def write(self, _data: Any) -> int:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+
+@pytest.mark.parametrize("limit", ["size", "disk"])
+def test_a_background_process_does_not_outlive_its_log(tmp_path, monkeypatch, limit):
+    """日志到了大小上限，或者写不进磁盘：进程树终止，``poll`` 说明原因。日志打不开时根本不启动。"""
+
+    monkeypatch.setattr("plugins.xiaoqing_agent.processes.MAX_LOG_BYTES", 64 * 1024)
+    env      = _env(tmp_path)
+    tools    = build_tools(env)
+    logs     = env.workspace / ".xiaoqing" / "procs"
+    flooding = tmp_path / "flooding.py"
+    flooding.write_text("while True: print('x' * 1000)\n", encoding="utf-8")
+    open_file = Path.open
+
+    def open_on_a_full_disk(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if path.parent == logs and mode == "wb":
+            return io.BufferedWriter(_FullDisk(path, mode))
+        return open_file(path, mode, *args, **kwargs)
+
+    if limit == "disk":
+        monkeypatch.setattr(Path, "open", open_on_a_full_disk)
+
+    async def scenario() -> None:
+        flood = await _start(env, shell_python(flooding))
+        report = await _poll(env, flood, wait_seconds=30)
+        assert "running" not in report
+        assert (os.strerror(errno.ENOSPC) in report) is (limit == "disk")
+        assert (logs / f"{flood}.log").stat().st_size == (0 if limit == "disk" else 64 * 1024)
+
+        monkeypatch.setattr(Path, "open", open_file)
+        (logs / "abc123-02.log").mkdir()
+        start = {"action": "start", "command": shell_python(flooding)}
+        assert (await execute_tool(tools, env, "process", start)).state == "error"
+        listed = await execute_tool(tools, env, "process", {"action": "poll"})
+        assert listed.content.startswith(flood) and len(listed.content.splitlines()) == 1
+
+    _run_and_reclaim(env, scenario)
+
+
+def test_background_processes_are_limited_in_number(tmp_path):
+    env     = _env(tmp_path)
+    tools   = build_tools(env)
+    quick   = tmp_path / "quick.py"
+    sleeper = tmp_path / "sleeper.py"
+    quick.write_text("print('好了')\n", encoding="utf-8")
+    sleeper.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+
+    async def scenario() -> None:
+        done = await _start(env, shell_python(quick))
+        await _poll(env, done, wait_seconds=30)
+        # 已经结束的不占名额；四个都在运行时不能再启动，停掉一个就可以。
+        sleeping = [await _start(env, shell_python(sleeper)) for _ in range(4)]
+        extra    = {"action": "start", "command": shell_python(sleeper)}
+        refused  = await execute_tool(tools, env, "process", extra)
+        assert refused.state == "error"
+        await execute_tool(tools, env, "process", {"action": "stop", "id": sleeping[0]})
+        sleeping.append(await _start(env, shell_python(sleeper)))
+
+        listed = (await execute_tool(tools, env, "process", {"action": "poll"})).content
+        states = dict(line.split("：", 1) for line in listed.splitlines())
+        assert list(states) == [done, *sleeping]
+        assert [state.startswith("running") for state in states.values()] == [
+            False,
+            False,
+            *[True] * 4,
+        ]
+
+    _run_and_reclaim(env, scenario)
 
 
 async def test_file_tools_round_trip_and_page_long_files(tmp_path):
@@ -472,6 +780,7 @@ def test_optional_tools_follow_core_capabilities(tmp_path):
     assert set(build_tools(bare)) == {
         "run_python",
         "run_shell",
+        "process",
         "read_file",
         "read_image",
         "write_file",
@@ -553,6 +862,7 @@ async def test_local_tools_stop_working_as_soon_as_the_permission_is_revoked(tmp
         ("write_file", {"path": "a.txt", "content": "x"}),
         ("edit_file", {"path": str(secret), "old_text": "token", "new_text": "x"}),
         ("run_shell", {"command": "echo hi"}),
+        ("process", {"action": "start", "command": "echo hi"}),
         ("run_python", {"code": "print(1)"}),
     ):
         result = await execute_tool(tools, env, name, args)
@@ -794,10 +1104,14 @@ async def test_unattended_reads_run_and_writes_wait_for_the_owner(tmp_path):
         assert result.state == "blocked"
     shell = await execute_tool(tools, env, "run_shell", {"command": "echo hi"})
     assert shell.state == "blocked"
+    service = {"action": "start", "command": "echo hi"}
+    assert (await execute_tool(tools, env, "process", service)).state == "blocked"
+    assert not (env.workspace / ".xiaoqing").exists()
     assert runner.run.await_count == 1
     assert [item.name for item in await env.approvals.pending(f"qq:{ADMIN_ID}", time.time())] == [
         *["xiaoqing_command"] * 5,
         "run_shell",
+        "process",
     ]
     final = await execute_tool(tools, env, "final_answer", {"text": "查好了"})
     assert final.final.status == "needs_user"

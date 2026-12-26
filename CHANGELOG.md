@@ -1,6 +1,6 @@
 # XiaoQing 版本记录
 
-## 下一版本
+## 7.3.0 — 2026-12-26
 
 ### 升级须知
 
@@ -12,12 +12,15 @@
     - 思考：`request_defaults` 里手写的 `reasoning_effort` 和 `thinking` 删掉，改用模型条目的 `thinking` 或模型标识末尾的 `@档位`（`none`、`off`、`on`、`low`、`medium`、`high`、`xhigh`）。DeepSeek 和智谱的模型不写档位就是关闭：原来没写这两项、靠上游默认值开着思考的，要写上 `@on` 或具体档位才保持开启，如 `"glm-5.2": "zhipu/glm-5.2@on"`。这两家没有 `xhigh`，写了报配置错误。
     - OpenAI 的模型都经 `/responses` 调用，`/chat/completions` 只用于其他家族。不写档位时，Core 不发思考字段，由上游按模型的默认处理，也不发 `temperature` 和 `top_p`。要关闭思考并让采样参数生效，给模型写上 `"thinking": "none"` 或 `@none`，示例配置的 `gpt-terra` 就是这样写的。关不掉思考的模型（如 `gpt-6.2-sol`、`gpt-6.3-astra`）写 `none` 会被上游以 400 拒绝，不写档位，或写 `low` 到 `xhigh` 中的一档。
     - 删掉的字段：Provider 的 `max_tokens_field`、`endpoint_path` 和模型的 `fixed_sampling`。输出上限的字段名和请求路径由 Core 按 Provider 的协议家族决定；家族按 Provider 名和地址识别不出来时（例如经自建网关转发 OpenAI），在 Provider 里写 `"api": "openai"`。Provider 和模型条目里有不认识的字段时，调用报配置错误。
-  - `xiaoqing_agent` 的 `max_steps` 默认值从 40 改为 80，新增 `context_chars`（默认 160000，范围 80000–2000000）。`agent` route 默认的失败重试从 1 次改为 3 次（依次等 2、4、8 秒），总超时从 600 秒改为 900 秒。配置里写了 `max_steps` 的部署沿用自己的值。
+  - `xiaoqing_agent` 的 `max_steps` 默认值从 40 改为 80，新增 `context_chars`（默认 160000，范围 80000–2000000）、`system_skills`（默认 `true`）和 `skill_dirs`（默认空）。`agent` route 默认的失败重试从 1 次改为 3 次（依次等 2、4、8 秒），总超时从 600 秒改为 900 秒。配置里写了 `max_steps` 的部署沿用自己的值。`system_skills` 开着时，Bot 管理员的任务会用到运行小青的系统账户主目录下 `~/.agents/skills` 和 `~/.agent/skills` 里的技能，不想用就写成 `false`。
+- **数据**：办事会话的工作目录里，内部目录从 `.agent/` 改名为 `.xiaoqing/`，不再和其他 agent 工具的 `.agent`、`.agents` 重名。旧目录里只有以前运行过的脚本，不再使用，可以删掉 `data/xiaoqing_agent/workspaces/<会话>/.agent/`。
+- **人设卡**：“一条消息只装一层意思”和“纯文本输出”两条从聊天和办事共用的“说话方式”移到了只给聊天用的“聊天时的节奏”，“帮忙办事时”写明长内容分段、列条目。用自己人设卡的部署照着改，办事时的长回复才会分段写全；不改也能运行。
 - **插件作者**：
   - 路由不在 `plugins.<插件>.ai.routes` 下，`context.get_config("ai.routes.<route>")` 读不到。判断一条路由配没配用 `route_configured(context, route)`，手里只有配置映射时用新增的 `core.sdk.ai.route_in_config(config, plugin_name, route_name)`。插件的配置视图（`get_settings_snapshot().config`）多了 `ai`，里面只有 `ai.models` 和全局的、属于本插件的 `ai.routes` 条目，`resolve_route_config()` 可以直接用它。
-  - `AIModelInfo.name`、`AICompletionResult.profile` 和 `pinned_model` 是路由里写的模型标识，可以带 `@档位`，如 `gpt-terra@medium`。`required_modalities` 只认 `text` 和 `image`，`transcribe()` 和 `embed()` 的路由不看模态。
+  - `AIModelInfo.name`、`AICompletionResult.profile` 和 `pinned_model` 都写成模型标识，可以带 `@档位`，如 `gpt-terra@medium`。`pinned_model` 可以是路由里写着的模型，也可以是 `ai.models` 里登记的简称；`list_models()` 新增同名参数，只核对并返回这一个模型。`required_modalities` 只认 `text` 和 `image`，`transcribe()` 和 `embed()` 的路由不看模态。
   - 经 `/responses` 得到的响应由 Core 换成 Chat Completions 的形状，模型消息多一个键 `reasoning_items`（常量 `core.sdk.ai.REASONING_ITEMS`），里面是加密的推理项。把历史发回模型的插件要把这个键原样留在消息上，Core 只把它带回给产生它的上游模型；存盘前可以用新增的 `core.sdk.ai.without_reasoning_ciphertext(messages)` 去掉密文。
   - 上游用 400 报上下文超长时，`AIRequestError.category` 从 `invalid_request` 变成 `request_too_large`。
+  - 新增 `core.shared.process_tree.start_process()` 和 `ProcessTree`：启动一条持续运行的命令，由调用方读输出、决定什么时候回收整棵进程树。`run_process()` 的用法不变。
 
 ### 变化
 
@@ -26,7 +29,13 @@
 - agent：长任务做到后面不再忘记前面。上下文超过 `context_chars` 时，执行模型把较早的对话写成一份进度摘要（目标、查明的事实和位置、改过的文件、失败过的尝试、下一步），接替那一段消息，取代“超过 8 万字就把旧的工具输出截成开头 300 字”的做法。一次调用和它的工具回报不会被拆开，这一轮的请求原样保留；摘要写不出来时只留发起人说过的话，任务照常继续。压缩过的任务结束时，办事会话存压缩后的上下文，会话不再按 20 万字符整轮丢弃。
 - agent：上游报上下文超长时，压缩后自动重试这一步。模型的输出被长度上限截断时，不执行半截的工具调用，回报里写明写到第几字被截断，模型据此拆短重做。
 - agent：模型调用中途失败时，回复说明做到第几步；说一句“继续”，就从断点接着做。模型调用到任务的时限还没回来时也这样处理，不再拖到硬超时。
+- agent：新增 `/agent undo [轮数]`，撤回自己在这个会话里最近几轮办事的对话，下一件事接着更早的说；写过的文件和执行过的操作不撤销。新增 `/agent model [模型标识|reset]`（Bot 管理员），给自己的办事会话固定一个模型，开新会话或隔久没办事后回到 `agent` 路由。
+- agent：Bot 管理员的任务能用技能。系统提示里列出 `data/xiaoqing_agent/skills/`（小青自己的，可以新建和修改）、共用的 `~/.agents/skills`、`~/.agent/skills` 和 `skill_dirs` 里各份 `SKILL.md` 的名字、简介和路径，正文在用到时再读。在指定的项目目录里动手前先读那里的 `AGENTS.md` 或 `CLAUDE.md`，中间文件不写进项目。近期任务摘要里的本机文件路径只给能用本机工具的执行阶段，其他阶段和没有这项权限的任务只列文件名。
+- agent：新增 `process` 工具（Bot 管理员），在后台启动耗时的脚本或本地服务，查看它的最新输出，停止它。每个任务最多同时运行 4 个，命令退出或任务结束时连同子孙进程全部回收；没人在场时，启动要先等发起人点头。
+- agent：`run_python`、`run_shell`、`ssh_run` 和 `codex_run` 的输出太长被截断时，全文存进工作目录的 `.xiaoqing/outputs/`，回报里写明路径和总行数，模型可以用 `read_file` 看中间被省略的部分。`ssh_run` 带回的远端输出从最多 3.2 万字提到 200 万字，长输出末尾的报错不再丢掉。
 - agent：新增 `edit_file`，按原文替换文件里的一段，恰好匹配一处才改，参数里的 `\n` 能匹配 `\r\n` 的文件并保持原有换行；没人在场时和 `write_file` 一样记成待批准项。`read_file` 改为按行读取，输出带行号，参数是 `start_line` 和 `limit`，不再有 `offset`。
+- agent：每次调用执行模型时带的系统提示变短。功能总表里每个命令入口只写说明的第一句，本轮选中和会话里用过的服务仍给完整的命令说明，其余由模型用 `xiaoqing_commands` 查。
+- agent：交付代码、排查结论、技术报告和长清单时按内容分段、列条目，不再受“一条消息只装一层意思”的闲聊口吻限制；简短的回执还是一两句话。
 - agent、codex：读代码、查修 bug、写脚本和几个文件的修改，agent 先看清目录和规模，用自己的文件和代码工具直接完成；发起人点名要用 Codex，或确认要跨很多文件改动时才调 `codex_run`。此前 `/codex` 的命令说明和 `codex_run` 的工具说明会让编程请求不看目录就交给 Codex，并且不填 `cwd`。任务针对指定的项目目录时，`codex_run` 带上 `cwd`；`cwd` 不在 `allowed_cwd_roots` 内，或会话的工作目录已经定下、`workspace-write` 沙盒写不到它时，Codex 不启动，立即返回错误，不再忽略 `cwd` 在原目录里空跑几分钟。
 
 ## 7.2.1 — 2026-12-23

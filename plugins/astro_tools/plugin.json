@@ -6,7 +6,7 @@
         {
             "name": "astro",
             "triggers": ["astro"],
-            "help": "天文计算：time 转时间，coord 转坐标，convert <数值> <源单位> <目标单位> 转单位（如 convert 3 Jy mJy，数值与单位分别填入），redshift 算宇宙学距离，formula 查公式，obj 查天体，const 查常数。完整格式见各子命令帮助。",
+            "help": "天文计算：time 转时间，coord 转坐标，convert <数值> <源单位> <目标单位> 转单位（如 convert 3 Jy mJy），redshift 算宇宙学距离，formula 查公式，obj 查天体，const 查常数。完整格式见各子命令帮助。",
             "usage": "/astro <time|coord|convert|redshift|formula|obj|const> [参数]",
             "effect": "read",
             "examples": ["/astro time now", "/astro convert 3 Jy mJy"],

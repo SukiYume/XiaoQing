@@ -81,7 +81,9 @@
       "enabled": false,
       "approval_hours": 24,
       "max_steps": 80,
-      "context_chars": 160000
+      "context_chars": 160000,
+      "system_skills": true,
+      "skill_dirs": []
     },
     "xiaoqing_life": {
       "web_port": 12002,

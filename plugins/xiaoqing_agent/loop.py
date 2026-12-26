@@ -195,6 +195,7 @@ async def complete(
                 tools          = [tool.schema() for tool in tools.values()] if tools else None,
                 tool_choice    = "auto" if tools else None,
                 adapt_messages = env.adapt_messages,
+                pinned_model   = env.pinned_model,
             )
     except TimeoutError as exc:
         raise AIError("the task ran out of time during a model call") from exc

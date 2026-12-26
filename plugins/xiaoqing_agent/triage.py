@@ -122,12 +122,10 @@ async def triage_turn(
         session      = session,
         quoted       = quoted,
         images       = images,
-        capabilities = capability_summary(
-            context.get_command_catalog(), context.principal, for_triage=True
-        ),
-        initiator = initiator,
-        now       = "（".join(current_time(context)) + "）",
-        pending   = pending,
+        capabilities = capability_summary(context.get_command_catalog(), context.principal),
+        initiator    = initiator,
+        now          = "（".join(current_time(context)) + "）",
+        pending      = pending,
     )
     result = await ai.complete(triage_route(context), messages)
     return parse_decision(result.content, running=running)

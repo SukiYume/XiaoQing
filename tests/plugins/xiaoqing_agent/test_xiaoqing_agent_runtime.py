@@ -39,13 +39,14 @@ from plugins.xiaoqing_chat.message_parts import render_stored_message
 from plugins.xiaoqing_chat.runtime_state import bound_state
 from tests.helpers import private_scope
 from tests.helpers.assertions import message_parts
-from tests.helpers.asyncio_tools import wait_until
+from tests.helpers.asyncio_tools import run_with_subprocess_loop, wait_until
 from tests.helpers.settings_snapshot import principal_in
 from tests.helpers.xiaoqing_agent_test_support import (
     ADMIN_ID,
     GROUP_ID,
     MEMBER_ID,
     FakeAI,
+    ProcessTreeProbe,
     agent_context,
     ai_response,
     sent_texts,
@@ -108,6 +109,27 @@ async def test_selected_services_still_use_current_permission_and_catalog(runtim
     )
     await task.runner
     assert root.code not in context.ai.calls[0][1][0]["content"]
+
+
+async def test_the_overview_is_one_sentence_per_service_and_only_selected_ones_are_spelled_out(
+    runtime, tmp_path
+):
+    stock, parcel = (
+        build_command_catalog_node(
+            name,
+            {"name": name, "triggers": [name], "help": f"{name} 的用途。{name} 的参数细节。"},
+            root=True,
+        )
+        for name in ("stock", "parcel")
+    )
+    context = agent_context(tmp_path, catalog=(stock, parcel), ai=FakeAI([_final("好了")]))
+    task = runtime.start(
+        context, CONFIG, CHAT, request_text="查询库存", source="chat", plugins=("stock",)
+    )
+    await task.runner
+    system = context.ai.calls[0][1][0]["content"]
+    assert "stock 的用途" in system and "stock 的参数细节" in system and stock.code in system
+    assert "parcel 的用途" in system and "parcel 的参数细节" not in system
 
 
 def _reservation_root():
@@ -224,6 +246,38 @@ async def test_recalled_memory_reaches_a_new_session_even_if_marking_it_used_fai
     await runtime.shutdown()
     assert "他的咖啡都记在饮品这一类" in context.ai.calls[0][1][0]["content"]
     assert used == [{"op": "use", "ids": ["n1"]}]
+
+
+async def test_a_session_that_only_has_a_pinned_model_starts_like_a_new_one(runtime, tmp_path):
+    """先固定模型、再交代第一件事：这件事用固定的模型，照样带上记忆、近期任务和固定模型之前的聊天。"""
+
+    async def recall(_payload):
+        return {"blocks": {"speaker": "他喝咖啡不加糖"}, "note_ids": []}
+
+    memory = SimpleNamespace(recall=recall, record=AsyncMock(return_value={}))
+    context = agent_context(tmp_path, memory=memory, ai=FakeAI([_final("好"), _final("改好了")]))
+    await runtime.start(context, CONFIG, CHAT, request_text="订一杯咖啡", source="chat").runner
+    await runtime.sessions.clear(CHAT)
+    earlier = {"role": "user", "name": "主人", "text": "杯子要大的", "ts": time.time() - 60}
+    await runtime.sessions.pin_model(CHAT, "strong@high", idle_seconds=60)
+
+    task = runtime.start(
+        context,
+        CONFIG,
+        CHAT,
+        request_text = "照刚才说的改",
+        source       = "chat",
+        admin        = True,
+        history      = [earlier],
+    )
+    await task.runner
+    await runtime.shutdown()
+
+    first, second = context.ai.calls
+    assert (first[2]["pinned_model"], second[2]["pinned_model"]) == (None, "strong@high")
+    system, turn = second[1]
+    assert "他喝咖啡不加糖" in system["content"]
+    assert "订一杯咖啡" in turn["content"] and "杯子要大的" in turn["content"]
 
 
 def _final(text: str, files: list[str] | None = None) -> dict:
@@ -594,6 +648,55 @@ async def test_stop_cancels_without_delivering_and_records_it(runtime, tmp_path)
     assert context.actions == []
     assert _records(tmp_path)[-1]["status"] == "cancelled"
     assert await runtime.stop(CHAT, "", ADMIN) == []
+
+
+@pytest.mark.parametrize("ending", ["done", "error", "timeout", "stop", "forget", "shutdown"])
+def test_background_processes_end_with_their_task(runtime, tmp_path, monkeypatch, ending):
+    """任务做完、出错、到了硬超时、被停下、会话被忘掉或插件关闭：它启动的后台进程连同子进程都已经结束。"""
+
+    probe = ProcessTreeProbe(tmp_path)
+
+    async def scenario() -> None:
+        beating = asyncio.Event()
+
+        async def next_step(_route, _messages, _kwargs):
+            await probe.started()
+            beating.set()
+            if ending == "error":
+                raise ValueError("模型接口返回了看不懂的内容")
+            if ending != "done":
+                await asyncio.Event().wait()
+            return _final("服务起来过")
+
+        start = tool_call("process", {"action": "start", "command": probe.command})
+        context = agent_context(tmp_path, ai=FakeAI([ai_response("", [start]), next_step]))
+        task = runtime.start(
+            context, CONFIG, CHAT, request_text="起服务", source="chat", admin=True
+        )
+        await asyncio.wait_for(beating.wait(), 30)
+        if ending == "timeout":
+            # 把事件循环的时钟拨到任务的硬超时之后。
+            loop = asyncio.get_running_loop()
+            now  = loop.time
+            monkeypatch.setattr(loop, "time", lambda: now() + 2 * CONFIG.task_timeout_seconds)
+        elif ending == "stop":
+            await runtime.stop(CHAT, "", ADMIN)
+        elif ending == "forget":
+            await runtime.forget_scope(CHAT.key)
+            assert not runtime.workspace(CHAT).exists()
+        elif ending == "shutdown":
+            await runtime.shutdown()
+        await asyncio.wait({task.runner})
+        assert await probe.gone()
+        status = {
+            "done"    : "done",
+            "error"   : "failed",
+            "timeout" : "failed",
+            "shutdown": "interrupted",
+        }
+        assert task.status == status.get(ending, "cancelled")
+
+    run_with_subprocess_loop(scenario)
 
 
 async def test_result_handed_to_a_cancelled_waiter_is_still_delivered(runtime, tmp_path):
@@ -1171,6 +1274,70 @@ async def test_yes_to_an_expired_approval_runs_nothing_and_fences_its_call_for_t
     )
     await task.runner
     assert runner.run.await_args.args == (_RESERVE,) and runner.run.await_count == 1
+
+
+@pytest.mark.parametrize("mode", ["command", "stopped_in_prepare", "chat_turn"])
+def test_an_approved_background_process_ends_with_the_decision_or_the_turn(tmp_path, mode):
+    """同意执行的后台进程也不留下：用命令同意时随这次决定结束，结果里照实写明；在聊天里同意时归这一轮，
+    提示模型在本轮内接着用完，无论在准备阶段被停下还是这一轮正常结束都整树收回。"""
+
+    probe   = ProcessTreeProbe(tmp_path)
+    runtime = AgentRuntime(tmp_path)
+
+    async def scenario() -> None:
+        items = [("a1a1a1", "process", {"action": "start", "command": probe.command})]
+        if mode == "stopped_in_prepare":
+            items.append(("b2b2b2", "xiaoqing_command", {"command": _RESERVE}))
+        for approval_id, name, args in items:
+            approval = Approval(
+                approval_id   = approval_id,
+                owner         = f"qq:{ADMIN_ID}",
+                chain         = "s1",
+                name          = name,
+                args          = args,
+                code          = "",
+                effect        = "write",
+                expires_at    = time.time() + 3600,
+                request_texts = [],
+                keep_seconds  = 3600,
+            )
+            await runtime.approvals.add(approval, time.time())
+        reserving = asyncio.Event()
+
+        async def reserve(_command, **_kwargs):
+            await probe.started()
+            reserving.set()
+            await asyncio.Event().wait()
+
+        async def finish_turn(_route, messages, _kwargs):
+            await probe.started()
+            assert "这一轮结束时就会终止" in messages[-1]["content"]
+            return ai_response("后台任务已经跑完。")
+
+        decisions = [{"id": found, "approve": True, "quote": "都好"} for found, *_ in items]
+        replies   = [ai_response(json.dumps({"decisions": decisions}))]
+        if mode == "chat_turn":
+            replies.append(finish_turn)
+        here = _owner_here(tmp_path, SimpleNamespace(run=reserve), replies)
+        if mode == "stopped_in_prepare":
+            runtime.start(here, CONFIG, CHAT, request_text="都好", source="chat", admin=True)
+            await asyncio.wait_for(reserving.wait(), 30)
+            await runtime.stop(CHAT, "", ADMIN)
+        elif mode == "chat_turn":
+            task = runtime.start(here, CONFIG, CHAT, request_text="都好", source="chat", admin=True)
+            await task.runner
+        else:
+            result = await runtime.decide_in_person(
+                here, CONFIG, "a1a1a1", True, source="command", request_text="/agent approve a1a1a1"
+            )
+            assert result.state == "ok" and "结束" in result.content
+            (record,) = await runtime.recent_records(CHAT, 1)
+            assert record["result"] == result.content
+            # 没有收回的话，两个进程这时都已经起来了。
+            await asyncio.sleep(2)
+        assert await probe.gone()
+
+    run_with_subprocess_loop(scenario)
 
 
 async def test_yes_again_to_an_approved_item_runs_it_only_once(tmp_path):

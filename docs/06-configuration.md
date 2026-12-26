@@ -545,7 +545,7 @@ Provider 是提供模型接口的服务。`ai.providers.<name>` 接受下面三�
 
 直接写在 route 里的 `<provider>/<上游模型名>` 只接收文字，要让模型看图，就给它起一个带 `"vision": true` 的简称。语音转写和向量各有专用的接口，这两类 route 直接写模型标识即可，例如 `"transcription": "openai/gpt-transcribe"`。
 
-同一个上游模型只要定义一次，各条 route 用 `@<思考档位>` 选自己的档位。
+同一个上游模型只要定义一次，各条 route 用 `@<思考档位>` 选自己的档位。登记成简称的模型不写进 route 也能单独选用：插件调用时传 [`pinned_model`](05-api-reference.md#ai-capability)，Bot 管理员在聊天里用 [`/agent model`](../plugins/xiaoqing_agent/README.md#办事会话) 给自己的办事会话固定模型。
 
 ### 思考档位
 
@@ -788,7 +788,7 @@ python .githooks/check_private.py --all
 | 插件 | 要配置什么才能用 | 说明 |
 |---|---|---|
 | `xiaoqing_chat` | route `chat`、`reasoning`、`vision`，可选 route `embedding` 和字段 `ai.model_aliases` | [配置模型路由](../plugins/xiaoqing_chat/README.md#2-配置模型路由)、[行为配置](../plugins/xiaoqing_chat/README.md#行为配置) |
-| `xiaoqing_agent` | `enabled` 设为 `true`，route `agent`（模型要支持工具调用），可选 route `vision`、`triage` | [XiaoQing Agent](../plugins/xiaoqing_agent/README.md#开启) |
+| `xiaoqing_agent` | `enabled` 设为 `true`，route `agent`（模型要支持工具调用），可选 route `vision`、`triage`，以及决定 Bot 管理员的任务能用哪些技能目录的 `system_skills`、`skill_dirs` | [XiaoQing Agent](../plugins/xiaoqing_agent/README.md#开启)、[技能和项目约定](../plugins/xiaoqing_agent/README.md#技能和项目约定) |
 | `xiaoqing_life` | `enabled` 设为 `true`，route `reasoning`，可选 route `vision`、`transcription`；观测站端口 `web_port` | [XiaoQing Life](../plugins/xiaoqing_life/README.md#配置字段)、[观测站](../plugins/xiaoqing_life/README.md#小青观测站) |
 | `xiaoqing_memory` | 默认开启；整理夜间记忆要配置 route `reasoning` | [XiaoQing Memory](../plugins/xiaoqing_memory/README.md#配置字段) |
 | `xiaoqing_companion` | `default_on` 决定默认打开哪些账本 | [XiaoQing Companion](../plugins/xiaoqing_companion/README.md#配置) |

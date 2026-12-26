@@ -545,7 +545,7 @@ The value of `ai.models.<alias>` is a `<provider>/<upstream model name>` string,
 
 A `<provider>/<upstream model name>` written directly in a route accepts text only. To let a model read images, give it an alias with `"vision": true`. Speech transcription and embeddings have their own endpoints, so those routes can name the model directly, such as `"transcription": "openai/gpt-transcribe"`.
 
-Define each upstream model only once. Each route picks its own level with `@<thinking level>`.
+Define each upstream model only once. Each route picks its own level with `@<thinking level>`. A model with an alias can also be chosen on its own without being in the route: a plugin passes [`pinned_model`](05-api-reference.md#ai-capability), and a Bot administrator uses [`/agent model` (Chinese)](../../plugins/xiaoqing_agent/README.md#办事会话) in chat to pin a model for their own task session.
 
 ### Thinking level
 
@@ -788,7 +788,7 @@ This table lists the plugins that need configuration, and where their fields, de
 | Plugin | What to configure | Where it is described |
 |---|---|---|
 | `xiaoqing_chat` | The routes `chat`, `reasoning`, and `vision`, and optionally the route `embedding` and the field `ai.model_aliases` | [Model routes (Chinese)](../../plugins/xiaoqing_chat/README.md#2-配置模型路由), [behavior settings (Chinese)](../../plugins/xiaoqing_chat/README.md#行为配置) |
-| `xiaoqing_agent` | Set `enabled` to `true` and set the route `agent` (the model must support tool calls). The routes `vision` and `triage` are optional | [XiaoQing Agent (Chinese)](../../plugins/xiaoqing_agent/README.md#开启) |
+| `xiaoqing_agent` | Set `enabled` to `true` and set the route `agent` (the model must support tool calls). The routes `vision` and `triage` are optional, and so are `system_skills` and `skill_dirs`, which choose the skill directories that Bot administrators' tasks can use | [XiaoQing Agent (Chinese)](../../plugins/xiaoqing_agent/README.md#开启), [skills and project conventions (Chinese)](../../plugins/xiaoqing_agent/README.md#技能和项目约定) |
 | `xiaoqing_life` | Set `enabled` to `true` and set the route `reasoning`. The routes `vision` and `transcription` are optional. The observatory port is `web_port` | [XiaoQing Life (Chinese)](../../plugins/xiaoqing_life/README.md#配置字段), [observatory (Chinese)](../../plugins/xiaoqing_life/README.md#小青观测站) |
 | `xiaoqing_memory` | On by default. Set the route `reasoning` to consolidate memory at night | [XiaoQing Memory (Chinese)](../../plugins/xiaoqing_memory/README.md#配置字段) |
 | `xiaoqing_companion` | `default_on` chooses which ledgers are on by default | [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md#配置) |

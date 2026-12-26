@@ -540,7 +540,11 @@ def _model_targets(
     pinned_model: str | None             = None,
     required_modalities: tuple[str, ...] = (),
 ) -> tuple[_AIModelTarget, ...]:
-    """route 里有密钥的模型，按尝试顺序；转写和向量走各自的接口，不看模态。"""
+    """route 里有密钥的模型，按尝试顺序；转写和向量走各自的接口，不看模态。
+
+    ``pinned_model`` 只取这一个模型：route 里写着的，或者 ``config.ai.models`` 里登记的简称
+    （可带 ``@<档位>``）。没登记的模型不能固定。
+    """
 
     public_ai        = _mapping(config.get("ai", {}), "config.ai")
     providers        = _named_mapping(public_ai.get("providers", {}), "config.ai.providers")
@@ -550,7 +554,8 @@ def _model_targets(
 
     names = route.model_names
     if pinned_model is not None:
-        if pinned_model not in names:
+        written = _MODEL_REF_RE.fullmatch(pinned_model)
+        if pinned_model not in names and not (written and written["alias"] in models):
             raise AIConfigError("pinned model is not allowed by this route")
         names = (pinned_model,)
 
@@ -609,12 +614,15 @@ def list_configured_models(
     secrets: Mapping[str, Any],
     plugin_name: str,
     route_name: str,
+    pinned_model: str | None             = None,
     required_modalities: tuple[str, ...] = ("text",),
 ) -> tuple[AIModelInfo, ...]:
-    """解析并验证 route，返回不含凭据的有序模型列表。"""
+    """解析并验证 route，返回不含凭据的有序模型列表；给了 ``pinned_model`` 时只验证并返回它。"""
 
-    route = resolve_route_config(config, plugin_name, route_name)
-    targets = _model_targets(config, secrets, route, required_modalities=required_modalities)
+    route   = resolve_route_config(config, plugin_name, route_name)
+    targets = _model_targets(
+        config, secrets, route, pinned_model=pinned_model, required_modalities=required_modalities
+    )
     return tuple(
         AIModelInfo(
             name       = target.name,

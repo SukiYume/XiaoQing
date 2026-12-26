@@ -29,6 +29,7 @@ from tests.helpers.app_test_support import identity_service
 from tests.helpers.app_test_support import logged_lines as logged_lines
 from tests.helpers.app_test_support import restore_logging as restore_logging
 from tests.helpers.app_test_support import temp_app_root as temp_app_root
+from tests.helpers.app_test_support import user_home as user_home
 from tests.helpers.plugin_manager_test_support import PROBE
 
 # 需要详细日志的测试在自身范围内调整级别。

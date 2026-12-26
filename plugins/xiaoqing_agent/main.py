@@ -8,11 +8,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from dataclasses import asdict
 from typing import Any
 
+from core.sdk.ai import AIConfigError
 from core.sdk.capabilities import service_text
 from core.sdk.delivery import CommandOutcome, CommandState, command_result
 from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
@@ -22,6 +24,7 @@ from core.sdk.router import resolve_context_command_invocation
 from core.shared.log import LogEvent
 
 from .config import load_agent_config
+from .loop import AGENT_ROUTE
 from .prompts import configured_bot_name, configured_persona
 from .runtime import NOTHING_RUNNING, AgentRuntime, tell
 from .schedules import cancel_own, describe, repeat_words, user_schedules, where_words
@@ -58,6 +61,8 @@ HELP_TEXT = """🛠 小青 agent
 /agent history           本会话最近的任务
 /agent result <任务ID>   重新发送某个已结束任务的结果
 /agent new               开始新的办事会话
+/agent undo [轮数]       撤回最近几轮办事的对话记忆，不填是 1 轮
+/agent model [模型标识|reset]  看、固定或恢复这段办事会话用的模型（Bot 管理员）
 /agent schedule          你排着的定时任务（群里只列在这个群排的）和等你点头的事（私聊）
 /agent schedule cancel <编号>  取消一条定时任务
 /agent approve <编号>    照原样做一件等你点头的事（私聊）
@@ -557,6 +562,90 @@ def _route(args: str, context: Any, depth: int = 1) -> tuple[str, str]:
     return words[depth - 1].casefold(), (rest[depth].strip() if len(rest) > depth else "")
 
 
+async def _undo_command(
+    context: Any, runtime: AgentRuntime, chat: ChatRef, count: str
+) -> CommandOutcome:
+    """``/agent undo [轮数]``：撤掉发起人自己的办事会话里最近几轮，不填是 1 轮。"""
+
+    if count and not (count.isdecimal() and int(count)):
+        return CommandOutcome("error", result_text="用法: /agent undo [轮数]")
+    if any(task.chat.owner == chat.owner for task in runtime.running_in(chat)):
+        return CommandOutcome("error", result_text="你还有任务在跑，先用 /agent stop 停下再撤回。")
+    asked        = int(count or 1)
+    idle_seconds = load_agent_config(context).session_idle_minutes * 60
+    undone, left = await runtime.sessions.undo(chat, asked, idle_seconds=idle_seconds)
+    if not undone:
+        return CommandOutcome(
+            "error", result_text="没有可以撤回的轮次：办事会话是空的，或者隔久了已经从头开始。"
+        )
+    absorbed = "（更早的几轮已经并进撤掉的那轮的进度摘要，一起撤了）" if undone > asked else ""
+    emptied  = (
+        ""
+        if left
+        else "这段办事会话撤空了，下一件事和 /agent new 之后一样从头开始，最近的聊天和任务记录我还看得到。"
+    )
+    return CommandOutcome(
+        "completed",
+        result_text=f"好，撤回了最近 {undone} 轮{absorbed}，还剩 {left} 轮。{emptied}"
+        "只撤回了对话记忆，已经写入磁盘的文件或执行过的外部操作不会自动撤销。",
+    )
+
+
+async def _model_command(
+    context: Any, runtime: AgentRuntime, chat: ChatRef, target: str
+) -> CommandOutcome:
+    """``/agent model``：看发起人的办事会话用哪个模型；带模型标识时固定它，``reset`` 恢复 agent 路由。
+
+    固定之前按配置核对一遍（不发请求），用不了的不写进会话。
+    """
+
+    if len(target.split()) > 1:
+        return CommandOutcome("error", result_text="用法: /agent model [模型标识|reset]")
+    ai           = context.capabilities.ai
+    idle_minutes = load_agent_config(context).session_idle_minutes
+    if target.casefold() in {"reset", "default"}:
+        await runtime.sessions.pin_model(chat, "", idle_seconds=idle_minutes * 60)
+        return CommandOutcome("completed", result_text="好，下一件事起按 agent 路由选模型。")
+    if target:
+        if not idle_minutes:
+            return CommandOutcome(
+                "error",
+                result_text="办事会话已关闭（session_idle_minutes 为 0），固定不了模型。",
+            )
+        try:
+            ai.list_models(AGENT_ROUTE, pinned_model=target)
+        except AIConfigError as exc:
+            return CommandOutcome(
+                "error",
+                result_text=f"固定不了 {target}：{exc}。能固定的是 config.ai.models 里登记的简称，"
+                "末尾可以带 @思考档位；现在可用的见 /agent model。",
+            )
+        await runtime.sessions.pin_model(chat, target, idle_seconds=idle_minutes * 60)
+        return CommandOutcome(
+            "completed",
+            result_text=f"好，下一件事起这段办事会话固定用 {target}。/agent model reset 恢复默认，"
+            f"/agent new，或者从现在起隔 {idle_minutes:g} 分钟没办事，也会恢复。",
+        )
+    session = await runtime.sessions.load(chat, idle_seconds=idle_minutes * 60)
+    if session is not None and session.model:
+        current = f"这段办事会话固定用 {session.model}。"
+    else:
+        try:
+            route   = "、".join(model.name for model in ai.list_models(AGENT_ROUTE))
+            current = f"没有固定模型，按 agent 路由依次用：{route}。"
+        except AIConfigError as exc:
+            current = f"没有固定模型，agent 路由现在没有可用的模型：{exc}。"
+    usable = []
+    for alias in context.get_settings_snapshot().config.get("ai", {}).get("models", {}):
+        with contextlib.suppress(AIConfigError):
+            ai.list_models(AGENT_ROUTE, pinned_model=alias)
+            usable.append(alias)
+    return CommandOutcome(
+        "completed",
+        result_text=f"{current}\n可以固定的简称：{'、'.join(usable) or '无'}（末尾可以带思考档位，如 @high）",
+    )
+
+
 async def _schedule_command(
     context: Any, runtime: AgentRuntime, chat: ChatRef, args: str
 ) -> CommandOutcome:
@@ -653,6 +742,10 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             return command_result("用法: /agent new", "error")
         await runtime.sessions.clear(chat)
         return command_result("好，前面办过的事先放下，下一件从头开始。")
+    if action == "undo":
+        return (await _undo_command(context, runtime, chat, rest)).segments()
+    if action == "model":
+        return (await _model_command(context, runtime, chat, rest)).segments()
     if action == "schedule":
         return (await _schedule_command(context, runtime, chat, request.args)).segments()
     if action in {"approve", "reject"}:

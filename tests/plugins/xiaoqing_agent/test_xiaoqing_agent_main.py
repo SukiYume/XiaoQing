@@ -753,18 +753,19 @@ async def test_a_new_session_replaces_an_expired_one(tmp_path):
     store = SessionStore(tmp_path)
     old   = Session({"role": "system", "content": "旧"})
     await store.append(CHAT, old, _session_turn("old", "旧事"), max_turns=8)
+    await store.pin_model(CHAT, "strong", idle_seconds=60)
     path = store.root / CHAT.key / f"{private_scope(CHAT.user_id)}.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     data["updated_at"] = time.time() - 3600
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     assert await store.load(CHAT, idle_seconds=60) is None
 
-    fresh = await store.new_session(CHAT, {"role": "system", "content": "新"})
+    fresh = await store.new_session(CHAT)
     await store.append(CHAT, fresh, _session_turn("next", "新的一件事"), max_turns=8)
     session = await store.load(CHAT, idle_seconds=60)
-    # 过期的会话不会被接上。
-    assert session is not None and session.messages()[0]["content"] == "新"
-    assert [turn["task_id"] for turn in session.turns] == ["next"]
+    # 过期的会话不会被接上，它固定的模型也不沿用。
+    assert session is not None and session.session_id == fresh.session_id
+    assert [turn["task_id"] for turn in session.turns] == ["next"] and session.model == ""
     await store.clear(CHAT)
     assert await store.load(CHAT, idle_seconds=60) is None
 
@@ -772,7 +773,7 @@ async def test_a_new_session_replaces_an_expired_one(tmp_path):
 async def _saved_session(store: SessionStore, task_id: str) -> Session:
     """开一份新会话并存下一轮，返回之后任务开始时读到的那份会话。"""
 
-    base = await store.new_session(CHAT, {"role": "system", "content": "办事"})
+    base = await store.new_session(CHAT)
     await store.append(CHAT, base, _session_turn(task_id, f"{task_id} 的话"), max_turns=8)
     loaded = await store.load(CHAT, idle_seconds=60)
     assert loaded is not None
@@ -802,13 +803,169 @@ async def test_late_task_keeps_the_replacement_session(tmp_path, replaced_by):
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         assert await store.load(CHAT, idle_seconds=60) is None
 
-    fresh = await store.new_session(CHAT, {"role": "system", "content": "新会话"})
+    fresh = await store.new_session(CHAT)
     await store.append(CHAT, fresh, _session_turn("new", "新的一件事"), max_turns=8)
     await store.append(CHAT, old_session, _session_turn("late", "迟到的一轮"), max_turns=8)
 
     session = await store.load(CHAT, idle_seconds=60)
     assert session is not None and session.session_id == fresh.session_id
     assert [turn["task_id"] for turn in session.turns] == ["new"]
+
+
+async def test_a_model_pinned_while_an_errand_runs_stays_with_the_session(tmp_path):
+    """任务进行中固定的模型不被任务结束时的写回盖掉；第一件事还没办完、会话还没存下时也一样。"""
+
+    store   = SessionStore(tmp_path)
+    session = await store.new_session(CHAT)
+    for number, model in enumerate(["strong", "fast@high", ""], start=1):
+        await store.pin_model(CHAT, model, idle_seconds=60)
+        await store.append(CHAT, session, _session_turn(f"t{number}", "一件事"), max_turns=8)
+        session = await store.load(CHAT, idle_seconds=60)
+        assert session is not None
+        assert (session.model, len(session.turns)) == (model, number)
+
+
+async def test_an_admin_pins_the_model_for_their_own_errands(temp_app_root, monkeypatch):
+    """/agent model 列出此刻能固定的简称；固定后接下来的事都用它，reset 和 /agent new 恢复 agent 路由。
+    用不了的模型不写进会话；不是 Bot 管理员的人调不动这条命令，他的任务也不用固定过的模型。"""
+
+    app = configured_app(
+        temp_app_root,
+        plugins = {"xiaoqing_agent": {"enabled": True}},
+        ai      = {
+            "providers": {
+                "north": {"api_base": "https://north.example/v1"},
+                "south": {"api_base": "https://south.example/v1"},
+            },
+            "models": {"fast": "north/f-1", "strong": "north/s-1", "keyless": "south/k-1"},
+            "routes": {"agent": "fast@low"},
+        },
+        secrets={
+            "admin_user_ids": [f"qq:{ADMIN_ID}"],
+            "ai"            : {"providers": {"north": {"api_key": "<NORTH_API_KEY>"}}},
+        },
+    )
+    try:
+        # agent 的人设卡读聊天的配置，聊天也装上
+        for name in ("xiaoqing_memory", "xiaoqing_chat", "xiaoqing_agent"):
+            await load_shipped_plugin(app, name)
+        model = script_model(app, monkeypatch, [ai_response("办好了")] * 8)
+
+        async def pinned_for(text: str, user_id: int = ADMIN_ID) -> str | None:
+            """办一件事，返回它的模型调用固定在哪个模型上。"""
+
+            before = len(model.calls)
+            await say(app, f"/agent run {text}", user_id, GROUP_ID)
+            (call,) = model.calls[before:]
+            return call[2]["pinned_model"]
+
+        async def switch(model_name: str = "", user_id: int = ADMIN_ID) -> str:
+            return await say(app, f"/agent model {model_name}", user_id, GROUP_ID)
+
+        shown = await switch()
+        assert "fast@low" in shown and "strong" in shown and "keyless" not in shown
+        for unusable in ("keyless", "unlisted", "north/s-1", "strong@max", "strong fast"):
+            await switch(unusable)
+        await switch("strong", MEMBER_ID)
+        assert await pinned_for("数一数箱子", MEMBER_ID) is None
+        assert await pinned_for("数一数杯子") is None
+
+        await say(app, "/agent new", ADMIN_ID, GROUP_ID)
+        await switch("strong@high")
+        assert "strong@high" in await switch()
+        assert await pinned_for("数一数碗") == "strong@high"
+        assert await pinned_for("再数一遍") == "strong@high"
+
+        await switch("reset")
+        assert await pinned_for("最后数一遍") is None
+        assert "数一数碗" in str(model.calls[-1][1])
+        await switch("strong")
+        await say(app, "/agent new", ADMIN_ID, GROUP_ID)
+        assert await pinned_for("数一数盘子") is None
+
+        # 会话快过期时固定：过期从固定的那一刻重新算起，隔一会儿办的事仍用它。
+        now = time.time
+        monkeypatch.setattr(time, "time", lambda: now() + 119 * 60)
+        await switch("strong")
+        monkeypatch.setattr(time, "time", lambda: now() + 121 * 60)
+        assert await pinned_for("数一数筷子") == "strong"
+
+        app.config_manager.update_secret("admin_user_ids", [])
+        assert await pinned_for("数一数勺子") is None
+        app.config_manager.update_secret("admin_user_ids", [f"qq:{ADMIN_ID}"])
+
+        # agent 路由里的模型都没有密钥时，照样列得出此刻能固定的。
+        await switch("default")
+        app.config_manager.update_secret("ai.providers", {"south": {"api_key": "<SOUTH_API_KEY>"}})
+        shown = await switch()
+        assert "keyless" in shown and "strong" not in shown
+    finally:
+        await app.scheduler.shutdown_async()
+
+
+async def _outcome(context: PluginContext, args: str) -> tuple[str, str]:
+    """在群里发一条 /agent 命令，返回结局和回复的文字。"""
+
+    event = {"user_id": ADMIN_ID, "group_id": GROUP_ID}
+    reply = await agent_main.handle(PluginRequest(command="agent", args=args, event=event), context)
+    return reply.command_outcome.state, text_segments_text(reply)
+
+
+async def test_a_model_cannot_be_pinned_while_sessions_are_switched_off(tmp_path):
+    context = agent_context(tmp_path, catalog=_catalog(), agent_config={"session_idle_minutes": 0})
+    assert (await _outcome(context, "model strong"))[0] == "error"
+    assert not (tmp_path / "sessions").exists()
+
+
+async def test_undo_takes_back_the_latest_turns_of_the_session(context):
+    """/agent undo 默认撤一轮，超过现有轮数就全撤；会话用过的服务跟着留下的轮次走，固定的模型不变。"""
+
+    store = agent_main.get_runtime(context).sessions
+    base  = await store.new_session(CHAT)
+    for number in range(4):
+        turn = {**_session_turn(f"t{number}", "一件事"), "plugins": [f"service{number}"]}
+        await store.append(CHAT, base, turn, max_turns=8)
+    await store.pin_model(CHAT, "strong", idle_seconds=60)
+
+    for args in ("undo 0", "undo -1", "undo 一轮", "undo 1 2"):
+        assert (await _outcome(context, args))[0] == "error"
+    for args, undone, left in (("undo", 1, 3), ("undo 2", 2, 1), ("undo 9", 1, 0)):
+        state, reply = await _outcome(context, args)
+        session = await store.load(CHAT, idle_seconds=60)
+        assert state == "completed" and f"{undone} 轮" in reply and f"{left} 轮" in reply
+        # 撤空等于从头开始，回复里说明。
+        assert ("/agent new" in reply) is (left == 0)
+        assert [turn["task_id"] for turn in session.turns] == [f"t{n}" for n in range(left)]
+        assert session.plugins == [f"service{n}" for n in range(left)]
+        assert session.model == "strong"
+    assert (await _outcome(context, "undo"))[0] == "error"
+
+
+async def test_undoing_a_compacted_turn_also_takes_back_the_turns_it_absorbed(context):
+    """压缩过的一轮撤掉以后，被它接替的几轮没有消息可接：一并撤掉，下一件事从头开始。"""
+
+    store = agent_main.get_runtime(context).sessions
+    first = await _saved_session(store, "t0")
+    await store.append(CHAT, first, _session_turn("t1", "看完网页"), max_turns=8, absorbs=True)
+
+    state, reply = await _outcome(context, "undo")
+
+    assert state == "completed" and "2 轮" in reply and "0 轮" in reply
+    assert await store.load(CHAT, idle_seconds=60) is None
+
+
+async def test_undo_waits_only_for_the_initiators_own_task(context):
+    runtime = agent_main.get_runtime(context)
+    await _saved_session(runtime.sessions, "t0")
+    mine   = AgentTask("run001", CHAT, "画一张图", "chat")
+    theirs = AgentTask("run002", ChatRef(MEMBER_ID, GROUP_ID), "查一篇文章", "chat")
+
+    runtime.running = {task.task_id: task for task in (mine, theirs)}
+    assert (await _outcome(context, "undo"))[0] == "error"
+    assert await runtime.sessions.load(CHAT, idle_seconds=60) is not None
+
+    del runtime.running[mine.task_id]
+    assert (await _outcome(context, "undo"))[0] == "completed"
 
 
 async def test_a_due_schedule_without_a_free_slot_says_so_where_it_was_made(tmp_path):

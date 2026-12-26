@@ -22,8 +22,8 @@
             "name": "agent",
             "triggers": ["agent"],
             "list_in_agent": false,
-            "help": "执行任务并交付结果，status 查运行状态，stop 停止任务，history 查记录，result 补发结果，new 开始新的办事会话，schedule 看和取消自己的定时任务（群里只列在这个群排的），approve、reject 同意或不要一件等你点头的事（只在私聊）。短任务当轮交付，耗时任务后台继续并按实际进展反馈；同一个人接着说会接上前面的事；任务权限跟随发起人。",
-            "usage": "/agent <run|status|stop|history|result|new|schedule|approve|reject|help> [参数]",
+            "help": "执行任务并交付结果，status 查运行状态，stop 停止任务，history 查记录，result 补发结果，new 开始新的办事会话，undo 撤回最近几轮办事的对话记忆，model 看或固定办事会话用的模型（Bot 管理员），schedule 看和取消自己的定时任务（群里只列在这个群排的），approve、reject 同意或不要一件等你点头的事（只在私聊）。短任务当轮交付，耗时任务后台继续并按实际进展反馈；同一个人接着说会接上前面的事；任务权限跟随发起人。",
+            "usage": "/agent <run|status|stop|history|result|new|undo|model|schedule|approve|reject|help> [参数]",
             "effect": "read",
             "examples": ["/agent status"],
             "invalid_examples": ["/agent unknown-command"],
@@ -80,6 +80,25 @@
                     "match": "exact",
                     "examples": ["/agent new"],
                     "invalid_examples": ["/agent new extra"]
+                },
+                {
+                    "name": "undo",
+                    "aliases": ["撤回", "回退"],
+                    "help": "撤回你在本会话里和小青办过的最近几轮，不填是 1 轮，下一件事接着更早的说；只撤回对话记忆，写过的文件和执行过的操作不会撤销；有自己的任务在跑时先停下",
+                    "usage": "/agent undo [轮数]",
+                    "effect": "delete",
+                    "examples": ["/agent undo", "/agent undo 2"],
+                    "invalid_examples": ["/agent undo 0"]
+                },
+                {
+                    "name": "model",
+                    "aliases": ["模型"],
+                    "help": "看你在本会话里办事用的模型和可以固定的模型简称；带模型标识（简称末尾可带 @思考档位）时，下一件事起固定用它；reset（或 default）恢复 agent 路由，/agent new 或隔久没办事也会恢复",
+                    "usage": "/agent model [模型标识|reset]",
+                    "effect": "write",
+                    "permission": "bot_admin",
+                    "examples": ["/agent model", "/agent model gpt-terra@high", "/agent model reset"],
+                    "invalid_examples": ["/agent model gpt-terra extra"]
                 },
                 {
                     "name": "schedule",

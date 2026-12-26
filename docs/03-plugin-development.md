@@ -1266,8 +1266,8 @@ reply = result.content
 
 `greet_demo` 调用 `chat` 时，Core 先找 `ai.routes` 里的 `greet_demo.chat`，没有时再找全局的 `chat`。插件里用的 route 名不带点，带点的名字调用时报配置错误。route 的值是一个模型标识，或者按尝试顺序排列的模型标识列表。Core 为当前插件解析模型和凭据。每个插件独立声明任务默认参数。详见 [AI/VLM 注册表](06-configuration.md#aivlm-注册表)。
 
-- 管理员排查问题时，用 `pinned_model` 指定 route 里的一个模型。
-- `list_models()` 返回符合输入类型要求、可以使用的模型，每项有 `name`（route 里写的模型标识）、`provider`、`model` 和 `modalities`。
+- 只想用某一个模型时，传 `pinned_model`：route 里写着的，或者 `ai.models` 里登记的简称，末尾可以带思考档位。Core 只试这一个，不换备用模型。
+- `list_models()` 返回符合输入类型要求、可以使用的模型，带上 `pinned_model` 时只核对并返回这一个，每项有 `name`（route 里写的模型标识）、`provider`、`model` 和 `modalities`。
 - 结果里有 `content`（回复文字）、`profile`（实际用到的模型，写法同 `name`）、`finish_reason` 和完整的 `response`。
 
 完整的参数和返回值见 [API 参考的 AI Capability](05-api-reference.md#ai-capability)。

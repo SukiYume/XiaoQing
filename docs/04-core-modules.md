@@ -60,7 +60,7 @@
 | `shared/image_validation.py` | 检查图像格式、像素数与动画帧数 |
 | `shared/lifecycle.py` | 取消时仍要做完的收尾工作、后台任务登记和按键互斥锁 |
 | `shared/log.py` | 结构化日志、request ID 关联、脱敏和运行指标 |
-| `shared/process_tree.py` | 运行外部命令，限制输出，超时或取消时回收整个进程树 |
+| `shared/process_tree.py` | 运行外部命令，限制输出，超时或取消时回收整个进程树；也能启动一条持续运行的命令，把整棵进程树交给调用方管理 |
 | `shared/text.py` | 检查控制字符，清洗和截断外部文字，核对摘录，隐去记录里的凭据 |
 | `shared/windows_job.py` | 使用 Windows Job Object 约束和关闭进程树 |
 

@@ -466,22 +466,28 @@ This plugin is off by default. Routes go in the top-level `ai.routes`. See [plug
 小青，明天上午帮我查一下有没有新文章
 /agent status
 /agent stop all
-/agent result <任务ID>
+/agent undo
 /agent schedule
 /agent approve <编号>
 ```
 
-The first three are messages to XiaoQing: add a task to submit a weekly report at 3:00 tomorrow afternoon, draw a sine and cosine chart (Bot administrators only), and check for new articles tomorrow morning. Anyone can use `/agent`. `status` shows running tasks, `stop` stops them, `result` sends a result again, `schedule` lists and cancels your scheduled tasks, and `approve` allows an action that is waiting for you. In private chat, `schedule` lists all of your scheduled tasks. In a group, it lists only the ones you scheduled in that group. `approve` and `reject` work only in private chat.
+The first three are messages to XiaoQing: add a task to submit a weekly report at 3:00 tomorrow afternoon, draw a sine and cosine chart (Bot administrators only), and check for new articles tomorrow morning. Anyone can use `/agent`. `status` shows running tasks, `stop` stops them, `undo` takes back the last round of the task conversation, `schedule` lists and cancels your scheduled tasks, and `approve` allows an action that is waiting for you. In private chat, `schedule` lists all of your scheduled tasks. In a group, it lists only the ones you scheduled in that group. `approve` and `reject` work only in private chat. Bot administrators can also use `/agent model` to see or change the model for their own task session.
 
 **Permissions**
 
 The agent uses the requester's current permissions and checks them, along with where each command can be used, every time. Existing XiaoQing commands work as if you had sent them yourself. Python, Shell, and file access follow `/shell`, SSH follows `/ssh`, and Codex follows `/codex`. The `plugin.json` files for those three commands limit them to Bot administrators. In private chat, Bot administrators can also ask her to work in other chats, such as reading a group's recent messages, saying something there as herself, or withdrawing a message. All of this goes through `/channel`.
 
+**Work on the local machine (Bot administrators)**
+
+- She can run a slow script or a local service in the background, check on it while it runs, and stop everything when the task ends.
+- When a task matches a skill, she reads its `SKILL.md` before she starts. Her own skills live in `data/xiaoqing_agent/skills/`. The machine's shared `~/.agents/skills` and `~/.agent/skills` are available by default, and `system_skills` turns them off.
+- In a project directory you name, she reads its `AGENTS.md` or `CLAUDE.md` first. She keeps intermediate files in her own working directory and out of the project.
+
 **Running a task**
 
 - When you clearly talk to XiaoQing, the `triage` route first decides whether you're chatting, starting a task, checking its progress, stopping it, or adding something to a running task.
 - The task runs in the background. If it finishes within `inline_wait_seconds` (12 by default), the result becomes the reply to that message. Otherwise, this turn's reply is the line she said when she started, such as "let me check", or nothing if she said none. The task continues in the background, and when it is done she sends the result to the original chat, mentioning the requester first in a group. If the result can't be delivered, use `/agent result` to send it again.
-- If the same person says “the second one” or “change that amount to 15” in the same chat, she continues the earlier work. After 120 minutes of silence, or after `/agent new`, she starts over.
+- If the same person says “the second one” or “change that amount to 15” in the same chat, she continues the earlier work. After 120 minutes of silence, or after `/agent new`, she starts over. If the work goes off track, use `/agent undo` to take back the last round and carry on from there. Files already written and actions already carried out are not undone.
 - Each chat has a working directory that is kept long term. Everyone in a group can see the group's tasks, and only the person who started a task or a Bot administrator can stop it or add instructions.
 
 **Ask her to do something later**
@@ -1159,7 +1165,7 @@ Permissions here apply to top-level commands. Their subcommands might need more 
 | `voice` | `/语音`, `/念`, `/tts` | Public | Private, Group |
 | `wolframalpha` | `/alpha`, `/wolfram`, `/wa`, `/计算` | Public | Private, Group |
 | `xiaoai` | `/xiaoai`, `/小爱`, `/米家` | Bot administrator | Private |
-| `xiaoqing_agent` | `/agent` | Public (tools follow initiator permissions) | Private, Group |
+| `xiaoqing_agent` | `/agent` | Public (`model` needs a Bot administrator; tools follow initiator permissions) | Private, Group |
 | `xiaoqing_chat` | `/xc` | Public | Private, Group |
 | `xiaoqing_chat` | `/channel` | Bot administrator | Private |
 | `xiaoqing_companion` | `/companion`, `/主动` | Public (switching a group's ledger needs a group administrator) | Private, Group |

@@ -317,7 +317,7 @@ CHIME 和地震快讯使用 `sdk/delivery.py` 保存各个群的通知进度。�
 | 插件 | 拥有 | 提供的服务 | 关闭或不在时 |
 |---|---|---|---|
 | `xiaoqing_chat` | 聊天记录、回复时机、人设和主动开口的节律 | `core.observe_outgoing_action`、`chat.history`、`chat.finish_text`、`chat.redact`、`chat.rhythm`、`chat.ledger_switched`、`chat.urgent_offer`、`chat.day`；以 `smalltalk_provider` 的身份接收消息 | 角色不参与聊天 |
-| `xiaoqing_agent` | 任务、工作目录、任务记录、待批准项和免问清单 | `agent.handle_turn`、`agent.report_delivery`、`agent.schedules`；给 Core 的 `agent.run_schedule`；给本人的 `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule`；给账本状态快照的 `agent.summary` | 聊天照常，只是不办事；排着的定时任务到点不跑 |
+| `xiaoqing_agent` | 任务、工作目录、任务记录、待批准项和免问清单，以及小青自己的技能 | `agent.handle_turn`、`agent.report_delivery`、`agent.schedules`；给 Core 的 `agent.run_schedule`；给本人的 `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule`；给账本状态快照的 `agent.summary` | 聊天照常，只是不办事；排着的定时任务到点不跑 |
 | `xiaoqing_life` | 经历、词条、表达、小课题、作品、档案和梗图 | `life.turn_context`、`life.export_memes` | 聊天的提示词与没装时一致 |
 | `xiaoqing_memory` | 原始记录、笔记和页面 | `memory.record`、`memory.recall`、`memory.search`、`memory.page` | 其他四个插件照常工作，只是没有长期记忆 |
 | `xiaoqing_companion` | 每个人、每个群一本账：开关、还没说的素材、在途的认领、说过的素材和结局统计 | `companion.offer`、`companion.retract`（开放）、`companion.material`、`companion.context`、`companion.claim`、`companion.report_outcome`、`companion.enabled_scopes` | 私聊主动联系没有人，群聊主动开口照常、只是没有递来的素材 |

@@ -427,7 +427,8 @@ async def test_service_command_uses_a_private_connection_and_always_disconnects(
 
 
 async def test_service_command_truncates_output_and_reports_timeout(monkeypatch, tmp_path):
-    limit = ssh_manager_module.SERVICE_OUTPUT_CHARS
+    limit = 32_000
+    monkeypatch.setattr(ssh_manager_module, "SERVICE_OUTPUT_CHARS", limit)
     remote = _FakeRemote(monkeypatch, output=b"a" * limit + b"b" * 30, hang=True)
     manager = await _ready_manager(tmp_path)
 

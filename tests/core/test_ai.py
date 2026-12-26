@@ -514,15 +514,45 @@ async def test_ai_tells_an_overlong_context_from_other_bad_requests_and_retries_
     assert len(session.requests) == 1
 
 
-async def test_ai_pinned_model_is_strict_and_skips_other_profiles(ai_settings):
+@pytest.mark.parametrize("pinned", ["backup-text", "backup-text@high", "backup-vision"])
+async def test_ai_pinned_model_is_strict_and_skips_other_profiles(ai_settings, pinned):
+    """route 里的模型和 ``config.ai.models`` 里登记的简称（可带思考档位）都能固定，只用它一个。"""
+
     config, secrets = ai_settings
     session = json_session(_completion("pinned"))
 
-    result = await _chat(session, config, secrets, pinned_model="backup-text")
+    result = await _chat(session, config, secrets, pinned_model=pinned)
 
     assert result.content == "pinned"
-    assert result.profile == "backup-text"
-    assert session.requests[0][1] == "https://backup.example/api/chat/completions"
+    assert result.profile == pinned
+    assert [url for _, url, _ in session.requests] == [
+        "https://backup.example/api/chat/completions"
+    ]
+    (model,) = list_configured_models(
+        config=config, secrets=secrets, plugin_name="demo", route_name="chat", pinned_model=pinned
+    )
+    assert (model.name, model.provider) == (pinned, "backup")
+
+
+@pytest.mark.parametrize(
+    "pinned", ["backup/backup-model", "unlisted", "unlisted@high", "backup-text@max", "backup text"]
+)
+async def test_ai_pinned_model_must_be_in_the_route_or_a_registered_alias(ai_settings, pinned):
+    config, secrets = ai_settings
+    session = QueuedAiohttpSession()
+
+    with pytest.raises(AIConfigError, match="not allowed by this route"):
+        await _chat(session, config, secrets, pinned_model=pinned)
+    with pytest.raises(AIConfigError, match="not allowed by this route"):
+        list_configured_models(
+            config       = config,
+            secrets      = secrets,
+            plugin_name  = "demo",
+            route_name   = "chat",
+            pinned_model = pinned,
+        )
+
+    assert session.requests == []
 
 
 async def test_ai_route_rejects_modality_mismatch_before_network(ai_settings):
@@ -1031,6 +1061,14 @@ async def test_ai_missing_pinned_key_and_empty_chain_fail_before_network(ai_sett
     session                                          = QueuedAiohttpSession()
     with pytest.raises(AIConfigError, match="pinned model.*missing API key"):
         await _chat(session, config, secrets, content="hi", pinned_model="primary-text")
+    with pytest.raises(AIConfigError, match="pinned model.*missing API key"):
+        list_configured_models(
+            config       = config,
+            secrets      = secrets,
+            plugin_name  = "demo",
+            route_name   = "chat",
+            pinned_model = "primary-text@high",
+        )
     with pytest.raises(AIConfigError, match="no models with an API key"):
         await _chat(session, config, {}, content="hi")
     assert session.requests == []

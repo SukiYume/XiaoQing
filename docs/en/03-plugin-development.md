@@ -1267,8 +1267,8 @@ reply = result.content
 
 When `greet_demo` calls `chat`, Core looks in `ai.routes` for `greet_demo.chat` first, then for the global `chat`. A route name used by a plugin contains no dot; a call with a dotted name fails with a configuration error. The value of a route is one model reference, or a list of model references in the order Core should try them. Core resolves models and credentials for the caller. Each plugin owns its task defaults. See the [AI/VLM registry](06-configuration.md#aivlm-registry).
 
-- To diagnose a problem, an administrator can use `pinned_model` to choose a specific model on the route.
-- `list_models()` returns the available models that support the required input types. Each entry has `name` (the model reference as written in the route), `provider`, `model` and `modalities`.
+- To use one particular model, pass `pinned_model`: a model written in the route, or an alias from `ai.models`, optionally with a thinking level at the end. Core tries only that model and never falls back to another.
+- `list_models()` returns the available models that support the required input types. With `pinned_model`, it checks and returns only that one. Each entry has `name` (the model reference as written in the route), `provider`, `model` and `modalities`.
 - The result has `content` (the reply text), `profile` (the model actually used, written like `name`), `finish_reason` and the full `response`.
 
 For the full parameters and return values, see [AI Capability in the API reference](05-api-reference.md#ai-capability).

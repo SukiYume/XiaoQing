@@ -161,6 +161,15 @@ class AIService:
         return await self._complete(route_name=route, messages=messages, **options)
 
     def list_models(
-        self, route: str, *, required_modalities: tuple[str, ...] = ("text",)
+        self,
+        route: str,
+        *,
+        pinned_model: str | None             = None,
+        required_modalities: tuple[str, ...] = ("text",),
     ) -> tuple[AIModelInfo, ...]:
-        return self._list_models(route_name=route, required_modalities=required_modalities)
+        """route 里此刻可用的模型；给了 ``pinned_model`` 时只看它能不能固定，不能时抛 ``AIConfigError``。"""
+        return self._list_models(
+            route_name          = route,
+            pinned_model        = pinned_model,
+            required_modalities = required_modalities,
+        )

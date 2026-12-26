@@ -26,7 +26,8 @@ from core.sdk.router import (
     resolve_catalog_invocation,
     resolve_command_text,
 )
-from core.shared.process_tree import ProcessResult, run_process
+from core.shared.lifecycle import to_thread_owned
+from core.shared.process_tree import ProcessResult, run_process, smart_decode
 from core.shared.text import MIN_REDACT_CHARS, head_tail_preview
 
 from . import receipts
@@ -40,6 +41,7 @@ from .approvals import (
     runs_unattended,
 )
 from .config import AgentConfig
+from .processes import MAX_RUNNING, BackgroundProcess, ProcessTable
 from .prompts import command_allowed
 from .shells import ShellSpec
 from .tasks import AgentTask, Outcome
@@ -61,7 +63,9 @@ _TRUNCATION_MARKER   = "\n…（中间输出已省略）…\n"
 _CATALOG_CODE_RE     = re.compile(r"命令码：([^；\s]+)；")
 _MAX_BATCH_COMMANDS  = 20
 _NOTES_STOP          = "没有执行：发起人刚补充了要求，剩下的命令按新要求重新安排。"
-_AGENT_DIR           = ".agent"
+_MAX_POLL_SECONDS    = 30
+# 会话工作目录里放内部产物的子目录：run_python 的脚本、超长输出的全文和后台进程的日志。
+_XIAOQING_DIR = ".xiaoqing"
 # 按写入处理（去重、先给说明、没完成就停下）的命令性质：改数据的、删数据的、以她的身份对外发出的和
 # 运行参数里的代码的。
 WRITE_EFFECTS = frozenset({"write", "delete", "send", "execute"})
@@ -115,6 +119,7 @@ class ToolEnv:
     script_counter : int                     = 0
     media_counter  : int                     = 0
     command_counter: int                     = 0
+    output_counter : int                     = 0
     # 本次命令返回的本地文件；发起人不能读写本机文件时，只能发出这些和产出目录里的文件。
     command_files: set[Path] = field(default_factory=set)
     # 执行中交给模型的补充要求（含 Bot 管理员和群友的）：写进办事会话和统一记忆，也交给插件核对字段来源。
@@ -133,6 +138,8 @@ class ToolEnv:
     # 每项未决写入以命令码和参数区分，插件给出的确认命令指向原写入。
     unresolved_commands: dict[str, str] = field(default_factory=dict)
     write_targets      : dict[str, str] = field(default_factory=dict)
+    # 办事会话固定的模型；None 走 agent 路由。
+    pinned_model: str | None = None
     # 模型调用次数与累计耗时、工具累计耗时（秒），任务结束时写进日志。
     model_calls  : int   = 0
     model_seconds: float = 0.0
@@ -152,6 +159,8 @@ class ToolEnv:
     # 本任务执行过的带凭据命令（清单里 ``secret_args``）的凭据（``secret_values``）：任务结束时从办事
     # 记录、聊天记录和统一记忆里隐去（``runtime.AgentRuntime._redact_turn``）。
     secrets: set[str] = field(default_factory=set)
+    # 本任务启动过的后台进程；任务结束时整棵进程树全部回收。
+    processes: ProcessTable = field(default_factory=ProcessTable)
 
     def remaining(self) -> float:
         return self.deadline - time.monotonic()
@@ -298,7 +307,7 @@ def _snapshot(root: Path) -> dict[str, tuple[int, int]]:
     entries: dict[str, tuple[int, int]] = {}
     scanned                             = 0
     for current, dirs, files in os.walk(root):
-        dirs[:] = [name for name in dirs if name != _AGENT_DIR and not name.startswith(".git")]
+        dirs[:] = [name for name in dirs if name != _XIAOQING_DIR and not name.startswith(".git")]
         for name in files:
             scanned += 1
             if scanned > _MAX_SCANNED_ENTRIES:
@@ -317,39 +326,71 @@ def _changed(before: dict[str, tuple[int, int]], after: dict[str, tuple[int, int
     return sorted(changed)[:_MAX_CHANGED_FILES]
 
 
-def _format_process(result: ProcessResult, limit: int, changed: list[str]) -> str:
+async def _preview(env: ToolEnv, *parts: tuple[str, str, int]) -> str:
+    """一次调用的几段输出（标题、正文、字数预算）各自连标题截到预算以内，拼在一起交给模型。
+
+    有截断时把截断前的几段存进一个文件，末尾说明在哪里、怎么看省略的部分。文件里第一段不带标题，
+    行号就是这段输出自己的行号；后面的段接着写，各以标题开头。看它要用 ``read_file``，此刻不能读
+    本机文件的任务只截断，不存也不提。文件写不了时也只截断：命令已经执行过，结果照常回报。
+    """
+
+    full  = "\n".join(title + text for title, text, _limit in parts)
+    shown = "\n".join(truncate(title + text, limit) for title, text, limit in parts)
+    if shown == full or not _local_allowed(env):
+        return shown
+    env.output_counter += 1
+    name  = f"{env.task.task_id}-{env.output_counter:02d}.log"
+    path  = env.workspace / _XIAOQING_DIR / "outputs" / name
+    saved = full.removeprefix(parts[0][0])[:_MAX_WRITE_CHARS]
+    try:
+        await to_thread_owned(path.parent.mkdir, parents=True, exist_ok=True)
+        await to_thread_owned(path.write_bytes, saved.encode("utf-8"))
+    except OSError:
+        return shown
+    return (
+        f"{shown}\n（截断前的输出存在 {path}，共 {_line_span(saved)} 行；"
+        "中间省略的部分用 read_file 指定 start_line 和 limit 看）"
+    )
+
+
+async def _format_process(env: ToolEnv, result: ProcessResult, changed: list[str]) -> str:
     if result.timed_out:
         status = "超时，进程已终止"
     elif result.output_limited:
         status = "输出过大，进程已终止"
     else:
         status = f"exit_code={result.exit_code}"
-    parts = [status]
+    limit                               = env.config.max_tool_output_chars
+    outputs: list[tuple[str, str, int]] = []
     if result.stdout.strip():
-        parts.append("stdout:\n" + truncate(result.stdout.rstrip(), int(limit * 0.7)))
+        outputs.append(("stdout:\n", result.stdout.rstrip(), int(limit * 0.7)))
     if result.stderr.strip():
-        parts.append("stderr:\n" + truncate(result.stderr.rstrip(), int(limit * 0.3)))
-    if not result.stdout.strip() and not result.stderr.strip():
-        parts.append("（没有输出）")
+        outputs.append(("stderr:\n", result.stderr.rstrip(), int(limit * 0.3)))
+    parts = [status, await _preview(env, *outputs) if outputs else "（没有输出）"]
     if changed:
         parts.append("新增或修改的文件: " + ", ".join(changed))
     return "\n".join(parts)
 
 
-async def _run_in_workspace(env: ToolEnv, argv: list[str], timeout: float) -> ToolResult:
-    process_env = {
+def _child_env() -> dict[str, str]:
+    """本机命令的环境变量：Python 按 UTF-8 即时输出，matplotlib 不开窗口。"""
+
+    return {
         **os.environ,
         "PYTHONIOENCODING": "utf-8",
         "PYTHONUTF8"      : "1",
         "PYTHONUNBUFFERED": "1",
         "MPLBACKEND"      : "Agg",
     }
+
+
+async def _run_in_workspace(env: ToolEnv, argv: list[str], timeout: float) -> ToolResult:
     before = await asyncio.to_thread(_snapshot, env.workspace)
-    result = await run_process(argv, cwd=env.workspace, timeout=timeout, env=process_env)
+    result = await run_process(argv, cwd=env.workspace, timeout=timeout, env=_child_env())
     after  = await asyncio.to_thread(_snapshot, env.workspace)
     failed = result.timed_out or result.output_limited or result.exit_code != 0
     return ToolResult(
-        _format_process(result, env.config.max_tool_output_chars, _changed(before, after)),
+        await _format_process(env, result, _changed(before, after)),
         state="error" if failed else "ok",
     )
 
@@ -362,9 +403,8 @@ async def _run_python(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     code    = string_arg(args, "code")
     timeout = _timeout(env, args.get("timeout_seconds"))
     env.script_counter += 1
-    script = (
-        env.workspace / _AGENT_DIR / "scripts" / f"{env.task.task_id}-{env.script_counter:02d}.py"
-    )
+    name   = f"{env.task.task_id}-{env.script_counter:02d}.py"
+    script = env.workspace / _XIAOQING_DIR / "scripts" / name
     await asyncio.to_thread(script.parent.mkdir, parents=True, exist_ok=True)
     await asyncio.to_thread(script.write_text, code, encoding="utf-8")
     env.task.activity = "运行 Python"
@@ -377,6 +417,68 @@ async def _run_shell(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     timeout           = _timeout(env, args.get("timeout_seconds"))
     env.task.activity = "运行命令"
     return await _run_in_workspace(env, env.shell.argv(command), timeout)
+
+
+def _process_status(process: BackgroundProcess) -> str:
+    if process.failure:
+        state = f"exited（{process.failure}，整棵进程树已终止）"
+    elif process.running:
+        state = "running"
+    elif process.stopped:
+        state = "stopped"
+    else:
+        state = f"exited exit_code={process.exit_code}"
+    return f"{process.proc_id}：{state}，运行 {process.elapsed:.0f} 秒，日志 {process.log}"
+
+
+def _process_report(process: BackgroundProcess, max_chars: int) -> str:
+    """一个后台进程的状态、日志总行数和日志末尾至多 ``max_chars`` 字。"""
+
+    text = smart_decode(process.log.read_bytes())
+    tail = text[-max_chars:].strip() or "（没有输出）"
+    more = "（更早的用 read_file 读日志）" if len(text) > max_chars else ""
+    return f"{_process_status(process)}，共 {_line_span(text)} 行。最新输出{more}：\n{tail}"
+
+
+async def _process(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
+    _ensure_local(env)
+    env.task.activity = "管理后台进程"
+    action            = args.get("action")
+    if action == "start":
+        command = string_arg(args, "command")
+        cwd = resolve_path(env, string_arg(args, "cwd", required=False))
+        running = [item.proc_id for item in env.processes.by_id.values() if item.running]
+        if len(running) >= MAX_RUNNING:
+            raise ToolError(
+                f"已经有 {len(running)} 个后台进程在运行（{'、'.join(running)}），先停掉不用的再启动。"
+            )
+        started = await env.processes.start(
+            env.task.task_id,
+            env.shell.argv(command),
+            cwd     = cwd,
+            env     = _child_env(),
+            log_dir = env.workspace / _XIAOQING_DIR / "procs",
+        )
+        return ToolResult(f"已启动 {started.proc_id}，PID {started.pid}，日志 {started.log}")
+    if action not in ("poll", "stop"):
+        raise ToolError("action 需为 start、poll 或 stop")
+    proc_id = string_arg(args, "id", required=action == "stop").strip()
+    if not proc_id:
+        lines = [_process_status(item) for item in env.processes.by_id.values()]
+        return ToolResult("\n".join(lines) or "这个任务没有启动过后台进程。")
+    process = env.processes.by_id.get(proc_id)
+    if process is None:
+        raise ToolError(f"这个任务没有编号为 {proc_id} 的后台进程")
+    if action == "stop":
+        await process.stop()
+    else:
+        seconds = args.get("wait_seconds", 0)
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+            raise ToolError("wait_seconds 必须是数字")
+        await process.wait(max(0.0, min(seconds, _MAX_POLL_SECONDS, env.remaining() - 5)))
+    return ToolResult(
+        await asyncio.to_thread(_process_report, process, env.config.max_tool_output_chars // 4)
+    )
 
 
 def _bounded_lines(stream: TextIO) -> Iterator[tuple[str, int]]:
@@ -1380,10 +1482,8 @@ async def _ssh_run(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     if result.get("truncated"):
         output += "\n…（输出过长已截断）"
     failed = bool(result.get("timed_out")) or result.get("exit_code") != 0
-    return ToolResult(
-        f"{status}\n{truncate(output, env.config.max_tool_output_chars)}",
-        state="error" if failed else "ok",
-    )
+    shown  = await _preview(env, ("", output, env.config.max_tool_output_chars))
+    return ToolResult(f"{status}\n{shown}", state="error" if failed else "ok")
 
 
 async def _codex_run(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
@@ -1402,17 +1502,16 @@ async def _codex_run(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     result            = await service({"prompt": prompt, "cwd": cwd, "timeout_seconds": seconds})
     if result.get("status") == "error":
         raise ToolError(str(result.get("error") or "Codex 任务未能提交"))
+    final_text = str(result.get("final_text") or "").strip() or "（Codex 没有输出文字）"
+    outputs    = [("", final_text, env.config.max_tool_output_chars)]
+    if result.get("stderr_tail"):
+        outputs.append(("stderr:\n", result["stderr_tail"], 2000))
     images = [str(item) for item in result.get("images") or [] if isinstance(item, str)]
     lines  = [
         f"status={result.get('status')} exit_code={result.get('exit_code')}"
         f" 工作目录={result.get('cwd')}",
-        truncate(
-            str(result.get("final_text") or "").strip() or "（Codex 没有输出文字）",
-            env.config.max_tool_output_chars,
-        ),
+        await _preview(env, *outputs),
     ]
-    if result.get("stderr_tail"):
-        lines.append("stderr:\n" + truncate(str(result["stderr_tail"]), 2000))
     if images:
         lines.append("Codex 产出的图片（可放进 final_answer.files）: " + ", ".join(images))
     succeeded = (
@@ -1497,6 +1596,26 @@ def _local_tools(env: ToolEnv, add: Callable[..., None]) -> None:
         "command",
         command         = {"type": "string", "description": "要执行的命令文本"},
         timeout_seconds = _TIMEOUT_PROPERTY,
+    )
+    add(
+        "process",
+        _process,
+        f"在后台运行耗时的脚本或本地服务，不占着这一步等它结束。Shell: {env.shell.label}。"
+        "start 启动 command，立即返回编号和日志路径；command 要一直在前台运行，它一退出，"
+        "留下的子进程也随之终止。poll 看状态和最新输出，不带 id 时列出全部后台进程；"
+        "stop 连同它的子进程一起终止。任务结束时还在运行的全部终止，"
+        f"同时最多运行 {MAX_RUNNING} 个。",
+        "action",
+        action       = {"type": "string", "enum": ["start", "poll", "stop"]},
+        command      = {"type": "string", "description": "start 要执行的命令文本"},
+        cwd          = {"type": "string", "description": "start 的运行目录，默认工作目录"},
+        id           = {"type": "string", "description": "poll、stop 的进程编号"},
+        wait_seconds = {
+            "type"       : "number",
+            "minimum"    : 0,
+            "maximum"    : _MAX_POLL_SECONDS,
+            "description": "poll 最多等多少秒，进程退出就立即返回；默认不等",
+        },
     )
     add(
         "read_file",
@@ -1750,10 +1869,12 @@ async def execute_tool(
         fenced    = fenced_call(env, name, arguments)
         if fenced is not None:
             result = fenced
-        # 没人在场时这几样只有完全相同的调用被他免问过才执行；参数差一点也要他点头。
+        # 没人在场时这几样只有完全相同的调用被他免问过才执行；参数差一点也要他点头。process 只问启动：
+        # poll 和 stop 只碰得到本任务自己启动的进程，编号每次不同，没法提前免问，事后点头时进程也早已回收。
         elif (
             unattended is not None
             and name in HELD_TOOLS
+            and (name != "process" or arguments.get("action") == "start")
             and call_key(name, arguments) not in unattended.exempt
         ):
             result = await hold_for_approval(env, name, arguments)

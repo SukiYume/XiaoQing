@@ -226,8 +226,10 @@ def record_initiator(record: dict[str, Any]) -> str:
     return f"{name}({record['user_id']})" if name else str(record["user_id"])
 
 
-def describe_record(record: dict[str, Any], *, for_model: bool = True) -> str:
-    """近期任务给模型保留请求、状态和文件路径，未完成的还带上卡点。历史命令给人看回复和文件名。"""
+def describe_record(
+    record: dict[str, Any], *, for_model: bool = True, show_paths: bool = False
+) -> str:
+    """近期任务给模型保留请求、状态和附件；完整路径只给能读写本机文件的执行阶段。历史命令给人看回复和文件名。"""
 
     status = record["status"]
     if record["delivery"] == "failed":
@@ -245,7 +247,7 @@ def describe_record(record: dict[str, Any], *, for_model: bool = True) -> str:
         line += f" → {result[: 160 if for_model else 80]}"
     files = record["files"]
     if files:
-        shown = files[:5] if for_model else [Path(item).name for item in files[:5]]
+        shown = files[:5] if show_paths else [Path(item).name for item in files[:5]]
         line += f"（文件: {', '.join(shown)}）"
     return line
 

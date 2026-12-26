@@ -255,6 +255,42 @@ if result.timed_out:
 
 函数用 Windows Job 对象或 POSIX 进程组管理整棵进程树。超时、输出超限或调用方取消时，整棵树都会结束。命令自己退出后留下的后台子进程也会被停掉，不能借收尾多运行一段时间。命令为空，或 `timeout` 不是有限正数时，函数抛出 `ValueError`；找不到程序时抛出 `FileNotFoundError`。
 
+要让一条命令一直跑着，边跑边读它的输出，例如本地服务，用 `start_process()`。它启动命令后立即返回，超时、输出上限和回收都由你负责：
+
+```text
+await start_process(
+    argv: Sequence[str],
+    *,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    merge_stderr: bool = False,
+) -> ProcessTree
+```
+
+`merge_stderr` 为真时，stderr 并进 stdout 的管道。命令没有标准输入。下面的 `save_output` 和 `use_service` 是插件自己的函数：
+
+```python
+from core.shared.process_tree import start_process
+
+# 启动本地服务，一边跑一边把输出读走，用完回收整棵进程树
+tree   = await start_process(argv, cwd=workdir, merge_stderr=True)
+reader = asyncio.create_task(save_output(tree.process.stdout))
+try:
+    await use_service()
+finally:
+    await tree.terminate()
+    await reader
+```
+
+| `ProcessTree` 的成员 | 说明 |
+|---|---|
+| `process` | asyncio 的 `Process`，从它的 `stdout`、`stderr` 读输出，看 `pid` 和 `returncode` |
+| `await wait_exit()` | 等命令自己退出。命令留下的子进程还占着输出管道时，它也会返回 |
+| `kill()` | 立即杀掉整棵进程树，不等它退出 |
+| `await terminate()` | 杀掉整棵进程树并等命令退出，可以重复调用。等的时候要有代码接着读输出管道，读到头才算退出 |
+
+命令自己退出后，它留下的子孙进程照常运行，所以用完一定要调用 `terminate()`。找不到程序时，POSIX 上抛出 `FileNotFoundError`；Windows 上照常返回，进程以退出码 `core.shared.windows_job.COMMAND_NOT_FOUND` 结束。读到的字节用 `core.shared.process_tree.smart_decode()` 转成文字：先按 UTF-8，Windows 上不成时再按 GBK。
+
 ### 配置取值
 
 配置里的值可能类型不对，也可能超出范围。前三个函数帮你得到一个插件可以使用的值，`resolve_bot_name()` 用来整理 Bot 的名字：
@@ -865,7 +901,7 @@ return segments(result.content)
 使用参数时要注意：
 
 - `required_modalities` 写明消息用到的输入类型，可用 `text` 和 `image`。route 中任一要使用的模型不支持它，就会抛出 `AIConfigError`。
-- `pinned_model` 只使用指定模型，写法要和 route 里的模型标识一致，例如 `gpt-terra@medium`。指定的模型没有密钥时，抛出 `AIConfigError`，不会换用别的模型。
+- `pinned_model` 只使用指定的一个模型，不会换用别的模型。它可以是 route 里写着的模型标识，也可以是 `ai.models` 里登记的简称，末尾可以带 `@<思考档位>`，例如 `gpt-terra@medium`。两种都不是，或者这个模型没有密钥时，抛出 `AIConfigError`。
 - `extra_payload` 用来添加其他请求字段。不能用它改模型、消息、`stream`、采样参数、输出上限或工具字段，否则抛出 `AIConfigError`。
 - `adapt_messages` 是异步函数，接收消息和当前模型支持的模态，返回要发送的消息。Core 在请求每个模型前调用一次，重试同一模型时不再调用。
 - route 没有配置、route 或模型配置无效、数值参数超出范围时，抛出 `AIConfigError`。`messages` 原样发给模型，Core 不检查它的内容。
@@ -882,11 +918,12 @@ return segments(result.content)
 context.capabilities.ai.list_models(
     route: str,
     *,
+    pinned_model: str | None = None,
     required_modalities: tuple[str, ...] = ("text",),
 ) -> tuple[AIModelInfo, ...]
 ```
 
-没有密钥的供应商会自动跳过。route 无效、route 里任一模型不支持 `required_modalities`，或 route 里的模型都没有密钥时，抛出 `AIConfigError`。它不会按模态筛掉模型。
+没有密钥的供应商会自动跳过。route 无效、route 里任一模型不支持 `required_modalities`，或 route 里的模型都没有密钥时，抛出 `AIConfigError`。它不会按模态筛掉模型。传了 `pinned_model` 时只核对并返回这一个模型，规则和 `complete()` 的同名参数相同。整个过程只看配置，不发请求，所以可以用它在保存用户选的模型之前，先确认这个模型配置好了、有密钥。
 
 `transcribe()` 把音频交给 route 里模型的语音转写接口（`/audio/transcriptions`），转成文字：
 
@@ -943,7 +980,7 @@ await context.capabilities.ai.embed(
 
 | 属性 | 类型 | 说明 |
 |---|---|---|
-| `name` | `str` | route 里写的模型标识，例如 `gpt-terra@medium` |
+| `name` | `str` | 模型标识，照 route 或 `pinned_model` 里的写法，例如 `gpt-terra@medium` |
 | `provider` | `str` | Provider 名 |
 | `model` | `str` | 发送给 Provider 的模型名 |
 | `modalities` | `tuple[str, ...]` | 模型接受的输入类型：`("text",)`，能看图时是 `("text", "image")` |
@@ -955,7 +992,7 @@ await context.capabilities.ai.embed(
 | 属性 | 类型 | 说明 |
 |---|---|---|
 | `response` | `dict[str, Any]` | Chat Completions 形状的响应对象。经 Responses 接口的调用由 Core 换成这个形状 |
-| `profile` | `str` | 最终成功的模型，写法同 route 里的模型标识 |
+| `profile` | `str` | 最终成功的模型，写法同 `AIModelInfo.name` |
 | `finish_reason` | `str` | 模型结束回答的原因 |
 | `content` | `str` | 常见 Chat Completions 响应里的文字，没有文字时是空串 |
 
@@ -1521,7 +1558,7 @@ quote_token(value: str) -> str
 | `BackgroundTasks()` | 登记一个对象启动的后台任务。`spawn(coro)` 登记并启动，关闭中返回 `None`；`await close()` 取消全部任务并等它们结束 |
 | `AsyncKeyedLockPool()` | 按键的互斥锁池，`async with pool.hold(key)` 持有一个键的锁，没人使用的键自动回收 |
 
-`core.shared.windows_job.WindowsJob.try_attach(pid)` 把已经启动的进程放进 Windows Job，`close()` 回收整个进程树，系统不提供 Job 时返回 `None`。插件执行外部命令用 `run_process()`，不直接使用它。
+`core.shared.windows_job.WindowsJob.try_attach(pid)` 把已经启动的进程放进 Windows Job，`close()` 回收整个进程树，系统不提供 Job 时返回 `None`。插件执行外部命令用 [`run_process()` 或 `start_process()`](#外部命令)，不直接使用它。
 
 ### 常量（`core.shared.constants`）
 

@@ -78,6 +78,10 @@ class AgentConfig:
     use_memory: bool = True
     # 定时任务没人在场时记下的待批准项，过了这么多小时还没回答就作废。
     approval_hours: float = 24.0
+    # Bot 管理员的任务除了小青自己的技能，还能看到哪些目录里的：各种 agent 共用的
+    # ~/.agents/skills 和 ~/.agent/skills 要不要，另外再加哪些目录（可以用 ~ 开头）。
+    system_skills: bool            = True
+    skill_dirs   : tuple[str, ...] = ()
     # 留空时：Python 用 Bot 自身解释器；Shell 在 Windows 优先 Git Bash，否则 PowerShell。
     python: str = ""
     shell : str = ""
@@ -85,6 +89,11 @@ class AgentConfig:
 
 def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
+
+
+def _texts(value: Any) -> tuple[str, ...]:
+    # 配置快照里的列表是元组
+    return tuple(filter(None, map(_text, value if isinstance(value, (list, tuple)) else ())))
 
 
 def parse_agent_config(raw: Any) -> AgentConfig:
@@ -158,8 +167,10 @@ def parse_agent_config(raw: Any) -> AgentConfig:
         approval_hours = config_float(
             options.get("approval_hours"), defaults.approval_hours, minimum=1.0, maximum=168.0
         ),
-        python = _text(options.get("python")),
-        shell  = _text(options.get("shell")),
+        system_skills = config_bool(options.get("system_skills"), defaults.system_skills),
+        skill_dirs    = _texts(options.get("skill_dirs")),
+        python        = _text(options.get("python")),
+        shell         = _text(options.get("shell")),
     )
 
 

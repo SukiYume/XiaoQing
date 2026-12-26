@@ -356,6 +356,7 @@ async def test_reply_receipt_reports_the_delivery_back_to_the_agent(
     assert any(m.source_plugin == "xiaoqing_agent" for m in bot_replies(CHAT_ID)) is recorded
 
 
+@pytest.mark.usefixtures("user_home")
 async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
     mock_context, tmp_path
 ):

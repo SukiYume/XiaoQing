@@ -60,7 +60,7 @@ Paths are relative to `core/`. To get the import path under `core`, replace slas
 | `shared/image_validation.py` | Checks image format, pixel count and animation frame count |
 | `shared/lifecycle.py` | Cleanup that must finish even when cancelled, background task tracking and keyed locks |
 | `shared/log.py` | Structured logs, request ID correlation, redaction and runtime metrics |
-| `shared/process_tree.py` | Runs external commands, bounds their output and reclaims the whole process tree on timeout or cancellation |
+| `shared/process_tree.py` | Runs external commands, bounds their output and reclaims the whole process tree on timeout or cancellation; can also start a long-running command and hand its whole process tree to the caller |
 | `shared/text.py` | Checks control characters, bounds external text, verifies quoted passages and hides credentials in records |
 | `shared/windows_job.py` | Uses Windows Job Objects to contain and terminate process trees |
 

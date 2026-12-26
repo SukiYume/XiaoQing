@@ -255,6 +255,42 @@ if result.timed_out:
 
 Windows Job objects and POSIX process groups manage the full process tree. A timeout, too much output, or cancellation by the caller stops the full tree. Background children left after the command exits are also stopped, so cleanup never gives them extra time to run. An empty command, or a `timeout` that is not a positive finite number, raises `ValueError`. A program that cannot be found raises `FileNotFoundError`.
 
+To keep a command running while you read its output, such as a local service, use `start_process()`. It returns as soon as the command has started, and you take care of timeouts, output limits, and cleanup:
+
+```text
+await start_process(
+    argv: Sequence[str],
+    *,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    merge_stderr: bool = False,
+) -> ProcessTree
+```
+
+When `merge_stderr` is true, standard error goes into the standard output pipe. The command has no standard input. In the example below, `save_output` and `use_service` are functions in your plugin:
+
+```python
+from core.shared.process_tree import start_process
+
+# Start a local service, keep reading its output, and reclaim the whole process tree at the end
+tree   = await start_process(argv, cwd=workdir, merge_stderr=True)
+reader = asyncio.create_task(save_output(tree.process.stdout))
+try:
+    await use_service()
+finally:
+    await tree.terminate()
+    await reader
+```
+
+| `ProcessTree` member | Meaning |
+|---|---|
+| `process` | The asyncio `Process`. Read output from its `stdout` and `stderr`, and check its `pid` and `returncode` |
+| `await wait_exit()` | Waits for the command itself to exit. It returns even when children the command left behind still hold the output pipe |
+| `kill()` | Kills the whole process tree at once without waiting for it to exit |
+| `await terminate()` | Kills the whole process tree and waits for the command to exit. You can call it more than once. Something must keep reading the output pipe while it waits, because the exit counts only after the pipe reaches its end |
+
+Children left behind by a command that exits on its own keep running, so always call `terminate()` when you are done. When the program cannot be found, POSIX raises `FileNotFoundError`. On Windows the call returns normally and the process ends with the exit code `core.shared.windows_job.COMMAND_NOT_FOUND`. Use `core.shared.process_tree.smart_decode()` to turn the bytes into text: it tries UTF-8 first, then GBK on Windows.
+
 ### Configuration values
 
 A configuration value may have the wrong type or be out of range. The first three functions return a value your plugin can use. `resolve_bot_name()` cleans up the bot's name:
@@ -865,7 +901,7 @@ return segments(result.content)
 Keep these rules in mind:
 
 - `required_modalities` lists the input types your messages use, from `text` and `image`. If any model selected from the route does not support them, the call raises `AIConfigError`.
-- `pinned_model` selects one model. Write it exactly as the model reference appears in the route, such as `gpt-terra@medium`. If that model has no key, the call raises `AIConfigError` and does not try another model.
+- `pinned_model` uses exactly one model and never tries another. It can be a model reference written in the route, or an alias from `ai.models`, optionally ending in `@<thinking level>`, such as `gpt-terra@medium`. If it is neither, or the model has no key, the call raises `AIConfigError`.
 - `extra_payload` adds other request fields. It cannot change the model, messages, `stream`, sampling settings, output limit, or tool fields. Using one of these fields raises `AIConfigError`.
 - `adapt_messages` is an async function. It receives the messages and the current model's supported modalities, then returns the messages to send. Core calls it once before trying each model. It does not call it again when retrying the same model.
 - A missing route, an invalid route or model setting, or a numeric argument outside its range raises `AIConfigError`. Core does not check the contents of `messages` and sends them as they are.
@@ -882,11 +918,12 @@ An assistant message that came through the Responses API has one more key, `reas
 context.capabilities.ai.list_models(
     route: str,
     *,
+    pinned_model: str | None = None,
     required_modalities: tuple[str, ...] = ("text",),
 ) -> tuple[AIModelInfo, ...]
 ```
 
-It skips providers without keys. It raises `AIConfigError` if the route is invalid, any model in the route does not support `required_modalities`, or none of its models has a key. It never filters models by modality.
+It skips providers without keys. It raises `AIConfigError` if the route is invalid, any model in the route does not support `required_modalities`, or none of its models has a key. It never filters models by modality. With `pinned_model`, it checks and returns only that model, following the same rules as the `complete()` argument. It reads only the configuration and sends no request, so you can use it to confirm that a model is configured and has a key before you save a user's choice.
 
 `transcribe()` sends audio to the speech transcription endpoint (`/audio/transcriptions`) of the models in a route and returns the text:
 
@@ -943,7 +980,7 @@ Use these interfaces to give images to a model that may not accept them. `ImageE
 
 | Property | Type | Description |
 |---|---|---|
-| `name` | `str` | The model reference as written in the route, such as `gpt-terra@medium` |
+| `name` | `str` | The model reference as written in the route or in `pinned_model`, such as `gpt-terra@medium` |
 | `provider` | `str` | Provider name |
 | `model` | `str` | Model name sent to the provider |
 | `modalities` | `tuple[str, ...]` | Input types the model accepts: `("text",)`, or `("text", "image")` when it accepts images |
@@ -955,7 +992,7 @@ When `complete()` succeeds, it returns these values:
 | Property | Type | Description |
 |---|---|---|
 | `response` | `dict[str, Any]` | Response object in the Chat Completions shape. Core converts a Responses API result to this shape |
-| `profile` | `str` | The model that succeeded, written as its model reference in the route |
+| `profile` | `str` | The model that succeeded, written like `AIModelInfo.name` |
 | `finish_reason` | `str` | Why the model stopped |
 | `content` | `str` | Text from a common Chat Completions response. An empty string when there is no text |
 
@@ -1521,7 +1558,7 @@ Before you read an image that a user sent or that came from the web, decode it f
 | `BackgroundTasks()` | Tracks the background tasks one object starts. `spawn(coro)` registers and starts a task, and returns `None` while closing. `await close()` cancels every task and waits for them |
 | `AsyncKeyedLockPool()` | A pool of mutexes by key. `async with pool.hold(key)` holds one key's lock, and keys nobody uses are removed |
 
-`core.shared.windows_job.WindowsJob.try_attach(pid)` puts a process that has already started into a Windows Job, and `close()` reclaims the whole process tree. It returns `None` when the system gives no Job. Plugins run external commands with `run_process()` and do not use it directly.
+`core.shared.windows_job.WindowsJob.try_attach(pid)` puts a process that has already started into a Windows Job, and `close()` reclaims the whole process tree. It returns `None` when the system gives no Job. Plugins run external commands with [`run_process()` or `start_process()`](#external-commands) and do not use it directly.
 
 ### Constants (`core.shared.constants`)
 

@@ -33,8 +33,18 @@ from tests.helpers.plugin_manager_test_support import (
 
 
 @pytest.fixture
-def temp_app_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """建立供真实应用读写的独立目录、配置和插件位置。"""
+def user_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """用户主目录换成临时位置（还没建），开发机主目录里的东西（比如 agent 共用的技能）不影响测试。"""
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home
+
+
+@pytest.fixture
+def temp_app_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, user_home: Path) -> Path:
+    """建立供真实应用读写的独立目录、配置、插件位置和用户主目录。"""
     config_dir = tmp_path / "config"
     config_dir.mkdir()
 
