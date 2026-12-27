@@ -16,6 +16,8 @@ if TYPE_CHECKING:
 INBOUND_MEDIA_MARKER_RE = re.compile(
     rf"\[(图片|表情包|内置表情)：([^\]\n]{{1,{MEDIA_SUMMARY_MAX_CHARS + 200}}})\]"
 )
+# 只说图里有什么的画面摘要：给说法和表情候选排先后时去掉。表情包的摘要带着情绪，留着。
+IMAGE_SUMMARY_RE = re.compile(r"\[图片[：:][^\]]*\]")
 
 _VISIBLE_SPEECH_RES = tuple(
     re.compile(pattern)

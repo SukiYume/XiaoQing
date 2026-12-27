@@ -36,7 +36,6 @@ from .markers import (
 from .models import SUPPORTED_MEDIA_TYPES, RenderedMedia, ResolvedMedia
 from .rendering import render_resolved_media
 from .sources import resolve_segment_media
-from .sticker_catalog import record_face_observation
 from .stickers import describe_face_segment
 
 log = logging.getLogger(__name__)
@@ -296,18 +295,6 @@ def _compose_effective_user_parts(
     return build_text_message_parts(clean_text.strip())
 
 
-def _render_face_with_observation(segment: dict[str, Any], *, context) -> RenderedMedia:
-    rendered = _render_face_segment(segment)
-    try:
-        record_face_observation(
-            context, face_id=(segment.get("data", {}) or {}).get("id"), label=rendered.description
-        )
-    except Exception as exc:
-        # 内置表情观察索引属于附属能力，失败不能阻断当前消息渲染。
-        log.warning(LogEvent("media.face_observation.fail", error=exc))
-    return rendered
-
-
 def _render_unresolvable_segment(
     segment: dict[str, Any], exc: Exception, log_fields: dict[str, Any]
 ) -> RenderedMedia:
@@ -396,9 +383,7 @@ async def render_event_media(event: dict[str, Any], *, context, runtime) -> list
         }
         log.info(LogEvent("media.segment", **log_fields))
         if segment_type == "sticker" and segment["data"].get("format") == "builtin":
-            rendered_items.append(
-                await run_media_blocking(_render_face_with_observation, segment, context=context)
-            )
+            rendered_items.append(_render_face_segment(segment))
             continue
         try:
             resolved = await resolve_segment_media(segment, context=context, media=cfg, event=event)

@@ -34,12 +34,11 @@ from .life.open_loops import open_loop_block
 from .life.schedule import asks_about_routine, local_datetime, routine_block, routine_day_plan
 from .life.self_timeline import self_timeline_block
 from .llm.communication_constraints import requested_char_count
-from .llm.decorations import RECENT_WINDOW, has_decoration
 from .llm.gateway import LLMCallConfig
-from .media.marker_resolver import build_media_candidates_block
+from .llm.media_evidence import IMAGE_SUMMARY_RE
+from .media.marker_resolver import OfferedMedia, offered_media
 from .memory import client as memory_client
-from .memory.memory import StoredMessage, active_conversation_suffix, is_own_reply
-from .message_parts import render_stored_message
+from .memory.memory import StoredMessage, active_conversation_suffix
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +56,7 @@ class ReplyGenerationPlan:
     keyword_rules     : tuple[KeywordRule, ...]
     regex_rules       : tuple[RegexRule, ...]
     tool_info_block   : str
-    media_candidates  : str
+    media             : OfferedMedia
     # 作息底色与“你最近说过的关于自己的事”：属于角色自己的连续性，放进人物事实一节。
     life_block: str
     # 当前说话人可以顺口关心的一件到期的事。
@@ -184,41 +183,6 @@ async def _load_reply_history(
         recent, idle_gap_seconds=float(runtime.cfg.memory.conversation_idle_gap_seconds)
     )
     return active, tuple(recent[: len(recent) - len(active)][-6:])
-
-
-# 给群友说法和表情候选排先后时，连同这一句一起看的前面几句别人的话。
-_NEARBY_LINES = 3
-# 聊天记录里读图得到的画面摘要：说的是图里有什么，不参与排先后。
-_IMAGE_SUMMARY_RE = re.compile(r"\[图片[：:][^\]]*\]")
-# 对方点名要表情或图，或者自己发了表情：这一轮一定给可发素材。
-_ASKS_FOR_MEDIA_RE = re.compile(
-    r"表情|狗头|斗图|贴图|(?:发|来|整|丢|甩)(?:一?[个张点])?(?:图|照片|梗)|(?:图|照片)(?:呢|发|来)"
-)
-
-
-def nearby_text(text: str, earlier: Sequence[StoredMessage]) -> str:
-    """眼前这几句话：这一句连同它前面（``earlier``）最近几句别人说的，图片的画面摘要去掉。"""
-
-    said = [render_stored_message(message) for message in earlier if message.role == "user"]
-    return _IMAGE_SUMMARY_RE.sub("", "\n".join([*said[-_NEARBY_LINES:], text]))
-
-
-async def offered_media(
-    context: Any, runtime: ChatRuntime, *, chat_id: str, text: str, earlier: Sequence[StoredMessage]
-) -> str:
-    """这一轮摆给她的可发素材；为空就是这一轮不提表情这回事，她写了出站标记也不发。
-
-    对方要表情、要图时一定摆。平常只看她最近 ``RECENT_WINDOW`` 条发言（聊天和办事的都算）：带过表情、
-    emoji 或波浪号这类装饰的就不摆，都没带过才摆，所以她配过一次图以后要隔这么多条才有下一次。
-    ``earlier`` 是这一句之前的聊天记录。
-    """
-
-    recent = [render_stored_message(message) for message in earlier if is_own_reply(message)]
-    if not _ASKS_FOR_MEDIA_RE.search(text) and any(map(has_decoration, recent[-RECENT_WINDOW:])):
-        return ""
-    return await build_media_candidates_block(
-        context, runtime, chat_id=chat_id, nearby=nearby_text(text, earlier)
-    )
 
 
 def with_requested_length_room(config: LLMCallConfig, text: str) -> LLMCallConfig:
@@ -363,7 +327,7 @@ async def prepare_reply_generation(turn: SmalltalkTurn) -> ReplyGenerationPlan |
             state,
             hctx.secrets,
             chat_id,
-            _IMAGE_SUMMARY_RE.sub("", text).strip(),
+            IMAGE_SUMMARY_RE.sub("", text).strip(),
             recent_bot,
         )
     )
@@ -400,8 +364,8 @@ async def prepare_reply_generation(turn: SmalltalkTurn) -> ReplyGenerationPlan |
     tool_info_block = tool_status_context(
         state=state, bot_name=hctx.bot_name, chat_id=chat_id, event=event
     )
-    media_candidates = await offered_media(
-        hctx.context, runtime, chat_id=chat_id, text=text, earlier=earlier
+    media = await offered_media(
+        hctx.context, runtime, state, chat_id=chat_id, text=text, earlier=earlier
     )
     if turn.stale_reason():
         return None
@@ -416,7 +380,7 @@ async def prepare_reply_generation(turn: SmalltalkTurn) -> ReplyGenerationPlan |
         keyword_rules      = keyword_rules,
         regex_rules        = regex_rules,
         tool_info_block    = tool_info_block,
-        media_candidates   = media_candidates,
+        media              = media,
         life_block         = life_block,
         open_loop_block    = loop_block,
         memory_block       = memory_block,

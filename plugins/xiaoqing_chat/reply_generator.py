@@ -15,7 +15,7 @@ from core.shared.log import LogEvent
 from .chat_event import event_sender_name, is_private_event
 from .constants import MISSING_EVIDENCE_REPLY
 from .llm.communication_constraints import mentions_length, requested_char_count
-from .llm.decorations import strip_junk_tail, tame_decorations
+from .llm.decorations import recently_decorated, strip_junk_tail, tame_decorations
 from .llm.gateway import complete_raw
 from .llm.media_evidence import event_has_current_image, media_part_is_readable
 from .llm.postprocess import check_reply, join_reply, process_llm_response
@@ -23,15 +23,11 @@ from .llm.prompt_builder import (
     SKIP_TURN_RE,
     build_prompt_messages,
 )
-from .media.marker_resolver import (
-    COMMON_BUILTIN_STICKER_LABELS,
-    ResolvedMarker,
-    marker_media_part,
-    resolve_outbound_marker,
-)
-from .memory.memory import StoredMessage, is_conversation_reply, is_own_reply
+from .media.marker_resolver import OfferedMedia, media_candidates_block, resolve_outbound_marker
+from .memory.memory import StoredMessage, is_conversation_reply
 from .message_parts import (
     build_text_message_parts,
+    is_media_part,
     merge_reply_media_parts,
     normalize_message_parts,
     render_stored_message,
@@ -102,7 +98,7 @@ def _build_attempt_messages(
         state_override          = turn.mood_text,
         request_id              = turn.hctx.context.request_id or "",
         earlier_history         = plan.earlier_history,
-        media_candidates        = plan.media_candidates,
+        media_candidates        = media_candidates_block(plan.media),
         life_block              = plan.life_block,
         open_loop_block         = plan.open_loop_block,
         addressed               = turn.forced or turn.follows_up,
@@ -218,41 +214,35 @@ def _link_sources(plan: ReplyGenerationPlan) -> list[str]:
     ]
 
 
-async def finish_reply_text(
+def finish_reply_text(
     text: str,
     hctx: HandlerContext,
     *,
     history: Sequence[StoredMessage],
     current: str,
-    offered: bool,
+    media: OfferedMedia,
     split: bool        = False,
     clause_split: bool = False,
-) -> tuple[list[str], ResolvedMarker | None]:
+) -> tuple[list[str], dict[str, Any] | None]:
     """她说出口的一段话发出前的收尾，聊天回复和办事时说的话共用。
 
     - 句尾带出来的垃圾词去掉；对话里（``history`` 和对方这一轮的话 ``current``）本来就在说的词不算。
-    - 装饰按她最近的发言收拾，见 ``llm/decorations.py``。
-    - 出站标记：这一轮把素材摆给了她（``offered``）就对上真实素材，没摆就只去掉。
+    - 装饰按她在这个会话里最近的发言收拾，见 ``llm/decorations.py``。
+    - 出站标记：对上这一轮摆给她的素材（``media``），没摆就只去掉。
     - 开头误带的“你：”或角色名、首尾引号、落单的【】和多余空白去掉；``split`` 打开时再分成气泡，
       ``clause_split`` 见 ``process_llm_response``。
 
-    返回各个气泡的文字（不分气泡时至多一条）和对上的素材。
+    返回各个气泡的文字（不分气泡时至多一条）和对上的素材的消息 part。
     """
 
-    said = [render_stored_message(message) for message in history]
-    recent = [line for message, line in zip(history, said, strict=True) if is_own_reply(message)]
-    text = strip_junk_tail(text, current + "".join(said))
+    text = strip_junk_tail(text, current + "".join(map(render_stored_message, history)))
     # 表情名在哪个通道都收拾：通道发不了内置表情时，换成的标记由下一步去掉或对上同名的表情包。
-    text = tame_decorations(text, recent, COMMON_BUILTIN_STICKER_LABELS, offered=offered)
-    text, resolved = await resolve_outbound_marker(
+    text = tame_decorations(
         text,
-        offered     = offered,
-        context     = hctx.context,
-        runtime     = hctx.runtime,
-        chat_id     = hctx.chat_id,
-        history     = history,
-        media_store = hctx.state.media_store,
+        cooling = recently_decorated(hctx.state.memory_store.get(hctx.chat_id)),
+        offered = bool(media),
     )
+    text, media_part = resolve_outbound_marker(hctx.context, text, media, chat_id=hctx.chat_id)
     bubbles = process_llm_response(
         text,
         hctx.runtime.cfg.postprocess,
@@ -260,33 +250,30 @@ async def finish_reply_text(
         enable_splitter = split,
         clause_split    = clause_split,
     )
-    return bubbles, resolved
+    return bubbles, media_part
 
 
-async def _resolve_candidate_draft(plan: ReplyGenerationPlan, raw: str) -> ReplyDraft | None:
+def _resolve_candidate_draft(plan: ReplyGenerationPlan, raw: str) -> ReplyDraft | None:
     """把候选文本收尾成可发的回复，她写的出站标记对上了真实素材时带上这份素材。"""
 
     turn = plan.turn
     hctx = turn.hctx
-    bubbles, resolved_marker = await finish_reply_text(
+    bubbles, media_part = finish_reply_text(
         raw,
         hctx,
         history = plan.history,
         current = turn.text,
-        # 发不发表情只有一个开关：这一轮有没有把素材摆给她。
-        offered = bool(plan.media_candidates),
+        media   = plan.media,
         split   = not _wants_whole_document(turn.text),
         # 对方提到了几句话或多少字时按原句分段，分句气泡会让句数和篇幅看起来不对。
         clause_split=not mentions_length(turn.text),
     )
-    draft      = build_reply_draft(bubbles)
-    media_part = marker_media_part(hctx.context, resolved_marker) if resolved_marker else None
+    draft = build_reply_draft(bubbles)
     if media_part is None:
         return draft
     return ReplyDraft(
-        text_parts   = draft.text_parts if draft else (),
-        parts        = merge_reply_media_parts(draft.parts if draft else (), (media_part,)),
-        media_marker = resolved_marker,
+        text_parts = draft.text_parts if draft else (),
+        parts      = merge_reply_media_parts(draft.parts if draft else (), (media_part,)),
     )
 
 
@@ -315,7 +302,7 @@ async def generate_reply_draft(turn: SmalltalkTurn) -> ReplyDraft | None:
             sources                  = evidence,
             current_media_unreadable = unreadable,
             images_seen              = bool(images_seen),
-            has_outbound_media       = draft.media_marker is not None,
+            has_outbound_media       = any(map(is_media_part, draft.parts)),
         )
 
     check_hint = ""
@@ -333,7 +320,7 @@ async def generate_reply_draft(turn: SmalltalkTurn) -> ReplyDraft | None:
             # 群里没叫她的一句，她听完决定不接。
             log.info(LogEvent("reply.skip", chat_id=turn.hctx.chat_id))
             return None
-        draft  = await _resolve_candidate_draft(plan, raw)
+        draft  = _resolve_candidate_draft(plan, raw)
         reason = "请给出可以直接发送的内容。"
         if draft is not None:
             reason = rejection(draft, images_seen)
@@ -356,9 +343,8 @@ async def generate_reply_draft(turn: SmalltalkTurn) -> ReplyDraft | None:
 class ReplyDraft:
     """规范化后的文字和实际可发送的媒体。"""
 
-    text_parts  : tuple[str, ...]
-    parts       : tuple[dict[str, Any], ...]
-    media_marker: ResolvedMarker | None = None
+    text_parts: tuple[str, ...]
+    parts     : tuple[dict[str, Any], ...]
 
 
 def build_reply_draft(text_parts: Sequence[str]) -> ReplyDraft | None:

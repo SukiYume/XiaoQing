@@ -22,7 +22,6 @@ from core.sdk.types import CanonicalAction
 from plugins.xiaoqing_chat import turn_delivery
 from plugins.xiaoqing_chat.chat_runtime import HandlerContext
 from plugins.xiaoqing_chat.life import watch_requests
-from plugins.xiaoqing_chat.media.sticker_catalog import load_builtin_catalog
 from plugins.xiaoqing_chat.message_parts import build_text_message_parts
 from plugins.xiaoqing_chat.reply_payload import SmalltalkTurn
 from plugins.xiaoqing_chat.runtime_state import bound_state, get_state
@@ -216,14 +215,6 @@ def _emoji_usage(context) -> int:
     return int(json.loads(index.read_text(encoding="utf-8"))["entries"]["test-hash"]["usage_count"])
 
 
-async def _face_usage(context, face_id: str) -> int:
-    return sum(
-        entry.usage_count
-        for entry in await load_builtin_catalog(context)
-        if entry.face_id == face_id
-    )
-
-
 @pytest.mark.parametrize(
     "kind,media_bubble,outcomes,seen",
     [
@@ -267,8 +258,6 @@ async def test_media_delivery_scope(
     assert len(ws.messages) == len(outcomes)
     expected_media = media_bubble in seen
     assert _emoji_usage(mock_context) == int(expected_media and kind == "emoji")
-    if kind in ("builtin_sticker", "unicode_face"):
-        assert await _face_usage(mock_context, media["face_id"]) == int(expected_media)
     assert await chat_slot_is_free(CHAT_ID, 7)
     if not seen:
         assert bot_replies(CHAT_ID) == []

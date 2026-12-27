@@ -1,8 +1,9 @@
-"""挑出每轮摆给她的可发素材，解析模型的单个出站媒体意图，并将其绑定到已授权的真实媒体。
+"""决定这一轮给不给她可发素材、给哪几份，再把她点名要发的那份对上真实媒体。
 
-解析只选择第一条有效意图，其余标记必须从可见文本中清除；候选匹配只能依据稳定 ID
-或描述，不能把无依据数字解释为列表下标。图片路径在收集和生成消息 part 两个边界都要
-重新证明位于插件 data 目录内，媒体注册表只补充元数据，不授予路径权限。
+聊天回复、办事回复和主动消息都从 ``offered_media`` 拿素材，冷却、频率和轮换只在这里管。她写的名字只在
+这一轮摆出的素材里找，对不上就只发文字。解析只选择第一条有效意图，其余标记必须从可见文本中清除。
+图片路径在收集和生成消息 part 两个边界都要重新证明位于插件 data 目录内，媒体注册表只补充元数据，
+不授予路径权限。
 """
 
 from __future__ import annotations
@@ -10,38 +11,41 @@ from __future__ import annotations
 import logging
 import random
 import re
-from collections.abc import Callable, Mapping, Sequence
+import unicodedata
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal
 
 from core.shared.log import LogEvent
 
 from ..context_builder import lexical_overlap, lexical_tokens
-from ..llm.media_evidence import media_summary_label
+from ..llm.decorations import recently_decorated
+from ..llm.media_evidence import IMAGE_SUMMARY_RE, INBOUND_MEDIA_MARKER_RE, media_part_is_readable
 from ..media_registry import MediaRegistryStore, resolve_registered_media_items
+from ..memory.memory import StoredMessage, is_own_reply
+from ..message_parts import render_stored_message
 from .emoji_library import EmojiLibraryEntry, load_emoji_library, resolve_emoji_file_path
+from .loading import run_media_blocking
 from .markers import build_marker, split_visible_text
 from .models import SUPPORTED_IMAGE_SUFFIXES
-from .sticker_catalog import BuiltinEntry, load_builtin_catalog
-from .stickers import supports_builtin
+from .stickers import BuiltinEntry, load_common_stickers
+
+if TYPE_CHECKING:
+    from ..runtime_state import ChatRuntime, ChatRuntimeState
 
 log = logging.getLogger(__name__)
 
 MediaMarkerKind = Literal["emoji", "builtin_sticker", "image"]
-T               = TypeVar("T")
 
-# 提示词要求描述不超过 OUTBOUND_HINT_MAX_CHARS 字，候选名也按这个长度生成；解析端放宽到
-# _OUTBOUND_HINT_PARSE_CHARS，模型照抄候选说明时仍能按描述匹配，不至于整条标记被丢弃。
-# “想发”后面多打的一个“表”字（“想发表表情”）照样认。
-OUTBOUND_HINT_MAX_CHARS    = 12
-_OUTBOUND_HINT_PARSE_CHARS = 40
-_OUTBOUND_MARKER_RE        = re.compile(
-    rf"\[想发表?(表情|内置表情|图片)[:：]([^\]\n]{{1,{_OUTBOUND_HINT_PARSE_CHARS}}})\]"
-)
-_OUTBOUND_MARKER_RESIDUE_RE = re.compile(r"\[想发[^\]\n]*(?:\]|$)")
-_RENDERED_OUTBOUND_MARKER_RE = re.compile(r"\[(表情包|内置表情|图片)[:：]([^\]\n]{1,80})\]")
-_TOKEN_PATTERN = r"[\u4e00-\u9fff]{1,4}|[a-z0-9_]+"
+# 出站标记 ``[想发表情:名字]``：“想发”后面多打的一个“表”字照样认；模型偶尔照着聊天记录写成
+# ``[表情包：名字]``，也按同一个意思处理。
+_MARKER_RE = re.compile(r"\[(?:想发表?)?(表情包?|内置表情|图片)[:：]([^\]\n]+)\]")
+# 写了一半或类别不对的出站标记，从要发的文字里去掉。
+_MARKER_RESIDUE_RE = re.compile(r"\[想发[^\]\n]*(?:\]|$)")
+
 _MARKER_KIND_BY_LABEL: dict[str, MediaMarkerKind] = {
     "表情"  : "emoji",
     "表情包" : "emoji",
@@ -49,12 +53,34 @@ _MARKER_KIND_BY_LABEL: dict[str, MediaMarkerKind] = {
     "图片"  : "image",
 }
 
-
-@dataclass(frozen=True)
-class ParsedMarker:
-    kind    : MediaMarkerKind
-    hint    : str
-    raw_span: tuple[int, int]
+# 候选的名字最多这么长，画面描述最多写这么多字。
+_NAME_MAX_CHARS = 12
+_SCENE_CHARS    = 60
+# 每轮最多摆几张表情包、几张图片；同一种情绪的表情包最多几张。
+_MAX_CANDIDATES  = 8
+_MAX_PER_EMOTION = 2
+# 她最近这么多条发言里发过的表情不再摆，对方开口要图时不限。
+_REPEAT_WINDOW = 30
+# 给候选排先后时，连同这一句一起看的前面几句别人的话。
+_NEARBY_LINES = 3
+# 对方开口要表情或图的话。“发这个表情什么意思”是没看懂，不算。
+_MEDIA_REQUEST = (
+    r"(?:(?:发|来|整|丢|甩|求)(?:我|我们)?(?:[一两几]?[个张点些][^，。！？,.!?\s]{0,6}?)?"
+    r"(?:表情|狗头|梗图|照片|图(?![书表形纸像]))(?!包?了|.{0,6}(?:什么|啥|干嘛|意思))"
+    r"|(?:表情包?|狗头|照片|图)(?:呢|发我|发来|发一下)|再[来发]一?张|斗图)"
+)
+# 接在这些字后面就不是要：拦着（“不要再发图”）、嫌多（“老是发表情包”）、说已经发生的事（“刚发的图”）。
+# “要不要发张图”“能不能来个表情”仍然是要。
+_NOT_ASKING = (
+    r"(?:别(?![的人])|[勿甭]|停止|禁止"
+    r"|(?!(?<=要)不|(?<=能)不能|(?<=用)不用|(?<=想)不想|(?<=会)不会)不(?:[要能用想会许准必该让]|需要)?"
+    r"|(?<![多至])少|没|老|总|又|刚|一直|天天|动不动)"
+    r"(?:再|是|在|就|老|总|一直|随便|乱|继续|这么|那么|把|你们?|给(?:我们?|他|她|大家|群里))*"
+)
+# 从头跳过不算要的那些话，后面还有一句要图的才算。
+_ASKS_FOR_MEDIA_RE = re.compile(
+    rf"\A(?>(?:{_NOT_ASKING}{_MEDIA_REQUEST}|(?!{_MEDIA_REQUEST}).)*){_MEDIA_REQUEST}", re.S
+)
 
 
 @dataclass(frozen=True)
@@ -66,124 +92,22 @@ class ImageLibraryEntry:
     marker     : str
 
 
+MediaEntry = EmojiLibraryEntry | BuiltinEntry | ImageLibraryEntry
+
+
 @dataclass(frozen=True)
-class ResolvedMarker:
-    kind  : MediaMarkerKind
-    entry : EmojiLibraryEntry | BuiltinEntry | ImageLibraryEntry
-    marker: str
+class OfferedMedia:
+    """这一轮摆给她的可发素材，她只能发这里面的；空的就是这一轮只发文字。"""
+
+    emojis  : tuple[EmojiLibraryEntry, ...] = ()
+    builtins: tuple[BuiltinEntry, ...]      = ()
+    images  : tuple[ImageLibraryEntry, ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.emojis or self.builtins or self.images)
 
 
-def parse_marker(text: str) -> ParsedMarker | None:
-    """解析第一条当前 marker；渲染格式只作为模型偏差的安全归一化入口。"""
-
-    match           = _OUTBOUND_MARKER_RE.search(text)
-    rendered_format = match is None
-    if match is None:
-        # 模型偶尔会直接输出渲染格式；识别后仍走同一候选授权流程，不能把内部标记
-        # 当普通文字泄露，也不能仅凭这段文本直接发送媒体。
-        match = _RENDERED_OUTBOUND_MARKER_RE.search(text)
-        if match is None:
-            return None
-    hint = match.group(2).strip()
-    if rendered_format:
-        hint = media_summary_label(hint)
-    if not hint:
-        return None
-    return ParsedMarker(
-        kind=_MARKER_KIND_BY_LABEL[match.group(1)], hint=hint, raw_span=match.span()
-    )
-
-
-def _clean_stripped_text(text: str) -> str:
-    cleaned = re.sub(r"[ \t]{2,}", " ", text)
-    cleaned = re.sub(r" *\n *", "\n", cleaned)
-    return cleaned.strip()
-
-
-def strip_marker(text: str, span: tuple[int, int]) -> str:
-    start, end = span
-    return _clean_stripped_text(text[:start] + text[end:])
-
-
-def strip_outbound_marker_residue(text: str) -> str:
-    cleaned = _OUTBOUND_MARKER_RESIDUE_RE.sub("", text)
-    cleaned = _RENDERED_OUTBOUND_MARKER_RE.sub("", cleaned)
-    return _clean_stripped_text(cleaned)
-
-
-def tokenize_media_text(value: str) -> list[str]:
-    tokens             = re.findall(_TOKEN_PATTERN, value.lower())
-    ordered: list[str] = []
-    for token in tokens:
-        if len(token) <= 1 and not re.search(r"[\u4e00-\u9fff]", token):
-            continue
-        if token not in ordered:
-            ordered.append(token)
-    return ordered
-
-
-def find_candidate_by_hint(
-    candidates: Sequence[T],
-    hint: str,
-    *,
-    key_fn: Callable[[T], Sequence[Any]],
-    strict: bool = False,
-) -> T | None:
-    lowered_hint = hint.lower()
-    # 候选写成“名字（说明）”：连括号一起抄进来时，括号前的名字对上的那一张优先。
-    named = re.split("[（(]", lowered_hint, maxsplit=1)[0].strip()
-    for entry in candidates:
-        keys = [str(value or "").strip() for value in key_fn(entry)]
-        if any(key.lower() in (lowered_hint, named) for key in keys if key):
-            return entry
-
-    compact_hint                 = re.sub(r"\s+", "", lowered_hint)
-    hint_tokens                  = tokenize_media_text(hint)
-    best: tuple[float, T] | None = None
-    for entry in candidates:
-        for key in key_fn(entry):
-            candidate_text = re.sub(r"\s+", "", str(key or "").strip().lower())
-            if not candidate_text:
-                continue
-            if compact_hint == candidate_text or compact_hint in candidate_text:
-                return entry
-            score = 0.0
-            for token in hint_tokens:
-                if token in candidate_text:
-                    score += 1.0
-            if score > 0 and (best is None or score > best[0]):
-                best = (score, entry)
-    if best is not None:
-        return best[1]
-    if strict:
-        return None
-    return _best_character_overlap(candidates, compact_hint, key_fn=key_fn)
-
-
-# 描述里不承载画面含义的字，不参与逐字匹配。
-_HINT_FILLER_CHARS = frozenset("的了着一个张只是在把那这些们和很有点就也都发来去给")
-
-
-def _best_character_overlap(
-    candidates: Sequence[T], compact_hint: str, *, key_fn: Callable[[T], Sequence[Any]]
-) -> T | None:
-    """词块对不上时按实义字重合挑选，“瘫着的猫”能找到画着猫的素材，“笑脸”能找到微笑。
-
-    至少一半实义字出现在同一素材的描述里才算命中，避免靠一个常见字乱发。
-    """
-    hint_chars = {
-        char for char in compact_hint if "一" <= char <= "鿿" and char not in _HINT_FILLER_CHARS
-    }
-    if not hint_chars:
-        return None
-    needed                     = max(1, (len(hint_chars) + 1) // 2)
-    best: tuple[int, T] | None = None
-    for entry in candidates:
-        text = "".join(str(key or "") for key in key_fn(entry))
-        hits = sum(1 for char in hint_chars if char in text)
-        if hits >= needed and (best is None or hits > best[0]):
-            best = (hits, entry)
-    return best[1] if best is not None else None
+# ───────────────────────────── 挑这一轮的素材 ─────────────────────────────
 
 
 def _resolve_authorized_image_path(data_root: Path, raw_path: str | Path) -> Path | None:
@@ -214,258 +138,55 @@ def _iter_image_library_files(root: Path) -> list[Path]:
     return sorted(files)
 
 
-def _entry_from_media_ref(media_ref: Mapping[str, Any], *, file_path: Path) -> ImageLibraryEntry:
-    description = media_ref.get("description") or file_path.stem.replace("_", " ")
-    return ImageLibraryEntry(
-        media_key   = media_ref.get("media_key", ""),
-        media_hash  = media_ref.get("media_hash", ""),
-        file_path   = file_path,
-        description = description,
-        marker      = media_ref.get("marker") or build_marker("image", description, ()),
-    )
+def _name(entry: MediaEntry) -> str:
+    """这份素材写进候选的名字：起过名的用名字，没有就用图上的字，再没有就用画面描述的第一小句。"""
+
+    if isinstance(entry, BuiltinEntry):
+        return entry.label
+    scene, visible_text = split_visible_text(entry.description)
+    label = entry.label if isinstance(entry, EmojiLibraryEntry) else ""
+    name  = label or visible_text or re.split(r"[，,。；;：:]", scene)[0]
+    return name[:_NAME_MAX_CHARS].strip()
 
 
-def _collect_library_image_entries(
-    context, *, media_store: MediaRegistryStore | None
+def _name_key(name: str) -> str:
+    """比对名字时不计全半角、大小写和空白。"""
+
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", name)).casefold()
+
+
+def _reply_images(
+    context: Any, sent: Sequence[StoredMessage], *, media_store: MediaRegistryStore
 ) -> list[ImageLibraryEntry]:
-    library_dir                      = (Path(context.data_dir) / "media" / "reply_images").resolve()
-    entries: list[ImageLibraryEntry] = []
-    for file_path in _iter_image_library_files(library_dir):
-        media_ref = {
+    """能发的图片：素材目录里的在前，``sent`` 这些消息里发过、看得出画面的在后（新的在前）；名字各不相同。"""
+
+    data_root   = Path(context.data_dir)
+    library_dir = (data_root / "media" / "reply_images").resolve()
+    refs        = [
+        {
             "kind"       : "image",
             "file_path"  : str(file_path),
             "description": file_path.stem.replace("_", " "),
         }
-        resolved = resolve_registered_media_items([media_ref], store=media_store)[0]
-        entries.append(_entry_from_media_ref(resolved, file_path=file_path))
-    return entries
-
-
-def _collect_history_image_entries(
-    history: Sequence[Any], *, data_root: Path, media_store: MediaRegistryStore | None
-) -> list[ImageLibraryEntry]:
-    """最近发过的图，新的在前。"""
-
-    entries: list[ImageLibraryEntry] = []
-    for message in reversed(history):
-        if message.role != "assistant":
-            continue
-        for part in message.parts:
-            if part["kind"] != "image":
-                continue
-            resolved = resolve_registered_media_items([part], store=media_store)[0]
-            file_path = resolved.get("file_path")
-            path      = _resolve_authorized_image_path(data_root, file_path) if file_path else None
-            if path is not None:
-                entries.append(_entry_from_media_ref(resolved, file_path=path))
-    return entries
-
-
-def _emoji_name(entry: EmojiLibraryEntry) -> str:
-    """这张表情在候选里的名字，可以照抄进出站标记：起过名的用名字，否则用图上的字，再否则用画面描述的第一小句。"""
-
-    clean_desc, visible_text = split_visible_text(entry.description)
-    name = entry.label or visible_text or re.split(r"[，,。；;：:]", clean_desc)[0]
-    return name[:OUTBOUND_HINT_MAX_CHARS].strip()
-
-
-async def _find_entry(
-    kind: MediaMarkerKind,
-    hint: str,
-    *,
-    strict: bool,
-    context,
-    runtime,
-    chat_id: str,
-    history: Sequence[Any],
-    media_store: MediaRegistryStore | None,
-) -> EmojiLibraryEntry | BuiltinEntry | ImageLibraryEntry | None:
-    """在指定类别的素材库里按描述找一条素材。"""
-
-    if kind == "emoji":
-        # 名字一字不差的排最前，其余最久没发过的在前：同样对得上的几张轮着发。
-        emoji_entries = sorted(
-            await load_emoji_library(context, runtime, chat_id=chat_id),
-            key=lambda item: (_emoji_name(item) != hint, item.last_used_ts),
-        )
-        return find_candidate_by_hint(
-            emoji_entries,
-            hint,
-            key_fn=lambda item: (
-                _emoji_name(item),
-                item.marker,
-                item.description,
-                item.media_hash,
-                *item.emotion_tags,
-            ),
-            strict=strict,
-        )
-    if kind == "builtin_sticker":
-        if not supports_builtin(context):
-            return None
-        builtin_entries = await load_builtin_catalog(context)
-        return find_candidate_by_hint(
-            builtin_entries,
-            hint,
-            key_fn = lambda item: (item.marker, item.label, item.face_id, *item.aliases),
-            strict = strict,
-        )
-    # 素材库里的图在前，聊天里发过的图在后；同一张图只留先出现的。
-    candidates = [
-        *_collect_library_image_entries(context, media_store=media_store),
-        *_collect_history_image_entries(
-            history, data_root=Path(context.data_dir), media_store=media_store
-        ),
+        for file_path in _iter_image_library_files(library_dir)
     ]
-    unique: dict[str, ImageLibraryEntry] = {}
-    for entry in candidates:
-        unique.setdefault(
-            entry.media_key or entry.media_hash or str(entry.file_path).casefold(), entry
+    refs += [
+        part for message in reversed(sent) for part in message.parts if part["kind"] == "image"
+    ]
+    images: dict[str, ImageLibraryEntry] = {}
+    for ref in resolve_registered_media_items(refs, store=media_store):
+        path = _resolve_authorized_image_path(data_root, ref.get("file_path", ""))
+        if path is None or not media_part_is_readable(ref):
+            continue
+        entry = ImageLibraryEntry(
+            media_key   = ref["media_key"],
+            media_hash  = ref.get("media_hash", ""),
+            file_path   = path,
+            description = ref["description"],
+            marker      = ref.get("marker") or build_marker("image", ref["description"], ()),
         )
-    return find_candidate_by_hint(
-        list(unique.values()),
-        hint,
-        key_fn=lambda item: (item.marker, item.description, item.media_key, item.media_hash),
-    )
-
-
-async def resolve_marker(
-    parsed: ParsedMarker,
-    *,
-    context,
-    runtime,
-    chat_id: str,
-    history: Sequence[Any]                 = (),
-    media_store: MediaRegistryStore | None = None,
-) -> ResolvedMarker | None:
-    # 模型常把“捂脸”“吃瓜”写成表情包、把群里的表情包写成内置表情：先按名字或词块在本类
-    # 和另一类素材库里各找一遍，都没有才回本类按逐字重合找。跨类不用逐字重合，避免“不存在”
-    # 靠一个“不”字配上“不开心”。
-    if parsed.kind == "emoji":
-        attempts: list[tuple[MediaMarkerKind, bool]] = [
-            ("emoji", True),
-            ("builtin_sticker", True),
-            ("emoji", False),
-        ]
-    elif parsed.kind == "builtin_sticker":
-        attempts = [("builtin_sticker", True), ("emoji", True), ("builtin_sticker", False)]
-    else:
-        attempts = [("image", False)]
-    for kind, strict in attempts:
-        entry = await _find_entry(
-            kind,
-            parsed.hint,
-            strict      = strict,
-            context     = context,
-            runtime     = runtime,
-            chat_id     = chat_id,
-            history     = history,
-            media_store = media_store,
-        )
-        if entry is not None:
-            return ResolvedMarker(kind=kind, entry=entry, marker=entry.marker)
-    return None
-
-
-async def resolve_outbound_marker(
-    text: str,
-    *,
-    offered: bool,
-    context,
-    runtime,
-    chat_id: str,
-    history: Sequence[Any],
-    media_store: MediaRegistryStore | None,
-) -> tuple[str, ResolvedMarker | None]:
-    """她写在一段话里的出站标记：这一轮给了可发素材（``offered``）就对上真实素材，没给就只去掉。
-
-    返回去掉了标记的文字和对上的素材（没写、没给或对不上时为 None）。聊天回复和办事回复共用。
-    """
-
-    parsed                          = parse_marker(text) if offered else None
-    resolved: ResolvedMarker | None = None
-    if parsed is not None:
-        try:
-            resolved = await resolve_marker(
-                parsed,
-                context     = context,
-                runtime     = runtime,
-                history     = history,
-                chat_id     = chat_id,
-                media_store = media_store,
-            )
-        except Exception as exc:
-            log.warning(LogEvent("reply.marker.miss", chat_id=chat_id, error=exc))
-    log.info(
-        LogEvent(
-            "reply.media",
-            chat_id  = chat_id,
-            offered  = offered,
-            kind     = parsed.kind if parsed else "none",
-            resolved = resolved is not None,
-        )
-    )
-    cleaned = strip_outbound_marker_residue(strip_marker(text, parsed.raw_span) if parsed else text)
-    return cleaned, resolved
-
-
-def marker_media_part(context, resolved: ResolvedMarker) -> dict[str, Any] | None:
-    entry = resolved.entry
-    if isinstance(entry, EmojiLibraryEntry):
-        return {
-            "kind"        : "emoji",
-            "media_hash"  : entry.media_hash,
-            "marker"      : resolved.marker,
-            "description" : entry.description,
-            "emotion_tags": list(entry.emotion_tags),
-            "file_path"   : str(resolve_emoji_file_path(context, entry.file_path)),
-        }
-    if isinstance(entry, BuiltinEntry):
-        return {
-            "kind"   : "builtin_sticker",
-            "face_id": entry.face_id,
-            "marker" : resolved.marker,
-            "label"  : entry.label,
-            "aliases": list(entry.aliases),
-        }
-    file_path = _resolve_authorized_image_path(Path(context.data_dir), entry.file_path)
-    if file_path is None:
-        return None
-    return {
-        "kind"       : "image",
-        "media_key"  : entry.media_key,
-        "media_hash" : entry.media_hash,
-        "marker"     : resolved.marker,
-        "description": entry.description,
-        "file_path"  : str(file_path),
-    }
-
-
-# 每轮摆给她的表情包候选条数。
-_MAX_CANDIDATES = 8
-# 内置目录里常用、含义明确的内置表情；模型照这些名字写描述才能稳定命中。
-COMMON_BUILTIN_STICKER_LABELS = (
-    "微笑",
-    "呲牙",
-    "偷笑",
-    "憨笑",
-    "捂脸",
-    "笑哭",
-    "斜眼笑",
-    "doge",
-    "吃瓜",
-    "流汗",
-    "疑问",
-    "裂开",
-    "委屈",
-    "大哭",
-    "害羞",
-    "抱拳",
-    "赞",
-    "鼓掌",
-    "比心",
-    "摸鱼",
-)
+        images.setdefault(_name_key(_name(entry)), entry)
+    return list(images.values())
 
 
 def _emoji_cues(entry: EmojiLibraryEntry) -> str:
@@ -478,38 +199,188 @@ def _emoji_cues(entry: EmojiLibraryEntry) -> str:
     return " ".join((entry.label, visible_text, *entry.emotion_tags, entry.usage))
 
 
-async def build_media_candidates_block(context, runtime, *, chat_id: str, nearby: str) -> str:
-    """列出这一轮可发的表情包和常用内置表情，让出站描述能对上真实素材。
+def _pick_emojis(
+    library: Sequence[EmojiLibraryEntry], query: set[str], *, by_scene: bool
+) -> tuple[EmojiLibraryEntry, ...]:
+    """从表情库里挑这一轮的候选：和对话（``query``）字面重合多的在前，同样贴近时最久没发过的在前，再随机轮换；
+    每种情绪最多 ``_MAX_PER_EMOTION`` 张，名字各不相同。``by_scene`` 时画面描述也参与比对（对方点名要什么图）。"""
 
-    表情包按和眼前这几句话（``nearby``）字面上的贴近程度挑：名字、图上的字、情绪和用法与对话重合多的
-    在前，同样贴近时最久没发过的在前，再随机轮换；每种情绪只留排最前的一张，最多 ``_MAX_CANDIDATES`` 张。
-    每张写成“名字（情绪；什么时候发）”。
-    """
-
-    try:
-        entries = await load_emoji_library(context, runtime, chat_id=chat_id)
-    except Exception as exc:
-        log.warning(LogEvent("media.library.load_failed", chat_id=chat_id, error=exc))
-        entries = []
-    query  = lexical_tokens(nearby)
+    # 起过名却没写什么时候发的梗图，她判断不了贴不贴合，不摆。
     ranked = sorted(
-        entries,
+        (entry for entry in library if entry.usage or not entry.label),
         key=lambda entry: (
-            -lexical_overlap(query, _emoji_cues(entry)),
+            -lexical_overlap(
+                query, f"{_emoji_cues(entry)} {entry.description if by_scene else ''}"
+            ),
             entry.last_used_ts,
             random.random(),
         ),
     )
-    by_emotion: dict[str, EmojiLibraryEntry] = {}
+    picked  : dict[str, EmojiLibraryEntry] = {}
+    emotions: Counter[str]                 = Counter()
     for entry in ranked:
-        by_emotion.setdefault(entry.emotion_tags[0] if entry.emotion_tags else "", entry)
-    labels = []
-    for entry in list(by_emotion.values())[:_MAX_CANDIDATES]:
-        note = "；".join(part for part in ("，".join(entry.emotion_tags[:2]), entry.usage) if part)
-        labels.append(f"{_emoji_name(entry)}（{note}）" if note else _emoji_name(entry))
-    lines = ["可发素材（想发时把括号前的名字照抄进描述，括号里是说明；没有合适的就不发）："]
-    if labels:
-        lines.append("- 表情包：" + " | ".join(labels))
-    if supports_builtin(context):
-        lines.append("- 内置表情：" + "、".join(COMMON_BUILTIN_STICKER_LABELS))
-    return "\n".join(lines) if len(lines) > 1 else ""
+        name    = _name_key(_name(entry))
+        emotion = entry.emotion_tags[0]
+        if name not in picked and emotions[emotion] < _MAX_PER_EMOTION:
+            picked[name] = entry
+            emotions[emotion] += 1
+    return tuple(picked.values())[:_MAX_CANDIDATES]
+
+
+async def offered_media(
+    context: Any,
+    runtime: ChatRuntime,
+    state: ChatRuntimeState,
+    *,
+    chat_id: str,
+    text: str                        = "",
+    earlier: Sequence[StoredMessage] = (),
+) -> OfferedMedia:
+    """这一轮摆给她的可发素材；空的就是这一轮不提表情这回事，她写了出站标记也不发。
+
+    对方开口要表情、要图时一定摆。平常先看冷却（``recently_decorated``），过了冷却也只按
+    ``media.offer_probability`` 的机会摆。
+    ``text`` 是对方这一句，``earlier`` 是这段对话里它之前的消息，用来给候选排先后；她主动开口时两样都没有。
+    """
+
+    asked   = bool(_ASKS_FOR_MEDIA_RE.search(INBOUND_MEDIA_MARKER_RE.sub("", text)))
+    history = await state.memory_store.get_async(chat_id)
+    if not asked and (
+        recently_decorated(history) or random.random() >= runtime.cfg.media.offer_probability
+    ):
+        return OfferedMedia()
+
+    try:
+        library = await load_emoji_library(context, runtime, chat_id=chat_id)
+    except Exception as exc:
+        log.warning(LogEvent("media.library.load_failed", chat_id=chat_id, error=exc))
+        library = []
+    own = [message for message in history if is_own_reply(message)]
+    if not asked:
+        sent    = {part.get("media_hash") for m in own[-_REPEAT_WINDOW:] for part in m.parts}
+        library = [entry for entry in library if entry.media_hash not in sent]
+    said  = [render_stored_message(message) for message in earlier if message.role == "user"]
+    query = lexical_tokens(IMAGE_SUMMARY_RE.sub("", "\n".join([*said[-_NEARBY_LINES:], text])))
+    # 她自己发过的图只在对方要图时再摆出来（“刚才那张再发一次”）。
+    images = await run_media_blocking(
+        _reply_images, context, own if asked else (), media_store=state.media_store
+    )
+    images.sort(key=lambda entry: -lexical_overlap(query, entry.description))
+    return OfferedMedia(
+        emojis=_pick_emojis(library, query, by_scene=asked),
+        builtins = await run_media_blocking(load_common_stickers, context),
+        images   = tuple(images[:_MAX_CANDIDATES]),
+    )
+
+
+def _candidate_line(entry: EmojiLibraryEntry | ImageLibraryEntry) -> str:
+    """候选写成“名字（画面；写着什么；情绪；什么时候发）”，没有的项不写。"""
+
+    name = _name(entry)
+    scene, visible_text = split_visible_text(entry.description)
+    notes = [f"画面：{scene[:_SCENE_CHARS]}"] if scene else []
+    if visible_text and visible_text != name:
+        notes.append(f"写着“{visible_text}”")
+    if isinstance(entry, EmojiLibraryEntry):
+        notes += [note for note in ("，".join(entry.emotion_tags[:2]), entry.usage) if note]
+    return f"- {name}（{'；'.join(notes)}）"
+
+
+def media_candidates_block(media: OfferedMedia) -> str:
+    """写进提示词的素材清单；没有素材时为空。"""
+
+    lines = []
+    if media.emojis:
+        lines += ["表情包：", *map(_candidate_line, media.emojis)]
+    if media.builtins:
+        lines.append("内置表情：" + "、".join(entry.label for entry in media.builtins))
+    if media.images:
+        lines += ["图片：", *map(_candidate_line, media.images)]
+    return "\n".join(["可发素材（括号前是名字，括号里是说明）：", *lines]) if lines else ""
+
+
+# ───────────────────────────── 对上她点名的素材 ─────────────────────────────
+
+
+def strip_markers(text: str) -> str:
+    """去掉出站标记和仿写的媒体标记，内部写法不能当成文字发出去。"""
+
+    cleaned = _MARKER_RESIDUE_RE.sub("", _MARKER_RE.sub("", text))
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return re.sub(r" *\n *", "\n", cleaned).strip()
+
+
+def _media_part(context: Any, entry: MediaEntry) -> dict[str, Any] | None:
+    """这份素材写进消息的 part；图片已经不在数据目录里时为 None。"""
+
+    if isinstance(entry, EmojiLibraryEntry):
+        return {
+            "kind"        : "emoji",
+            "media_hash"  : entry.media_hash,
+            "marker"      : entry.marker,
+            "description" : entry.description,
+            "emotion_tags": list(entry.emotion_tags),
+            "file_path"   : str(resolve_emoji_file_path(context, entry.file_path)),
+        }
+    if isinstance(entry, BuiltinEntry):
+        return {
+            "kind"   : "builtin_sticker",
+            "face_id": entry.face_id,
+            "marker" : f"[内置表情：{entry.label}]",
+            "label"  : entry.label,
+        }
+    file_path = _resolve_authorized_image_path(Path(context.data_dir), entry.file_path)
+    if file_path is None:
+        return None
+    return {
+        "kind"       : "image",
+        "media_key"  : entry.media_key,
+        "media_hash" : entry.media_hash,
+        "marker"     : entry.marker,
+        "description": entry.description,
+        "file_path"  : str(file_path),
+    }
+
+
+def resolve_marker(
+    context: Any, kind: MediaMarkerKind, hint: str, media: OfferedMedia
+) -> dict[str, Any] | None:
+    """她写的 ``hint`` 是这一轮哪份素材的名字，返回它的消息 part；对不上时为 None，只发文字。
+
+    模型常把内置表情写成表情包、把表情包写成内置表情，所以三类里都找，同名时用她写的那一类。
+    """
+
+    # 候选写成“名字（说明）”：连说明一起抄进来时取括号前的名字。
+    wanted = {_name_key(hint), _name_key(re.split("[（(]", hint, maxsplit=1)[0])}
+    pools: dict[MediaMarkerKind, Sequence[MediaEntry]] = {
+        "emoji"          : media.emojis,
+        "builtin_sticker": media.builtins,
+        "image"          : media.images,
+    }
+    for entry in (*pools.pop(kind), *chain.from_iterable(pools.values())):
+        if _name_key(_name(entry)) in wanted:
+            return _media_part(context, entry)
+    return None
+
+
+def resolve_outbound_marker(
+    context: Any, text: str, media: OfferedMedia, *, chat_id: str
+) -> tuple[str, dict[str, Any] | None]:
+    """她写在一段话里的出站标记：第一个对上这一轮摆给她的素材（``media``），其余的和没摆时写的都只去掉。
+
+    返回去掉了标记的文字和对上的素材的消息 part（没写、没摆或对不上时为 None）。聊天回复和办事回复共用。
+    """
+
+    match = _MARKER_RE.search(text) if media else None
+    kind  = _MARKER_KIND_BY_LABEL[match.group(1)] if match else None
+    part  = resolve_marker(context, kind, match.group(2), media) if match and kind else None
+    log.info(
+        LogEvent(
+            "reply.media",
+            chat_id  = chat_id,
+            offered  = bool(media),
+            kind     = kind or "none",
+            resolved = part is not None,
+        )
+    )
+    return strip_markers(text), part

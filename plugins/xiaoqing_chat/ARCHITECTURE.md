@@ -84,7 +84,7 @@ flowchart TD
 | `reply_generator.py` | 请求生成并解析草稿、核对依据，必要时携带具体原因修正一次。既不是 `forced`、也不是接她话（`follows_up`）的一轮，模型输出里有 `SKIP_TURN_RE` 认出的不接标记时记 `reply.skip`，不发也不重新生成。`finish_reply_text` 是她说出口的话发出前的收尾，聊天回复和办事的话共用：去句尾垃圾词、收拾装饰、处理出站标记、清掉误带的前缀和引号，聊天回复再分成气泡。之后把图片接到回复里；每次模型返回后核对这一轮是否已经作废 |
 | `turn_delivery.py` | 控制打字和气泡间隔，检查目标是否过期、是否要引用原话，再按每个气泡的回执保存或撤销状态。`spoken_line_receipt` 给短应答和 `/channel say` 保存发言 |
 | `post_reply_tasks.py` | 回复确认发出或可能已被看到后，结算记忆取用和未完话头，并记录她说过的生活内容 |
-| `reply_media.py` | 连接消息、图片库和发送过程，并在确认后记录用了哪些素材 |
+| `reply_media.py` | 连接消息、图片库和发送过程，并在确认送达后给表情包记一次使用 |
 | `reply_payload.py` | 把文字和图片变成要显示的内容和按顺序发送的消息。保存一轮回复共用的现场（`SmalltalkTurn`）：处理上下文、事件、文字、是否被叫到，以及生成和投递过程中补上的本地 ID、会话代际和耗时 |
 | `message_parts.py` | 在消息片段与 `content` / `media_items` 之间转换，渲染单条消息和学习用的对话 |
 | `media_registry.py` | 给历史图片保留短小、稳定的引用 |
@@ -109,7 +109,7 @@ flowchart TD
 | `gateway.py` | 读取并修复模型返回的 JSON。通过 Core 的 AI capability 请求 route。固定了模型时只使用它，并读取返回内容。`LLMCallConfig` 保存采样、长度、超时和重试设置，用 `as_kwargs()` 交给请求；需要长文时增加长度和超时 |
 | `prompt_builder.py` | 把人物资料、对话和图片摘要整理为回复提示词，写进提示词的对话最多取最近 20 条、1400 字。`addressed` 为假（群里没叫她、也不是接她话）时，当前这句写成她在旁边听到的，结尾写明接不接由她、不接只输出 `SKIP_TURN_MARK`（`[不接]`） |
 | `postprocess.py` | 先去掉开头误带的“你：”或角色名前缀，再保留正文，按空行、句子、逗号和字数分成气泡。完整规则见 [README 的投递](README.md#投递)。`drop_lone_full_stops` 去掉 80 字以内的一条消息行尾的单个句号，聊天的每个气泡和办事的整段话都用它。在本地检查内容、地址、原话和不可读媒体，返回修正原因 |
-| `decorations.py` | 用 `strip_junk_tail` 删除句尾垃圾词，再根据她最近 6 条发言处理 emoji、波浪号和括号动作。句尾当文字打出来的表情名称，在这一轮给了可发素材时换成内置表情的出站标记，没给时删掉；哪个通道都这样处理，通道发不了内置表情时，这个标记由 `resolve_outbound_marker` 对上表情库里同名的一张或去掉。聊天回复和 agent 说给对方的话共用 |
+| `decorations.py` | 用 `strip_junk_tail` 删除句尾垃圾词。`recently_decorated` 是配图和文字装饰共用的冷却：她在整份存档里最近 6 条发言有没有发过图、表情，或带过 emoji、句尾波浪号、括号动作；冷却中 `tame_decorations` 去掉这一条里的文字装饰。句尾当文字打出来的表情名称，在这一轮给了可发素材时换成内置表情的出站标记，没给时删掉；哪个通道都这样处理，通道发不了内置表情时，这个标记由 `resolve_outbound_marker` 对上这一轮候选里同名的一张或去掉。聊天回复和 agent 说给对方的话共用 |
 | `communication_constraints.py` | 从原话里读出句数、字数要求（约、至少、至多）、给几个人各写几条这类受众和条目数量词，以及群里自己定义的词义 |
 | `media_evidence.py` | 标记图片是否已经读取、哪里没有看清。`INBOUND_MEDIA_MARKER_RE` 找出图片标记，`marker_visible_speech` 取出图片里的台词 |
 
@@ -140,7 +140,7 @@ flowchart TD
 
 三个主动开口模块这样分工：
 
-- `proactive.py` 用 `draft_image` 决定附图。草稿说到的素材有可用的 `media.path` 就使用它；否则按 `meme_mood` 调用 `marker_resolver.resolve_marker` 从表情库选图。图片放进 `Outgoing.image_path`，最后排在文字后面。
+- `proactive.py` 的 `draft_contact` 起草前向 `marker_resolver.offered_media` 要素材，要到了才把配图说明和候选接在起草说明后面。`message_media` 决定附图：草稿说到的素材有可用的 `media.path` 就使用它；否则按草稿 `meme` 里的名字在这些候选里找。得到的媒体片段带着哈希、画面描述和情绪，放进 `Outgoing.media`，经 `reply_payload.media_segment` 排在文字后面；送达后 `_remember_said` 把它登记进媒体注册表、写进聊天记录，并记一次使用。
 - 起草返回的 JSON 里，`offer_refs` 是说到的账本素材编号列表，`life_ref` 是说到的网上经历编号，都从 1 起，只认起草材料里出现过的（`parse_offer_refs`、`parse_life_ref`）。
 - `Outgoing` 保存消息内容和发送前需要检查的条件。Core 经 `ScheduledDelivery.confirm` / `settle` 调用插件当前加载的版本（接口见插件开发指南的[发送前确认，发送后结算](../../docs/03-plugin-development.md#发送前确认发送后结算)）。`confirm_delivery` 查看开关、活跃时段、目标群、路由、会话代际、对方刚才有没有说话、账本素材、视频请求和每天次数（群聊另看两次间隔），再返回 `ticket`。Core 先把发送结果存盘再结算，结算回调暂时不可用时保留待处理记录，之后交给已加载插件的同名回调。`settle_delivery` 使用消息键保存历史和次数，重复处理时不会算两次，并报告账本素材和到期事项。
 - `run_proactive` 可以只检查指定会话，`run_woken` 使用它执行高优检查。`begin_check` / `end_check` 防止两个任务同时处理同一会话。她睡着时整轮不开口；活跃时段由每个会话各自检查，群的沉寂期限当天放宽和活跃起点浮动同样多的分钟；她忙时只跳过私聊。高优检查不受她“忙”的限制，但睡觉和活跃时段仍会检查。
@@ -189,12 +189,12 @@ flowchart TD
 | `event_media_analysis.py` | 用视觉模型看图，并补充梗图背景 |
 | `sources.py` | 下载图片或经通道找回，也处理 data URL、base64 和允许读取的本地路径；检查大小并保存 |
 | `loading.py` | 限制占用时间较长的图片任务，检查和读取文件，并处理动图 |
-| `markers.py` | 生成 `[图片：…]` / `[表情包：…]`，判断描述是否有用，必要时使用简短描述 |
+| `markers.py` | 生成 `[图片：…]` / `[表情包：…]`，判断描述是否有用，必要时使用简短描述。`normalize_emotion_tags` 只留 6 个字以内的情绪词，写成画面描述的标签不要 |
 | `render_cache.py` | 按图片哈希把摘要存进 `media/render_cache.json`，最多 1000 条，淘汰最久没更新的 |
 | `models.py` | 定义媒体类型、支持范围，以及提示词版本号 `MEDIA_ANALYSIS_PROMPT_VERSION` |
-| `emoji_library.py` | 保存表情并限制谁能使用，同时更新图片的补充信息 |
-| `marker_resolver.py` | 挑出每轮摆给她的表情包候选（`build_media_candidates_block`），读取想发的图片描述，再找到允许使用的实际素材。标记里连候选的括号说明一起抄来时，按括号前的名字对；“想发”后面多打的一个“表”字照样认。`resolve_outbound_marker` 是聊天回复和办事回复共用的入口，并记 `reply.media` |
-| `stickers.py` / `sticker_catalog.py` | 把内置表情变成名称，并合并内置目录和运行时看到的新表情 |
+| `emoji_library.py` | 保存表情并限制谁能使用。看不出画面或没有情绪词的不收；库里有这样的条目时重新识图，仍不合格就移出索引 |
+| `marker_resolver.py` | `offered_media` 决定这一轮给不给素材、给哪几份（`OfferedMedia`），冷却、频率和轮换只在这里管，聊天、办事和主动开口共用；`media_candidates_block` 写成候选清单；`resolve_marker` 只按名字在这些候选里找，返回可以直接写进消息的媒体片段。标记里连候选的括号说明一起抄来时，按括号前的名字对；“想发”后面多打的一个“表”字照样认。`resolve_outbound_marker` 是聊天回复和办事回复共用的入口，并记 `reply.media` |
+| `stickers.py` | 把收到的内置表情写成名字；`load_common_stickers` 从通道目录里取能发的常用几个 |
 
 ---
 
@@ -240,7 +240,7 @@ flowchart TD
 3. 通过后得到 `SmalltalkTurn`。`_yields_to_follow_up` 发现同一个人后面还有排着的聊天消息，就记下这一条、把话和“在跟她说”的状态留给下一轮，这一轮不回。
 4. `answer_with_agent_or_chat` 在装了 agent 且 `forced` 时，同时启动 agent 的判断（`_decide`）和聊天生成（`_reply_with_chat`）。agent 要办事就丢弃聊天生成，由 `_act` 接手：先把这句话登记进聊天记录，再让 agent 动手，回复经 `finish_agent_text` 收尾后发出；失败时回到聊天。
 5. `_reply_with_chat` 先经 `GenerationLimiter.admit` 排进生成名额，再进 `generate_smalltalk_turn`：在会话锁内登记用户消息、记下会话代际，锁外调用 `generate_reply_draft`。
-6. `generate_reply_draft` 用 `prepare_reply_generation` 汇集本轮材料（统一记忆的 `recall`、近期对话、人设、网上生活、表达和黑话、反应规则、可发素材），然后最多两次：构造提示词，请求 `chat`（数值题且没固定模型时请求 `reasoning`），`finish_reply_text` 收尾（清理句尾垃圾词和装饰，这一轮给了可发素材、也就是 `reply_plan.offered_media` 不为空时解析 `[想发…]` 标记、没给时只去掉，`process_llm_response` 分成气泡），`check_reply` 核对依据。第一次没通过就把原因加进提示词再生成一次；第二次仍没通过，被叫到时返回 `MISSING_EVIDENCE_REPLY`。抽签放行的群消息走到这里时，模型可以只回 `SKIP_TURN_MARK`，这一轮就此结束。每次模型返回后都核对本轮有没有作废。
+6. `generate_reply_draft` 用 `prepare_reply_generation` 汇集本轮材料（统一记忆的 `recall`、近期对话、人设、网上生活、表达和黑话、反应规则、可发素材），然后最多两次：构造提示词，请求 `chat`（数值题且没固定模型时请求 `reasoning`），`finish_reply_text` 收尾（清理句尾垃圾词和装饰，这一轮给了可发素材、也就是 `ReplyGenerationPlan.media` 不为空时解析 `[想发…]` 标记、没给时只去掉，`process_llm_response` 分成气泡），`check_reply` 核对依据。第一次没通过就把原因加进提示词再生成一次；第二次仍没通过，被叫到时返回 `MISSING_EVIDENCE_REPLY`。抽签放行的群消息走到这里时，模型可以只回 `SKIP_TURN_MARK`，这一轮就此结束。每次模型返回后都核对本轮有没有作废。
 7. 生成比 agent 的判断先完成时，要等判断出来：agent 要接手就不发聊天回复。
 8. `finalize_smalltalk_turn` 再检查一次是否作废，把媒体部件登记进注册表，`build_reply_payload_from_parts` 排出各个气泡，按作息和 `humanize` 等发送前的延迟，`_confirm_delivery_context` 再核对连续来信、会话代际和目标消息窗口，必要时让第一个气泡引用原话。
 9. 中间的气泡由 `_send_smalltalk_intermediate_batches` 逐个发送，各自领 `_ReplyBubbles` 的一张回执，气泡之间按 `humanize` 停顿。最后一个气泡包成 `DeliverySegments` 返回给 Core。
@@ -265,9 +265,9 @@ flowchart TD
 
 ### 出站
 
-`reply_plan.offered_media` 决定这一轮摆不摆素材：对方要表情或要图时摆，否则她最近 6 条发言里没有装饰才摆。摆的时候 `media/marker_resolver.py` 的 `build_media_candidates_block` 列出候选，`prompt_builder.outbound_media_prompt` 把配图的说明和候选写进聊天的系统提示；agent 接手的一轮由 `agent_bridge` 把同一段附在 `style_note` 后面。
+`media/marker_resolver.py` 的 `offered_media` 决定这一轮摆不摆素材：对方要表情或要图时摆；否则要过了 `decorations.recently_decorated` 的冷却，再按 `media.offer_probability` 抽中才摆。摆的时候 `media_candidates_block` 列出候选，`prompt_builder.outbound_media_prompt` 把配图的说明、候选里有的几类标记写法和候选写进聊天的系统提示；agent 接手的一轮由 `agent_bridge` 把同一段附在 `style_note` 后面；主动开口的配图判断用同一条 `MEDIA_FIT_RULE`。
 
-`marker_resolver.resolve_outbound_marker` 处理 `[想发表情:…]`、`[想发内置表情:…]` 和 `[想发图片:…]`：这一轮摆了素材才从允许使用的表情库、图片库、她自己发过的图和内置表情中选择，没摆或找不到就只删掉标记。`reply_payload.py` 再按顺序准备消息，最后由 `reply_media.py` 记录实际使用的素材。聊天回复和办事的当轮回复都经 `reply_generator.finish_reply_text` 走到这个入口，后台结果和定时回报经 `chat.finish_text` 只留文字。办事的当轮回复收尾后没有任何可发的内容时，这一轮不发，并经 `agent.report_delivery` 告诉 agent 没送达；agent 那边会先给只有表情标记的回复补一句话，所以平时走不到这里。
+`marker_resolver.resolve_outbound_marker` 处理 `[想发表情:…]`、`[想发内置表情:…]` 和 `[想发图片:…]`：只在这一轮摆出的素材里按名字找，没摆或找不到就只删掉标记。`reply_payload.py` 再按顺序准备消息，最后由 `reply_media.py` 给送达的表情包记一次使用。聊天回复和办事的当轮回复都经 `reply_generator.finish_reply_text` 走到这个入口，后台结果和定时回报经 `chat.finish_text` 只留文字。办事的当轮回复收尾后没有任何可发的内容时，这一轮不发，并经 `agent.report_delivery` 告诉 agent 没送达；agent 那边会先给只有表情标记的回复补一句话，所以平时走不到这里。
 
 ---
 

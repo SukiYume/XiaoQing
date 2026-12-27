@@ -15,7 +15,9 @@ _EMOJI_HINT_RE = re.compile(
 )
 
 
-_GENERIC_MEDIA_HINTS = frozenset({"[图片]", "[动画表情]", "[表情]", "图片", "表情"})
+# 情绪标签最多这么多字，更长的是画面描述。
+_EMOTION_TAG_MAX_CHARS = 6
+_GENERIC_MEDIA_HINTS   = frozenset({"[图片]", "[动画表情]", "[表情]", "图片", "表情"})
 
 
 _STRUCTURED_MEDIA_TAG_STOPWORDS = frozenset(
@@ -37,6 +39,8 @@ _STRUCTURED_MEDIA_TAG_STOPWORDS = frozenset(
 
 
 def normalize_emotion_tags(value: Any) -> tuple[str, ...]:
+    """只留下像情绪词的标签，最多 4 个；标签里的标点去掉。"""
+
     if isinstance(value, str):
         candidates = re.split(r"[,，/\s]+", value)
     elif isinstance(value, list):
@@ -50,14 +54,14 @@ def normalize_emotion_tags(value: Any) -> tuple[str, ...]:
             continue
         cleaned = re.sub(r"[^\w\u4e00-\u9fff]+", "", item or "").strip()
         lowered = cleaned.lower()
-        if not cleaned:
+        if not cleaned or len(cleaned) > _EMOTION_TAG_MAX_CHARS:
             continue
         if lowered in _STRUCTURED_MEDIA_TAG_STOPWORDS:
             continue
         if cleaned.startswith("think") or "用户" in cleaned or "输入数据" in cleaned:
             continue
         if cleaned not in tags:
-            tags.append(cleaned[:12])
+            tags.append(cleaned)
     return tuple(tags[:4])
 
 
@@ -235,8 +239,6 @@ def is_low_quality_rendered_media(
     if looks_like_unusable_source_label(split_visible_text(rendered.description)[0]):
         return True
     if looks_like_structured_media_text(rendered.marker):
-        return True
-    if any(looks_like_structured_media_text(tag) for tag in rendered.emotion_tags):
         return True
     if is_generic_media_label(rendered.description):
         return True

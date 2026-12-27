@@ -16,11 +16,13 @@ import pytest
 from PIL import Image
 
 from core.sdk.ai import AIRequestError
+from core.sdk.interfaces import PluginCapabilities
 from core.shared.atomic_store import atomic_write_bytes as real_atomic_write_bytes
 from plugins.xiaoqing_chat.media.loading import inspect_image_payload_details
-from plugins.xiaoqing_chat.media.marker_resolver import parse_marker, resolve_marker
+from plugins.xiaoqing_chat.media.marker_resolver import offered_media
 from plugins.xiaoqing_chat.media.rendering import render_local_media_file
 from plugins.xiaoqing_chat.media.sources import resolve_segment_media
+from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bind_all_stores
 from tests.helpers import group_scope
 from tests.helpers.xiaoqing_chat_test_support import (
     VISION_GATEWAY,
@@ -170,31 +172,30 @@ async def test_local_media_applies_pixel_budget_before_analysis(media_context):
     vision.assert_not_awaited()
 
 
-async def test_resolve_image_marker_rejects_history_path_outside_data_root(tmp_path):
-    data_root = tmp_path / "data"
-    data_root.mkdir()
-    outside_path = write_png(tmp_path / "outside.png")
-    context = SimpleNamespace(data_dir=data_root)
-    history = [
-        SimpleNamespace(
-            role  = "assistant",
-            parts = (
-                {
-                    "kind"       : "image",
-                    "file_path"  : str(outside_path),
-                    "description": "outside",
-                    "marker"     : "[图片：outside]",
-                },
-            ),
-        )
-    ]
-    parsed = parse_marker("看看 [想发图片:outside]")
+async def test_only_images_inside_the_data_root_are_offered_again(tmp_path):
+    """对方要图时，她发过的图可以再发：数据目录之外的路径和看不出画面的不摆。"""
 
-    resolved = await resolve_marker(
-        parsed, context=context, runtime=SimpleNamespace(), chat_id=group_scope(1), history=history
+    data_root = tmp_path / "data"
+    state     = ChatRuntimeState()
+    bind_all_stores(state, data_root)
+    chat_id = group_scope(1)
+    for path, description in (
+        (tmp_path / "outside.png", "目录外的图"),
+        (data_root / "inside.png", "目录里的图"),
+        (data_root / "unread.png", ""),
+    ):
+        part = {"kind": "image", "file_path": str(write_png(path)), "description": description}
+        state.memory_store.append(chat_id, role="assistant", name="小青", parts=(part,))
+
+    media = await offered_media(
+        SimpleNamespace(data_dir=data_root, capabilities=PluginCapabilities()),
+        make_media_runtime(),
+        state,
+        chat_id = chat_id,
+        text    = "刚才那张图发我",
     )
 
-    assert resolved is None
+    assert [image.description for image in media.images] == ["目录里的图"]
 
 
 async def test_render_local_media_file_retries_failed_analysis_on_next_send(media_context):

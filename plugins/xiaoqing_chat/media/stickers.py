@@ -1,9 +1,36 @@
-"""把 内置表情段解析为稳定、可读的文本描述。"""
+"""内置表情：把收到的内置表情段写成可读的名字，给出通道目录里能发的常用几个。"""
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
+
+from core.sdk.plugin_base import load_json
+
+# 常用、含义明确的内置表情，通道目录里有的才摆给她。
+COMMON_BUILTIN_STICKER_LABELS = (
+    "微笑",
+    "呲牙",
+    "偷笑",
+    "憨笑",
+    "捂脸",
+    "笑哭",
+    "斜眼笑",
+    "doge",
+    "吃瓜",
+    "流汗",
+    "疑问",
+    "裂开",
+    "委屈",
+    "大哭",
+    "害羞",
+    "抱拳",
+    "赞",
+    "鼓掌",
+    "比心",
+    "摸鱼",
+)
 
 _FACE_TEXT_KEYS = (
     "text",
@@ -42,7 +69,7 @@ def _strip_wrapping_brackets(text: str) -> str:
     return ""
 
 
-def clean_face_text(value: Any) -> str:
+def _clean_face_text(value: Any) -> str:
     text = str(value or "").strip()
     if not text:
         return ""
@@ -59,10 +86,10 @@ def clean_face_text(value: Any) -> str:
 
 def _extract_label_from_raw(raw: Any) -> str:
     if isinstance(raw, str):
-        return clean_face_text(raw)
+        return _clean_face_text(raw)
     if isinstance(raw, dict):
         for key in _FACE_TEXT_KEYS:
-            label = clean_face_text(raw.get(key))
+            label = _clean_face_text(raw.get(key))
             if label:
                 return label
         for value in raw.values():
@@ -82,7 +109,7 @@ def describe_face_segment(segment: dict[str, Any]) -> str:
     data = segment.get("data", {}) or {}
 
     for key in _FACE_TEXT_KEYS:
-        label = clean_face_text(data.get(key))
+        label = _clean_face_text(data.get(key))
         if label:
             break
     else:
@@ -105,6 +132,25 @@ def describe_face_segment(segment: dict[str, Any]) -> str:
     return label
 
 
-def supports_builtin(context: Any) -> bool:
-    media = getattr(getattr(context, "capabilities", None), "channel_media", None)
-    return getattr(media, "builtin_stickers", False) is True
+@dataclass(frozen=True)
+class BuiltinEntry:
+    face_id: str
+    label  : str
+
+
+def load_common_stickers(context: Any) -> tuple[BuiltinEntry, ...]:
+    """这个通道能发的常用内置表情；通道不支持内置表情时为空。"""
+
+    media = context.capabilities.channel_media
+    if media is None or not media.builtin_stickers:
+        return ()
+    catalog : dict[str, Any] = load_json(media.sticker_catalog, default={"entries": {}})
+    face_ids: dict[str, str] = {}
+    for face_id, names in catalog["entries"].items():
+        # 目录里一个表情写一个名字，或几个名字的列表（第一个是正名）；同名时用排在前面的编号。
+        face_ids.setdefault(names if isinstance(names, str) else names[0], face_id)
+    return tuple(
+        BuiltinEntry(face_ids[label], label)
+        for label in COMMON_BUILTIN_STICKER_LABELS
+        if label in face_ids
+    )

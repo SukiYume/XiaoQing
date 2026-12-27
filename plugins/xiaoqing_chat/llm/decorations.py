@@ -10,8 +10,12 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-# 她最近这么多条回复里出现过装饰，这一条就不再带。
-RECENT_WINDOW = 6
+from ..media.stickers import COMMON_BUILTIN_STICKER_LABELS
+from ..memory.memory import StoredMessage, is_own_reply
+from ..message_parts import is_media_part
+
+# 她最近这么多条发言里带过图或装饰，这一条就不再带。
+_RECENT_WINDOW = 6
 # 随口一句的长度上限：更长的是清单、讲解、文稿这类成品，里面的符号和行尾句号是内容，照原样发，也不配表情。
 MAX_CASUAL_CHARS = 80
 
@@ -21,13 +25,13 @@ _TILDE_RE = re.compile(r"[～~]+(?=$|[\s，,。.！!？?…）)])")
 _ACTION_RE = re.compile(
     r"\s*[（(](?:笑|笑哭|捂脸|逃|跑|溜|躺|叹气|摊手|扶额|歪头|小声|狗头)[）)]\s*$", re.M
 )
-# 她发出去的内置表情和表情包在聊天记录里的样子。
-_BUILTIN_STICKER_SENT_RE = re.compile(r"\[(?:内置表情[:：][^\[\]]{1,24}|表情包[:：][^\[\]]*)\]")
-_ANY_MARKER_RE           = re.compile(r"\[想发(?:表情|内置表情|图片)[:：]")
-# 表情名前面是语气词或标点时，才是把表情当文字打了出来（“吃保底了捂脸”）；
-# “我只能捂脸”“今天又在摸鱼”是正常的话。
-_BEFORE_FACE_WORD = r"(?<=[了啊呢吧呀嘛哦哈啦诶欸噢喔。！？!?…～~\s])"
-_TAIL_PUNCT       = r"[\s。.！!～~…]*$"
+# 句尾当文字打出来的表情名：前面是语气词或标点才算（“吃保底了捂脸”），“我只能捂脸”“今天又在摸鱼”是正常的话；
+# 单字的名字（“赞”）分不清，不算。
+_FACE_WORD_RE = re.compile(
+    r"(?<=[了啊呢吧呀嘛哦哈啦诶欸噢喔。！？!?…～~\s])(?P<face>"
+    + "|".join(label for label in COMMON_BUILTIN_STICKER_LABELS if len(label) > 1)
+    + r")[\s。.！!～~…]*$"
+)
 
 
 # 模型语料里的垃圾词：偶尔被带到一句话的末尾（“累成这样 白小姐”“你们玩得开心俺也去”）。
@@ -53,47 +57,42 @@ def strip_junk_tail(text: str, context: str) -> str:
     return text
 
 
-def has_decoration(text: str) -> bool:
-    """这条已经发出的回复里有没有 emoji、波浪号、内置表情、表情包或括号动作。"""
+def recently_decorated(history: Sequence[StoredMessage]) -> bool:
+    """她最近 ``_RECENT_WINDOW`` 条发言里，有没有发过图或表情，或带过 emoji、句尾波浪号、括号动作。
 
-    return bool(
-        _EMOJI_RE.search(text)
-        or _TILDE_RE.search(text)
-        or _BUILTIN_STICKER_SENT_RE.search(text)
-        or _ACTION_RE.search(text)
+    配图和文字里的装饰共用这一个冷却。聊天、办事和主动开口的发言都算，中间隔了多久都算，所以 ``history``
+    要给这个会话的整份存档。
+    """
+
+    own = [message for message in history if is_own_reply(message)]
+    return any(
+        is_media_part(part)
+        or _EMOJI_RE.search(part["text"])
+        or _TILDE_RE.search(part["text"])
+        or _ACTION_RE.search(part["text"])
+        for message in own[-_RECENT_WINDOW:]
+        for part in message.parts
     )
 
 
-def tame_decorations(
-    text: str, recent_replies: Sequence[str], face_labels: Sequence[str], *, offered: bool
-) -> str:
-    """按她最近的发言收拾这条候选里的装饰，返回可以继续解析的文本。
+def tame_decorations(text: str, *, cooling: bool, offered: bool) -> str:
+    """收拾这条候选里的装饰，返回可以继续解析的文本。
 
     - 句尾当文字打出来的表情名：这一轮给了可发素材（``offered``）就换成 ``[想发内置表情:名字]``，没给就删掉。
-    - 最近 ``RECENT_WINDOW`` 条里用过装饰：这条的 emoji、句尾波浪号和括号动作都去掉。
+    - 最近用过装饰（``cooling``，见 ``recently_decorated``）：emoji、句尾波浪号和括号动作都去掉。
     - 清单、代码、长文不动；去掉以后什么都不剩（对方就是要一个表情）时保持原样。
 
     出站标记本身发不发只看这一轮给没给素材，由解析标记的一方处理，这里不动它。
     """
 
-    if not text.strip() or len(text) > MAX_CASUAL_CHARS or "```" in text or text.count("\n") > 2:
+    if len(text) > MAX_CASUAL_CHARS or "```" in text or text.count("\n") > 2:
         return text
-    used_recently = any(has_decoration(reply) for reply in recent_replies[-RECENT_WINDOW:])
-    result        = text
-    labels = sorted((label for label in face_labels if len(label) >= 2), key=len, reverse=True)
-    face_names = "|".join(re.escape(label) for label in labels)
-    match      = (
-        re.search(f"{_BEFORE_FACE_WORD}(?P<face>{face_names}){_TAIL_PUNCT}", result)
-        if labels
-        else None
-    )
-    if match is not None:
-        head = result[: match.start("face")].rstrip()
-        if offered and not _ANY_MARKER_RE.search(result):
-            result = f"{head} [想发内置表情:{match.group('face')}]"
-        else:
-            result = head
-    if used_recently:
+    result = text
+    if match := _FACE_WORD_RE.search(result):
+        result = result[: match.start()].rstrip()
+        if offered and "[想发" not in result:
+            result = f"{result} [想发内置表情:{match['face']}]"
+    if cooling:
         result = _ACTION_RE.sub("", result)
         result = _EMOJI_RE.sub("", result)
         result = _TILDE_RE.sub("", result)

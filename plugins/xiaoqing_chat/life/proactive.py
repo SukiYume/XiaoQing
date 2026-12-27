@@ -29,7 +29,7 @@ from core.sdk.ai import AIError
 from core.sdk.delivery import ScheduledDelivery
 from core.sdk.interfaces import DeliveryTarget
 from core.sdk.persona import DAY_MINUTES, SCOPE_CHAT, day_key, parse_clock
-from core.sdk.plugin_base import image, segments
+from core.sdk.plugin_base import segments
 from core.sdk.public_errors import log_public_error
 from core.shared.lifecycle import to_thread_owned
 from core.shared.log import LogEvent
@@ -42,18 +42,21 @@ from ..chat_runtime import (
     load_runtime,
 )
 from ..llm.gateway import chat_completions, parse_first_json_object
-from ..llm.prompt_builder import build_dialogue_prompt
+from ..llm.prompt_builder import MEDIA_FIT_RULE, build_dialogue_prompt
 from ..media.marker_resolver import (
-    OUTBOUND_HINT_MAX_CHARS,
-    ParsedMarker,
-    marker_media_part,
+    OfferedMedia,
+    media_candidates_block,
+    offered_media,
     resolve_marker,
+    strip_markers,
 )
 from ..media.models import SUPPORTED_IMAGE_SUFFIXES
 from ..memory import client as memory_client
 from ..memory.memory import is_conversation_reply, is_own_reply
-from ..message_parts import build_text_message_parts, render_stored_message
+from ..message_parts import build_text_message_parts
 from ..post_reply_tasks import spawn_life_extraction
+from ..reply_media import mark_reply_media_used, sync_message_parts_to_registry
+from ..reply_payload import media_segment
 from ..runtime_state import allocate_local_id, bound_state
 from ..store_base import get_profile_generation, session_is_current
 from .daily_life import pursuits_block, today_block
@@ -95,13 +98,15 @@ _START_DRIFT = range(0, 31, 5)
 _CONFIRM_ENTRY = "confirm_delivery"
 _SETTLE_ENTRY  = "settle_delivery"
 
-# 群聊和私聊的起草共用：草稿写了 meme_mood，``draft_image`` 就按它从表情库挑一张随文字发。
-MEME_MOOD_RULE = (
-    "说的是轻松的事、想像朋友那样顺手配一张表情包时，用 meme_mood 写这张表情包要带的情绪（一两个词）；"
+# 这一次摆了可发素材时接在起草说明后面，群聊和私聊共用；后面跟素材清单。
+_MEME_RULE = (
+    "手边有几份可发的素材，列在下面。"
+    + MEDIA_FIT_RULE
+    + '要配就在上面的 JSON 里加一项 "meme":"名字"，名字照抄候选；'
     "说到附带图片的事时那张图会一起发出，不用再配。"
 )
 
-_DRAFT_INSTRUCTION = f"""这不是有人在跟你说话，是你自己想在群里说点什么。群里这会儿没人说话。
+_DRAFT_INSTRUCTION = """这不是有人在跟你说话，是你自己想在群里说点什么。群里这会儿没人说话。
 下面是你手里现成的东西：这两天上网看到的和查明白的事，今天身上发生的小事，群里刚推送的内容；还有这个群最近聊了什么、群友各自在意什么。挑一件你现在最想跟这个群说的，说出来。
 群友平时冷不丁冒出一句、别人愿意接，是因为那句话里带着东西：
 - 说的是事情本身：是什么，哪一点好玩、离谱或者没想到。记下的原话、数字和细节直接说出来，只说自己看了什么、觉得有意思，别人没法接。值得点开的带上链接。
@@ -111,8 +116,7 @@ _DRAFT_INSTRUCTION = f"""这不是有人在跟你说话，是你自己想在群�
 - 推送的内容里你看出了点什么、有自己的看法或者疑问，就说那一点。
 事实只按材料说，材料里没有的经过、数字和原话不补。跟你最近在群里说过的、前几次主动说过的别重样。
 材料里一件想说的都挑不出来时才 skip。
-{MEME_MOOD_RULE}
-只输出一个 JSON 对象：{{"decision":"send","text":"要发的话","life_ref":说的是上网看到的事里的第几件（不是就省略）,"offer_refs":[说到的插件递来的事的编号]（没说到就省略）,"meme_mood":"表情包的情绪"（不配就省略）}} 或 {{"decision":"skip","reason":"一句话原因"}}"""
+只输出一个 JSON 对象：{"decision":"send","text":"要发的话","life_ref":说的是上网看到的事里的第几件（不是就省略）,"offer_refs":[说到的插件递来的事的编号]（没说到就省略）} 或 {"decision":"skip","reason":"一句话原因"}"""
 
 _TODAY_HEADER    = "今天你身上发生的小事（你自己的生活；括号里是这件事的细节）："
 _PURSUITS_HEADER = "你手头挂着的事（断断续续在做、在拖的，各自现在的进展）："
@@ -173,7 +177,7 @@ async def push_notices(
 
 
 def clean_text(text: str) -> str:
-    cleaned = _MARKER_RE.sub("", text).strip().strip("“”\"'")
+    cleaned = _MARKER_RE.sub("", strip_markers(text)).strip().strip("“”\"'")
     return cleaned[:_MAX_TEXT_CHARS].strip()
 
 
@@ -336,27 +340,19 @@ def parse_offer_refs(
     return list(used.values())
 
 
-async def draft_image(
-    context: Any, runtime: Any, chat_id: str, data: dict[str, Any], used: Sequence[dict[str, Any]]
-) -> str:
-    """随这条主动消息发的图：草稿说到的素材（``used``）里第一张还在的附图；没有时按草稿 JSON 的
-    ``meme_mood``（她想配的情绪）从这个会话可用的表情库里挑一张对得上的，和回复里发表情包同一套匹配；
-    都没有、或表情库这次读不了时为空，只发文字。"""
+def message_media(
+    context: Any, data: dict[str, Any], used: Sequence[dict[str, Any]], media: OfferedMedia
+) -> dict[str, Any]:
+    """随这条主动消息发的一份媒体（消息 part）：草稿说到的素材（``used``）里第一张还在的附图；没有时是草稿在
+    ``meme`` 里点名的那份可发素材（``media``）；都没有、或名字对不上时为空，只发文字。"""
 
-    attached = next((path for path in map(offer_image, used) if path), "")
-    mood     = data.get("meme_mood")
-    if attached or not isinstance(mood, str) or not mood.strip():
-        return attached
-    wanted = ParsedMarker(
-        kind="emoji", hint=mood.strip()[:OUTBOUND_HINT_MAX_CHARS], raw_span=(0, 0)
-    )
-    try:
-        resolved = await resolve_marker(wanted, context=context, runtime=runtime, chat_id=chat_id)
-    except Exception as exc:
-        log.info(LogEvent("proactive.meme_unavailable", chat_id=chat_id, error=exc))
-        return ""
-    part = marker_media_part(context, resolved) if resolved is not None else None
-    return str(part.get("file_path") or "") if part else ""
+    for offer in used:
+        if path := offer_image(offer):
+            caption = str(offer["media"].get("caption") or "").strip()
+            return {"kind": "image", "file_path": path, "description": caption}
+    name = data.get("meme")
+    part = resolve_marker(context, "emoji", name, media) if isinstance(name, str) else None
+    return part or {}
 
 
 def usual_hours(rhythm: Sequence[Sequence[int]]) -> list[int]:
@@ -429,8 +425,8 @@ class Outgoing:
     # 看完视频的回话回的请求编号：发之前这个会话还得在等它，送达后回执；不为空时开关看
     # life.enable_watch_requests，为空时看 proactive.enabled
     watch_request: str = ""
-    # 随文字一起发的本地图片（draft_image）；为空时只发文字
-    image_path: str = ""
+    # 随文字一起发的媒体（message_media），带着画面描述和情绪；为空时只发文字
+    media: dict[str, Any] = field(default_factory=dict)
     # 起草时从统一记忆取用的笔记：送达后记一次使用
     recalled_notes: tuple[str, ...] = ()
     # 这条消息自己的编号：占预算的确认时按它记下正要发，结算时按它放开
@@ -445,15 +441,15 @@ def route_is_current(chat_id: str, route: str) -> bool:
 
 
 def outgoing_delivery(out: Outgoing, message: Sequence[dict[str, Any]]) -> ScheduledDelivery:
-    """把 ``out`` 交给 Core，发往它的会话：``message`` 后面接上 ``out.image_path`` 这张图（有的话），交给传输
+    """把 ``out`` 交给 Core，发往它的会话：``message`` 后面接上 ``out.media`` 这份媒体（有的话），交给传输
     之前由 ``confirm_delivery`` 确认，结果出来后由 ``settle_delivery`` 结算。"""
 
     address = parse_scope(out.recipient or out.chat_id)
     owner   = parse_scope(out.chat_id)
-    picture = (image(out.image_path),) if out.image_path else ()
+    picture = media_segment(out.media) if out.media else None
     return ScheduledDelivery(
         DeliveryTarget(address.kind, address.target_id, address.channel_id),
-        (*message, *picture),
+        (*message, *([picture] if picture else [])),
         confirm     = _CONFIRM_ENTRY,
         settle      = _SETTLE_ENTRY,
         payload     = asdict(out),
@@ -548,9 +544,15 @@ async def confirm_delivery(
 
 
 async def _remember_said(
-    context: Any, state: Any, out: Outgoing, message_ids: Sequence[Any], *, delivered: bool
+    context: Any,
+    runtime: Any,
+    state: Any,
+    out: Outgoing,
+    message_ids: Sequence[Any],
+    *,
+    delivered: bool,
 ) -> bool:
-    """会话锁内校验代际并幂等记录已发消息、配额和素材编号。"""
+    """会话锁内校验代际并幂等记录已发消息、随它发出的媒体和这份媒体的使用次数、配额和素材编号。"""
 
     now = time.time()
     async with chat_lock(out.chat_id):
@@ -559,9 +561,12 @@ async def _remember_said(
             return False
         history = state.memory_store.get(out.chat_id)
         if not any(m.delivery_key == out.key for m in history):
-            parts = list(build_text_message_parts(out.text))
-            if out.image_path:
-                parts.append({"kind": "image", "file_path": out.image_path})
+            parts = build_text_message_parts(out.text)
+            if out.media:
+                parts = sync_message_parts_to_registry(
+                    state, (*parts, out.media), context=context, runtime=runtime
+                )
+                await to_thread_owned(mark_reply_media_used, context, parts)
             state.memory_store.append(
                 out.chat_id,
                 route         = out.recipient,
@@ -610,7 +615,7 @@ async def settle_delivery(
     ):
         await report_watched(context, runtime, out.watch_request, out.chat_id, out.recipient)
     said = delivered is not False and await _remember_said(
-        context, state, out, message_ids, delivered=bool(delivered)
+        context, runtime, state, out, message_ids, delivered=bool(delivered)
     )
     state.proactive_state.release(out.chat_id, out.key)
     if not delivered:
@@ -693,7 +698,8 @@ async def draft_message(
     data = parse_first_json_object(raw) or {}
     text = parse_draft(data)
     if not text or any(
-        is_conversation_reply(m) and clean_text(render_stored_message(m)) == text
+        is_conversation_reply(m)
+        and clean_text("".join(p["text"] for p in m.parts if p["kind"] == "text")) == text
         for m in history[-DIALOGUE_ITEMS:]
     ):
         log_skip(chat_id, "model_skip")
@@ -887,6 +893,9 @@ async def draft_contact(
     if secrets.get("_ai") is None:
         log_skip(chat_id, "ai_unavailable")
         return None
+    media = await offered_media(context, runtime, state, chat_id=chat_id)
+    if media:
+        instruction = f"{instruction}\n\n{_MEME_RULE}\n\n{media_candidates_block(media)}"
     done = await draft_message(
         runtime,
         bot_name = configured_bot_name(context),
@@ -916,7 +925,7 @@ async def draft_contact(
         budget         = private,
         quiet          = private,
         asked_loop     = due_loop if draft_data.get("due_ref") is True else "",
-        image_path     = await draft_image(context, runtime, chat_id, draft_data, used),
+        media          = message_media(context, draft_data, used, media),
         recalled_notes = tuple(recalled_notes),
     )
     return outgoing_delivery(out, segments(draft))

@@ -24,7 +24,9 @@ class ReplyPayload:
     batch_parts     : list[list[dict[str, object]]]
 
 
-def _media_segment(spec: dict[str, Any]) -> dict[str, Any] | None:
+def media_segment(spec: dict[str, Any]) -> dict[str, Any] | None:
+    """一份媒体发出去的消息段；缺少表情编号或文件路径时为 None。"""
+
     kind = spec["kind"]
     if kind == "builtin_sticker":
         face_id = spec.get("face_id")
@@ -51,7 +53,7 @@ def _build_batch_segments(
             batch_parts.append({"kind": "text", "text": text_prefix})
         media_index = int(match.group(1)) - 1
         if media_index < len(media_sequence):
-            segment = _media_segment(media_sequence[media_index])
+            segment = media_segment(media_sequence[media_index])
             if segment is not None:
                 built.append(segment)
                 consumed_indexes.append(media_index)
@@ -83,7 +85,7 @@ def build_reply_payload_from_parts(reply_parts) -> ReplyPayload:
     for index, item in enumerate(media_sequence):
         if index in consumed_indexes:
             continue
-        segment = _media_segment(item)
+        segment = media_segment(item)
         if segment is not None:
             trailing_segments.append(segment)
             trailing_parts.append(dict(item))

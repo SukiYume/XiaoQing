@@ -165,6 +165,27 @@ async def test_collect_accepts_stores_dedupes_and_skips_unsafe(store):
     assert again == 0 and store.state["llm_calls_today"] == 3
 
 
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        {"usage": ""},
+        {"usage": "开心时发"},
+        {"usage": "想表达开心的心情时使用"},
+        {"usage": "表达开心或认可回应时发"},
+        {"emotion_tags": ["竖起大拇指的动漫女孩"]},
+        {"emotion_tags": []},
+        {"is_reaction_meme": False},
+    ],
+)
+async def test_a_picture_that_cannot_say_when_to_use_it_is_not_kept(store, verdict):
+    """没写什么时候发、用法只是把情绪词重复一遍，或者没有情绪的图，不收。"""
+
+    url = "https://i0.hdslb.com/a.png"
+    env = MemeEnv([{**GOOD, **verdict}], {url: _png(1)})
+    assert await _collect(store, env, _meme_items(url), ["c1.1#0"]) == 0
+    assert env.vision_calls == 1 and store.memes == {}
+
+
 async def test_export_pagination_revocation_and_switches(store):
     shas = []
     for n in range(3):

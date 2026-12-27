@@ -381,7 +381,7 @@ def _decode_meme(raw: dict[str, Any], runtime: ChatRuntime) -> dict[str, Any] | 
 
     from ..media.event_media_analysis import merge_visible_text
     from ..media.loading import image_validation_limits
-    from ..media.markers import build_marker
+    from ..media.markers import build_marker, normalize_emotion_tags
 
     mime   = raw["mime"]
     suffix = WEB_IMAGE_FORMAT_EXTENSIONS.get(WEB_IMAGE_MIME_FORMATS.get(mime, ""))
@@ -398,7 +398,7 @@ def _decode_meme(raw: dict[str, Any], runtime: ChatRuntime) -> dict[str, Any] | 
     except ImageValidationError:
         return None
     label = raw["label"].strip()[:8]
-    tags  = tuple(tag.strip()[:6] for tag in raw["emotion_tags"][:3])
+    tags  = normalize_emotion_tags(raw["emotion_tags"])
     return {
         "image_bytes" : image,
         "suffix"      : suffix,

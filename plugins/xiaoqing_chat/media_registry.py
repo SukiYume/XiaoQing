@@ -96,10 +96,6 @@ def _normalize_media_ref(item: dict[str, Any]) -> dict[str, Any]:
     if emotion_tags:
         normalized["emotion_tags"] = emotion_tags
 
-    aliases = _clean_text_list(item.get("aliases", []))
-    if aliases:
-        normalized["aliases"] = aliases
-
     media_key = _stable_media_key({**normalized, **item})
     if media_key:
         normalized["media_key"] = media_key
@@ -122,7 +118,6 @@ def quality_score(item: dict[str, Any]) -> float:
     description  = item.get("description", "")
     marker       = item.get("marker", "")
     emotion_tags = item.get("emotion_tags", ())
-    aliases      = item.get("aliases", ())
 
     score = 0.0
     if description:
@@ -139,8 +134,6 @@ def quality_score(item: dict[str, Any]) -> float:
             score += 0.6
     if emotion_tags:
         score += min(len(emotion_tags), 4) * 0.7
-    if aliases:
-        score += min(len(aliases), 4) * 0.3
     if item.get("kind") == "emoji" and emotion_tags:
         score += 0.4
     if item.get("file_path"):
@@ -162,25 +155,16 @@ def _render_media_marker(item: dict[str, Any]) -> str:
     emotion_tags: list[str] = item.get("emotion_tags", [])
 
     if kind == "builtin_sticker":
-        aliases = item.get("aliases", [])
-        label   = (
-            item.get("label", "")
-            or description
-            or (aliases[0] if aliases else "")
-            or _extract_marker_label(marker)
-        )
+        label = item.get("label", "") or description or _extract_marker_label(marker)
         if not label and item.get("face_id"):
             label = f"系统表情#{item['face_id']}"
         return f"[内置表情：{label}]" if label else marker
 
     if kind == "emoji":
-        clean_desc, visible_text = split_visible_text(description)
-        label_text = "，".join(emotion_tags[:2]).strip()
-        if not label_text:
-            label_text = _extract_marker_label(marker) or clean_desc or description or "一张表情包"
-        return emoji_summary_marker(label_text, clean_desc, visible_text) or (
-            f"[表情包：{label_text}]"
-        )
+        label = "，".join(emotion_tags[:2])
+        if not label:
+            return f"[表情包：{description or _extract_marker_label(marker) or '一张表情包'}]"
+        return emoji_summary_marker(label, *split_visible_text(description)) or f"[表情包：{label}]"
 
     if kind == "image":
         return f"[图片：{description or _extract_marker_label(marker) or '一张图片'}]"
@@ -201,7 +185,7 @@ def compact_media_items(items: Sequence[dict[str, Any]] | None) -> list[dict[str
         if "media_key" not in compact:
             compact |= {
                 field: normalized[field]
-                for field in ("description", "label", "file_path", "emotion_tags", "aliases")
+                for field in ("description", "label", "file_path", "emotion_tags")
                 if field in normalized
             }
         if compact:
@@ -244,7 +228,7 @@ def compact_message_content(content: str, media_items: Sequence[dict[str, Any]])
 def _merge_media_record(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
     """合并观测记录，不用较差描述覆盖较丰富描述。
 
-    别名会累积、质量不会下降、观测时间会刷新。只有注册表尚无文件路径时才补入路径；
+    质量不会下降、观测时间会刷新。只有注册表尚无文件路径时才补入路径；
     调用方访问文件系统前仍须自行验证。
     """
 
@@ -274,13 +258,6 @@ def _merge_media_record(existing: dict[str, Any], incoming: dict[str, Any]) -> d
         merged["emotion_tags"] = tag_source
     else:
         merged.pop("emotion_tags", None)
-
-    alias_source = list(merged.get("aliases", []))
-    alias_source += [alias for alias in incoming.get("aliases", []) if alias not in alias_source]
-    if alias_source:
-        merged["aliases"] = alias_source
-    else:
-        merged.pop("aliases", None)
 
     if should_upgrade or not merged.get("label"):
         merged["label"] = incoming.get("label") or merged.get("label", "")
@@ -336,9 +313,8 @@ def _overlay_registered(item: dict[str, Any], registered: dict[str, Any]) -> dic
     for field in ("kind", "media_hash", "face_id", "marker", "description", "file_path", "label"):
         if registered.get(field):
             resolved[field] = registered[field]
-    for field in ("emotion_tags", "aliases"):
-        if registered.get(field):
-            resolved[field] = list(registered[field])
+    if registered.get("emotion_tags"):
+        resolved["emotion_tags"] = list(registered["emotion_tags"])
     return resolved
 
 

@@ -24,7 +24,6 @@ from .open_loops import OpenLoop, open_loop_block
 from .proactive import (
     DIALOGUE_ITEMS,
     MAX_OFFERS_PER_MESSAGE,
-    MEME_MOOD_RULE,
     draft_contact,
     ledger_context,
     ledger_offers,
@@ -40,7 +39,7 @@ from .push_log import Push
 from .schedule import describe_now, local_datetime
 from .self_timeline import self_timeline_block
 
-_PRIVATE_DRAFT_INSTRUCTION = f"""这是你自己想起对方、想给他发条消息，不是对方在跟你说话。你们是私聊。
+_PRIVATE_DRAFT_INSTRUCTION = """这是你自己想起对方、想给他发条消息，不是对方在跟你说话。你们是私聊。
 下面是你手里现成的东西：这两天上网看到的和查明白的事，别的插件递来、可以跟他说的事，他今天的安排和忙不忙，他之前提过或者你答应过他、时间已经到了的事；也可能只是你们好几天没聊了。
 像朋友想到对方时随手发的一两句，没人回也成立；几件事可以并在一条里说。
 - 刷到的东西直接甩给他：是什么，里面哪个数、哪句话或哪个结果让你停了一下；记下的原话、数字和细节照说，值得点开的带上链接。说完事情本身就停。
@@ -49,8 +48,7 @@ _PRIVATE_DRAFT_INSTRUCTION = f"""这是你自己想起对方、想给他发条�
 - 时间到了的事，顺口问一句或提一句。
 事实按材料说；你自己的近况可以是模糊的小事，但要和“你最近说过的关于自己的事”对得上。
 没有自然的由头，或者和最近的聊天重复，就选择 skip；拿不准也 skip。
-{MEME_MOOD_RULE}
-只输出一个 JSON 对象：{{"decision":"send","text":"要发的话","life_ref":材料里分享的那件事的编号（不是分享就省略）,"offer_refs":[说到的插件递来的事的编号]（没说到就省略）,"due_ref":true（说到了材料里时间已经到了的那件事才写，没说到就省略）,"meme_mood":"表情包的情绪"（不配就省略）}} 或 {{"decision":"skip","reason":"no_natural_opening"}}"""
+只输出一个 JSON 对象：{"decision":"send","text":"要发的话","life_ref":材料里分享的那件事的编号（不是分享就省略）,"offer_refs":[说到的插件递来的事的编号]（没说到就省略）,"due_ref":true（说到了材料里时间已经到了的那件事才写，没说到就省略）} 或 {"decision":"skip","reason":"no_natural_opening"}"""
 
 
 _MIN_TOPIC_CHARS   = 2

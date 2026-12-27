@@ -610,7 +610,8 @@ async def test_quoted_message_and_downloaded_images_reach_the_agent(mock_context
                     {"type": "image", "data": {"url": "https://img.example/quoted.png"}},
                 ],
             }
-        )
+        ),
+        builtin_stickers=False,
     )
     hctx = _hctx(mock_context, agent, channel_media=media)
     cached = tmp_path / "cached.png"

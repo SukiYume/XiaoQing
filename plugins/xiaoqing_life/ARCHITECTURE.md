@@ -90,7 +90,7 @@ flowchart TD
 | `methods.py` | 睡前整理时记录一条查法：对应刚完成的小课题，必须指向课题行动记录里有用的步骤，一天至多一条，总数不超过 30 条。`/life methods` 只读这份记录 |
 | `works.py` / `work_on.py` | 保存小作品、检查改动、为聊天提供作品；执行整理作品的活动，每次至多修改 3 处 |
 | `dossier.py` | 根据小课题、作品和经历按固定规则更新主题档案，供 `/life dossier` 查找 |
-| `memes.py` | 从固定图片服务器下载梗图，用 vision 判断是否安全，再以 sha256 去重保存。还处理数量过多、撤销和分页导出。送给 vision 的图先取模型在整理时挑的，再用固定规则预选的补齐：点赞不低于该内容评论的中位数，评论不超过 20 字或没有文字；优先选择 gif、webp 和 png，再考虑大的 jpg。总数受 `max_vision_per_session` 限制 |
+| `memes.py` | 从固定图片服务器下载梗图，用 vision 判断合不合用、是否安全，再以 sha256 去重保存。`parse_verdict` 要求名字、画面、情绪和用法齐全，用法去掉情绪词和“……的时候发”这类套话后没剩下字的不收。还处理数量过多、撤销和分页导出。送给 vision 的图先取模型在整理时挑的，再用固定规则预选的补齐：点赞不低于该内容评论的中位数，评论不超过 20 字或没有文字；优先选择 gif、webp 和 png，再考虑大的 jpg。总数受 `max_vision_per_session` 限制 |
 | `memory_bridge.py` | 定时检查后，把新经历、日记和查明白的事写进统一记忆，规则见“与 Core 和聊天的桥” |
 | `turn_context.py` | 按问题选择聊天内容，最多使用 780 字，按重要程度选完整的段落，避免重复。规则见“turn_context 取用规则” |
 | `stats.py` | 按生活日保留 14 天计数。续查轮次和发现数写入 `thread_continue.rounds` 和 `thread_continue.findings`。`episode_day` 根据经历的时间戳算出它属于小青的哪一天，`day_episodes` 取某一天的经历；这一天从凌晨 5 点开始，日期键是 `core.sdk.persona.day_key`，聊天插件用的是同一个。还提供 `DAY`。记录外部来源成功、失败和恢复时间 |

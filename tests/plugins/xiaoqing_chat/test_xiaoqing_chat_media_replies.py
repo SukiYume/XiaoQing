@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -26,12 +28,16 @@ from plugins.xiaoqing_chat.expression.bw_jargon_miner import mine_jargon
 from plugins.xiaoqing_chat.expression.bw_jargon_store import JargonRecord
 from plugins.xiaoqing_chat.handlers import handle_smalltalk
 from plugins.xiaoqing_chat.llm.gateway import LLMCallConfig
-from plugins.xiaoqing_chat.media.emoji_library import mark_emoji_used_by_hash
+from plugins.xiaoqing_chat.llm.prompt_builder import outbound_media_prompt
+from plugins.xiaoqing_chat.media.emoji_library import EmojiLibraryEntry, mark_emoji_used_by_hash
 from plugins.xiaoqing_chat.media.marker_resolver import (
-    build_media_candidates_block,
-    parse_marker,
-    resolve_marker,
+    ImageLibraryEntry,
+    OfferedMedia,
+    media_candidates_block,
+    offered_media,
+    resolve_outbound_marker,
 )
+from plugins.xiaoqing_chat.media.stickers import BuiltinEntry
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
 from plugins.xiaoqing_chat.message_parts import message_parts_to_content
 from plugins.xiaoqing_chat.runtime_state import (
@@ -104,19 +110,18 @@ async def _take_turn(
     return result, model
 
 
-async def _await_media_usage(context, kind: str, key: str) -> int:
-    """送达确认后，媒体的使用次数在后台线程里登记到素材库；等它落盘后返回次数。"""
+async def _await_emoji_usage(context, media_hash: str) -> int:
+    """送达确认后，表情包的使用次数在后台线程里登记到表情库；等它落盘后返回次数。"""
 
-    media_dir = context.data_dir / "media"
-    path      = media_dir / ("library/index.json" if kind == "emoji" else "stickers.qq.json")
-    count     = 0
+    path  = context.data_dir / "media" / "library" / "index.json"
+    count = 0
     for _ in range(500):
         try:
             entries = json.loads(path.read_text(encoding="utf-8")).get("entries", {})
         except (FileNotFoundError, PermissionError):
             # 还没落盘；或者后台线程正在替换这个文件，Windows 上这一刻打不开：下一轮再读
             entries = {}
-        count = int(entries.get(key, {}).get("usage_count", 0))
+        count = int(entries.get(media_hash, {}).get("usage_count", 0))
         if count:
             break
         await asyncio.sleep(0.01)
@@ -134,7 +139,7 @@ async def test_smalltalk_emoji_reply_returns_mixed_text_and_image_and_persists_m
     (media_hash,) = seed_stickers(mock_context, _GROUP_CHAT, _SPEECHLESS_CAT)
     event = chat_message_event(sample_group_event, "你好", _xc_command_forced=True)
 
-    result, _ = await _take_turn(mock_context, event, reply="懂了[想发表情：无语]")
+    result, _ = await _take_turn(mock_context, event, reply="懂了[想发表情：无语猫猫]")
 
     assert mock_context.send_action.await_count == 0
     assert [segment["type"] for segment in result] == ["text", "emoji"]
@@ -145,7 +150,7 @@ async def test_smalltalk_emoji_reply_returns_mixed_text_and_image_and_persists_m
     assert media_items[0]["kind"] == "emoji"
     assert media_items[0]["media_hash"] == media_hash
     assert media_items[0]["marker"] == "[表情包：无语]"
-    assert await _await_media_usage(mock_context, "emoji", media_hash) == 1
+    assert await _await_emoji_usage(mock_context, media_hash) == 1
 
 
 async def test_smalltalk_emoji_only_reply_returns_single_image_and_marker_memory(
@@ -165,7 +170,7 @@ async def test_smalltalk_emoji_only_reply_returns_single_image_and_marker_memory
     )
 
     result, _ = await _take_turn(
-        mock_context, event, text="", reply="[想发表情：无语]", sticker=True
+        mock_context, event, text="", reply="[想发表情：无语猫猫]", sticker=True
     )
 
     assert mock_context.send_action.await_count == 0
@@ -174,7 +179,7 @@ async def test_smalltalk_emoji_only_reply_returns_single_image_and_marker_memory
     content, media_items = message_parts_to_content(parts)
     assert content == "[[xc_media_1]]"
     assert media_items[0]["media_hash"] == media_hash
-    assert await _await_media_usage(mock_context, "emoji", media_hash) == 1
+    assert await _await_emoji_usage(mock_context, media_hash) == 1
 
 
 async def test_smalltalk_reply_applies_only_one_outbound_media_plan(
@@ -183,7 +188,9 @@ async def test_smalltalk_reply_applies_only_one_outbound_media_plan(
     (media_hash,) = seed_stickers(mock_context, _GROUP_CHAT, _SPEECHLESS_CAT)
     event = chat_message_event(sample_group_event, "你好", _xc_command_forced=True)
 
-    result, _ = await _take_turn(mock_context, event, reply="懂了\n你看这个\n再说[想发表情：无语]")
+    result, _ = await _take_turn(
+        mock_context, event, reply="懂了\n你看这个\n再说[想发表情：无语猫猫]"
+    )
 
     assert mock_context.send_action.await_count == 0
     assert [segment["type"] for segment in result] == ["text", "emoji", "text"]
@@ -196,7 +203,7 @@ async def test_smalltalk_reply_applies_only_one_outbound_media_plan(
     # 持久化的文本按行分段：中间那句“你看这个”和“再说”各占一段。
     assert [part["kind"] for part in parts] == ["text", "emoji", "text", "text"]
     assert media_items[0]["media_hash"] == media_hash
-    assert await _await_media_usage(mock_context, "emoji", media_hash) == 1
+    assert await _await_emoji_usage(mock_context, media_hash) == 1
 
 
 async def test_smalltalk_does_not_force_reply_when_new_emoji_collected(
@@ -248,109 +255,231 @@ async def test_sticker_goes_out_only_on_a_turn_that_offered_material(
     )
 
     event = chat_message_event(sample_group_event, "你好", _xc_command_forced=True)
-    result = (await _take_turn(mock_context, event, reply="懂了[想发表情：无语]"))[0]
+    result = (await _take_turn(mock_context, event, reply="懂了[想发表情：无语猫猫]"))[0]
     assert [segment["type"] for segment in result] == ["text"]
     assert result[0]["data"]["text"] == "懂了"
     assert _media_funnel(caplog) == {"offered": False, "kind": "none", "resolved": False}
 
     asked = chat_message_event(sample_group_event, "发个表情看看", _xc_command_forced=True)
     result = (
-        await _take_turn(mock_context, asked, text="发个表情看看", reply="给[想发表情：无语]")
+        await _take_turn(mock_context, asked, text="发个表情看看", reply="给[想发表情：无语猫猫]")
     )[0]
     assert [segment["type"] for segment in result] == ["text", "emoji"]
     assert _media_funnel(caplog) == {"offered": True, "kind": "emoji", "resolved": True}
 
 
-def _library_context(tmp_path, *, builtin_faces: dict[str, str] | None = None) -> SimpleNamespace:
-    """只带数据目录的上下文；给了 ``builtin_faces``（编号 → 名字）时通道支持这些内置表情。"""
+def _library_context(
+    tmp_path, *, builtin_faces: dict[str, str | list[str]] | None = None
+) -> SimpleNamespace:
+    """只带数据目录的上下文；给了 ``builtin_faces``（编号 → 名字）时，通道的内置表情目录就是这些。"""
 
-    channel_media = SimpleNamespace(
-        builtin_stickers=builtin_faces is not None, sticker_catalog=None
+    catalog = tmp_path / "stickers.json"
+    catalog.write_text(
+        json.dumps({"entries": builtin_faces or {}}, ensure_ascii=False), encoding="utf-8"
     )
-    if builtin_faces:
-        catalog = tmp_path / "media" / "stickers.qq.json"
-        catalog.parent.mkdir(parents=True, exist_ok=True)
-        entries = {
-            face_id: {"labels": [label], "usage_count": 0, "last_used_ts": 0.0}
-            for face_id, label in builtin_faces.items()
-        }
-        catalog.write_text(json.dumps({"entries": entries}, ensure_ascii=False), encoding="utf-8")
+    channel_media = SimpleNamespace(
+        builtin_stickers=builtin_faces is not None, sticker_catalog=catalog
+    )
     return SimpleNamespace(
         data_dir=tmp_path, capabilities=SimpleNamespace(channel_media=channel_media)
     )
 
 
-async def test_candidates_follow_the_conversation_and_take_turns(tmp_path):
-    """摆给她的表情包：和眼前的话贴近的排最前，带着名字和什么时候发；每种情绪一张，发过的让位给没发过的。"""
+def _library_state(tmp_path) -> ChatRuntimeState:
+    state = ChatRuntimeState()
+    bind_all_stores(state, tmp_path)
+    return state
+
+
+async def test_candidates_show_the_picture_follow_the_conversation_and_take_turns(tmp_path):
+    """摆给她的表情包写明名字、画面、图上的字和什么时候发：和眼前的话贴近的排最前；同一种情绪最多两张，发过的
+    让位给没发过的；起了名却没写什么时候发的梗图不摆，别的会话收来的看不到。"""
 
     context = _library_context(tmp_path)
     runtime = make_media_runtime()
+    state   = _library_state(tmp_path)
     chat_id = group_scope(1)
-    _, _, first_dog, second_dog = seed_stickers(
+    seeded  = seed_stickers(
         context,
         chat_id,
-        {"name": "一只猫瘫在键盘上", "tags": ["摆烂"]},
+        {"name": "一只猫瘫在键盘上，文字内容是“不想动”", "tags": ["摆烂"]},
         {
             "name" : "熊猫头戴着小丑帽",
             "tags" : ["尴尬"],
             "label": "小丑竟是我",
             "usage": "发现自己被耍了的时候",
         },
+        {"name": "红衣卡通猪拿着棒棒糖", "tags": ["得意"], "label": "猪猪坏笑"},
         {"name": "小狗原地转圈", "tags": ["开心"]},
         {"name": "小狗叼着飞盘", "tags": ["开心"]},
+        {"name": "小狗趴在车窗上", "tags": ["开心"]},
     )
+    dogs = dict(zip(("小狗原地转圈", "小狗叼着飞盘", "小狗趴在车窗上"), seeded[3:], strict=True))
 
-    block = await build_media_candidates_block(
-        context, runtime, chat_id=chat_id, nearby="我又被耍了\n好尴尬"
-    )
-    assert block.index("小丑竟是我") < block.index("一只猫瘫在键盘上")
-    assert "发现自己被耍了的时候" in block and "熊猫头戴着小丑帽" not in block
-    assert ("小狗原地转圈" in block) != ("小狗叼着飞盘" in block)
+    async def block(text: str, chat: str = chat_id) -> str:
+        earlier = [user_message("我又被耍了", time.time())]
+        return media_candidates_block(
+            await offered_media(context, runtime, state, chat_id=chat, text=text, earlier=earlier)
+        )
 
-    # 同一种情绪的两张：发过的那张让位给没发过的。
-    mark_emoji_used_by_hash(context, first_dog)
-    block = await build_media_candidates_block(context, runtime, chat_id=chat_id, nearby="哈哈")
-    assert "小狗叼着飞盘" in block and "小狗原地转圈" not in block
-    mark_emoji_used_by_hash(context, second_dog)
-    block = await build_media_candidates_block(context, runtime, chat_id=chat_id, nearby="哈哈")
-    assert "小狗原地转圈" in block and "小狗叼着飞盘" not in block
-    assert (
-        await build_media_candidates_block(context, runtime, chat_id=group_scope(2), nearby="")
-        == ""
-    )
+    shown = await block("好尴尬")
+    assert "- 小丑竟是我（画面：熊猫头戴着小丑帽；尴尬；发现自己被耍了的时候）" in shown
+    assert "- 不想动（画面：一只猫瘫在键盘上；摆烂）" in shown
+    assert shown.index("小丑竟是我") < shown.index("不想动")
+    assert "猪猪坏笑" not in shown
+    first = {dog for dog in dogs if dog in shown}
+    assert len(first) == 2
+
+    for dog in first:
+        mark_emoji_used_by_hash(context, dogs[dog])
+    assert (dogs.keys() - first).pop() in await block("哈哈")
+    assert await block("哈哈", group_scope(2)) == ""
 
 
-async def test_marker_resolves_by_name_before_loose_match_and_equals_take_turns(tmp_path):
-    """出站标记先按名字对：写成表情包的内置表情名对上内置表情，不被只沾一个字的表情包顶替；
-    同样对得上的几张轮着发。"""
+async def test_only_a_name_offered_this_turn_is_sent(tmp_path):
+    """出站标记只认这一轮摆出的名字：写成表情包的内置表情名照样对上；情绪词、沾边的描述、编的名字，和目录里有却没
+    摆出来的内置表情都不发。"""
 
-    context = _library_context(tmp_path, builtin_faces={"277": "摸鱼"})
-    runtime = make_media_runtime()
+    context = _library_context(tmp_path, builtin_faces={"285": ["摸鱼", "划水"], "5": "流泪"})
     chat_id = group_scope(1)
-    petted, tired, sleepy, named, _ = seed_stickers(
+    petted, named, puzzled = seed_stickers(
         context,
         chat_id,
         {"name": "一只被抚摸的小狗", "tags": ["放松"]},
-        {"name": "趴在桌上的猫", "tags": ["困"]},
-        {"name": "打哈欠的仓鼠", "tags": ["困"]},
         {"name": "阿福", "tags": ["惊讶"]},
-        {"name": "张着嘴的海鸥", "tags": ["惊讶"]},
+        {"name": "猫歪着头，文字内容是“我？”", "tags": ["疑惑"]},
+    )
+    media = await offered_media(
+        context, make_media_runtime(), _library_state(tmp_path), chat_id=chat_id
     )
 
-    async def resolved(marker: str):
-        found = await resolve_marker(
-            parse_marker(marker), context=context, runtime=runtime, chat_id=chat_id
-        )
-        return found.kind, getattr(found.entry, "media_hash", "")
+    assert "内置表情：摸鱼" in media_candidates_block(media).splitlines()
 
-    assert (await resolved("[想发表情:摸鱼]"))[0] == "builtin_sticker"
-    assert await resolved("[想发表情:抚摸小狗]") == ("emoji", petted)
-    assert await resolved("[想发表情:困]") == ("emoji", tired)
-    mark_emoji_used_by_hash(context, tired)
-    assert await resolved("[想发表情:困]") == ("emoji", sleepy)
+    def sent(marker: str) -> str | None:
+        text, part = resolve_outbound_marker(context, f"好 {marker}", media, chat_id=chat_id)
+        assert text == "好"
+        return part and (part.get("media_hash") or part["face_id"])
+
+    assert sent("[想发表情:一只被抚摸的小狗]") == petted
+    assert sent("[想发表情:摸鱼]") == "285"
+    assert sent("[想发内置表情:我?]") == puzzled
     # 连候选的括号说明一起抄进来、“想发”后面多打一个字，对上的仍是写了名字的那一张。
-    assert await resolved("[想发表情:阿福（惊讶）]") == ("emoji", named)
-    assert await resolved("[想发表表情:阿福]") == ("emoji", named)
+    assert sent("[想发表情:阿福（画面：一只橘猫；惊讶）]") == named
+    assert sent("[想发表表情:阿福]") == named
+    for vague in ("惊讶", "小狗", "抚摸小狗", "被抚摸的狗", "277", "不存在的图"):
+        assert sent(f"[想发表情:{vague}]") is None
+    for hidden in ("划水", "流泪"):
+        assert sent(f"[想发内置表情:{hidden}]") is None
+
+
+@pytest.mark.parametrize(
+    "titles,markers",
+    [
+        (("表情包",), ["想发表情"]),
+        (("内置表情",), ["想发内置表情"]),
+        (("图片",), ["想发图片"]),
+        (("表情包", "内置表情", "图片"), ["想发表情", "想发内置表情", "想发图片"]),
+    ],
+)
+def test_prompt_only_teaches_the_markers_of_offered_kinds(titles, markers):
+    emoji  = EmojiLibraryEntry("h", "h.png", "小狗转圈", ("开心",), "", "", "", 0.0, (), True)
+    offers = {
+        "表情包" : {"emojis": (emoji,)},
+        "内置表情": {"builtins": (BuiltinEntry("285", "摸鱼"),)},
+        "图片"  : {"images": (ImageLibraryEntry("k", "h", Path("a.png"), "桌面截图", ""),)},
+    }
+    media  = OfferedMedia(**{kind: v for title in titles for kind, v in offers[title].items()})
+    prompt = outbound_media_prompt(media_candidates_block(media))
+    assert re.findall(r"\[(想发\w+):名字\]", prompt) == markers
+
+
+async def test_media_is_offered_on_request_or_by_chance_after_the_cooldown(tmp_path):
+    """她最近六条里发过图就不摆素材，隔了多久、是不是主动开口发的都一样；过了冷却也只按配置的机会摆，刚发过的
+    那张先不摆。对方开口要图时一定摆，刚发过的也在内。"""
+
+    context = _library_context(tmp_path)
+    runtime = make_media_runtime()
+    state   = _library_state(tmp_path)
+    chat_id = private_scope(1)
+    (sent, fresh) = seed_stickers(
+        context,
+        chat_id,
+        {"name": "猫咪吐舌", "tags": ["搞怪"]},
+        {"name": "猴子敬礼", "tags": ["致敬"]},
+    )
+
+    async def offered(text: str = "") -> set[str]:
+        media = await offered_media(context, runtime, state, chat_id=chat_id, text=text)
+        return {entry.media_hash for entry in media.emojis}
+
+    def say(*parts: dict) -> None:
+        state.memory_store.append(
+            chat_id, role="assistant", name="小青", parts=parts, ts=time.time() - 86400
+        )
+
+    say({"kind": "text", "text": "看这个"}, {"kind": "emoji", "media_hash": sent})
+    assert await offered("哈哈") == set()
+    assert await offered("来个猫猫表情包") == {sent, fresh}
+
+    for _ in range(6):
+        say({"kind": "text", "text": "嗯"})
+    assert await offered() == {fresh}
+    runtime.cfg.media.offer_probability = 0.0
+    assert await offered() == set()
+    assert await offered("发个表情看看") == {sent, fresh}
+
+
+_REAL_REQUESTS = (
+    "来个猫猫表情包",
+    "再来一张",
+    "刚才那张图发我",
+    "能不能发个表情包",
+    "要不要发张图",
+    "要不发个表情",
+    "不错 再来一张",
+    "别的图发我",
+    "至少发个表情嘛",
+    "我不要图 你发个表情",
+    "别发图了 来个表情包",
+)
+_NOT_REQUESTS = (
+    "不要发图",
+    "不用发图",
+    "少发表情",
+    "别发图",
+    "别给我发图",
+    "别把图发我",
+    "不要再发图",
+    "别再随便发表情包",
+    "不准发表情包",
+    "不需要发图",
+    "能不发图吗",
+    "别斗图",
+    "停止发图",
+    "怎么又发表情",
+    "你老是发图",
+    "怎么一直在发表情包",
+    "刚发图的是你吗",
+    "你配这个表情包是什么意思",
+    "发这个表情什么意思",
+    "[表情包：无语；内容：发张图]",
+)
+
+
+@pytest.mark.parametrize(
+    "text,asked",
+    [*((text, True) for text in _REAL_REQUESTS), *((text, False) for text in _NOT_REQUESTS)],
+)
+async def test_only_a_real_request_skips_the_cooldown(tmp_path, text, asked):
+    """冷却里只有真的开口要图才摆素材；拦着、嫌多、说已经发生的事、没看懂和发来一张表情包都不算要。"""
+
+    context = _library_context(tmp_path)
+    state   = _library_state(tmp_path)
+    chat_id = private_scope(1)
+    seed_stickers(context, chat_id, {"name": "猴子敬礼", "tags": ["致敬"]})
+    state.memory_store.append(chat_id, role="assistant", name="小青", content="好呀～")
+    media = await offered_media(context, make_media_runtime(), state, chat_id=chat_id, text=text)
+    assert bool(media) is asked
 
 
 LLM = LLMCallConfig(

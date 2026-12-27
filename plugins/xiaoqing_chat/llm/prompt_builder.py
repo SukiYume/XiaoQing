@@ -43,15 +43,28 @@ _DEFAULT_REPLYER_SYSTEM = (
     "对方明确限定了字数、格式或只要某项内容时，严格照办，不加多余寒暄；其余时候照平时聊天来，只输出要发送的回复。"
 )
 
-# 这段要短、只说什么时候配图：多列几条“不配”的情形，她就几乎不配了。
-_OUTBOUND_MEDIA_MARKER_DIRECTIVE = (
-    "这一轮手边有几张表情包。朋友间接梗、吐槽、嘚瑟、装可怜，或者顺手办完一件小事的时候，"
-    "甩一张图比多打一句话更像你：这类时候在句尾写一个 `[想发表情:名字]`{builtin}（名字照抄下面的候选），"
-    "话可以更短，也可以只发图。认真的事、难过的事不配图。"
-    "每条回复最多一个；要发图片库里的图写 `[想发图片:简短描述]`。"
-    "聊天记录中的图片与表情摘要仅供理解。"
+# 配不配图的判断，聊天、办事和主动开口共用；隔多久、多大机会轮到配图由 ``offered_media`` 管。
+MEDIA_FIT_RULE = (
+    "先看每张画的是什么、什么时候发：画面正好接得上你这句话的内容和语气，发出来比只打字更有意思，才配那一张。"
+    "随口说件日常、认真或难过的事，或者没有哪张接得上，就只发文字，多数时候都是这样。"
 )
-_NO_MEDIA_DIRECTIVE = "这一条只发文字。聊天记录里的 `[图片：...]`、`[表情包：...]` 是读出来的摘要，回复里不写这类方括号。"
+_OUTBOUND_MEDIA_MARKER_DIRECTIVE = (
+    "这一轮手边有几份可发的素材，列在下面。"
+    + MEDIA_FIT_RULE
+    + "对方开口要表情或图时，从里面挑最接近的一份。"
+    "要配就在句尾写一个 {markers}，名字照抄候选；每条最多一个，话可以更短，也可以只发图。"
+)
+# 素材清单里每一类的标题，和点名这一类的出站标记。
+_MARKER_BY_TITLE = {
+    "表情包" : "`[想发表情:名字]`",
+    "内置表情": "`[想发内置表情:名字]`",
+    "图片"  : "`[想发图片:名字]`",
+}
+_NO_MEDIA_DIRECTIVE = "这一条只发文字，回复里不写 `[图片：...]`、`[表情包：...]` 这类方括号。"
+_MEDIA_SUMMARY_NOTE = (
+    "聊天记录里的 `[图片：...]`、`[表情包：...]` 是读出来的画面；"
+    "你自己发过的也这样记着，有人问起你发的图，就照那条里的画面说。"
+)
 # 低信任参考数据里每一项的安全上限：正常的取用远小于它，只挡住异常膨胀的内容。
 _CONTEXT_ITEM_MAX_CHARS = 4000
 # 群里没叫她的一句，她选择不接时只输出这个标记，这一轮不发消息；换成别的括号也认。
@@ -60,15 +73,15 @@ SKIP_TURN_RE   = re.compile(r"[\[【（(]\s*不接\s*[\]】）)]")
 
 
 def outbound_media_prompt(media_candidates: str) -> str:
-    """给了可发素材的一轮写进提示词的一段：什么时候配图、出站标记怎么写，连同素材清单。
+    """给了可发素材的一轮写进提示词的一段：什么时候配图、清单里有的几类怎么写出站标记，连同素材清单。
 
-    聊天的系统提示和办事回复的口吻提醒共用；``media_candidates`` 见 ``reply_plan.offered_media``。
+    聊天的系统提示和办事回复的口吻提醒共用；``media_candidates`` 见 ``marker_resolver.media_candidates_block``。
     """
 
-    builtin = "、`[想发内置表情:名字]`" if "- 内置表情：" in media_candidates else ""
-    return (
-        _OUTBOUND_MEDIA_MARKER_DIRECTIVE.format(builtin=builtin) + "\n\n" + media_candidates.strip()
+    markers = " 或 ".join(
+        marker for title, marker in _MARKER_BY_TITLE.items() if f"\n{title}：" in media_candidates
     )
+    return f"{_OUTBOUND_MEDIA_MARKER_DIRECTIVE.format(markers=markers)}\n\n{media_candidates}"
 
 
 def _format_message_time(ts: float) -> str:
@@ -563,9 +576,8 @@ def _system_prompt(
         persona,
         _DEFAULT_REPLYER_SYSTEM,
         # 表情和图片只在这一轮给了可发素材时才提。
-        outbound_media_prompt(media_candidates)
-        if media_candidates.strip()
-        else _NO_MEDIA_DIRECTIVE,
+        outbound_media_prompt(media_candidates) if media_candidates else _NO_MEDIA_DIRECTIVE,
+        _MEDIA_SUMMARY_NOTE,
         "不辱骂、不人身攻击、不恶意挑衅。" if personality.polite_guardrail else "",
         output_allocation_instruction(allocation),
         image_evidence_block(current_image_attached, history_available=history_has_image(history)),

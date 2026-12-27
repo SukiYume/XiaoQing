@@ -69,12 +69,11 @@ def _normalize_media_part(value: dict[str, Any]) -> dict[str, Any] | None:
         text = str(value.get(field, "") or "").strip()
         if text:
             normalized[field] = text
-    for field in ("emotion_tags", "aliases"):
-        values = value.get(field, ())
-        if isinstance(values, (list, tuple)):
-            cleaned = [str(item).strip() for item in values if str(item).strip()]
-            if cleaned:
-                normalized[field] = cleaned
+    tags = value.get("emotion_tags", ())
+    if isinstance(tags, (list, tuple)):
+        cleaned = [str(item).strip() for item in tags if str(item).strip()]
+        if cleaned:
+            normalized["emotion_tags"] = cleaned
     return normalized
 
 

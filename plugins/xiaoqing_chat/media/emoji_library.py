@@ -20,7 +20,11 @@ from core.shared.atomic_store import atomic_write_bytes, keyed_path_lock
 from core.shared.image_validation import ImageValidationError, validate_image_path
 
 from .loading import image_validation_limits, run_media_blocking
-from .markers import is_generic_media_label, looks_like_structured_media_text
+from .markers import (
+    is_generic_media_label,
+    looks_like_structured_media_text,
+    normalize_emotion_tags,
+)
 from .models import SUPPORTED_IMAGE_SUFFIXES
 from .rendering import render_local_media_file
 
@@ -151,11 +155,6 @@ def _hash_file(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def _source_from_record(record: dict[str, Any] | None) -> str:
-    source = record["source"] if record else "auto"
-    return source if source == "manual" or source.startswith(_EXTERNAL_SOURCE_PREFIX) else "auto"
-
-
 def _average_hash(path: Path) -> str:
     """从已经通过媒体边界的文件中提取感知特征。"""
 
@@ -204,28 +203,25 @@ def _read_library_snapshot(
             identity = _file_identity(file_path)
         except OSError:
             continue
-        matched_key, matched_record = records_by_path.get(str(file_path.resolve()), ("", {}))
+        matched_key, matched = records_by_path.get(str(file_path.resolve()), ("", None))
         unchanged = (
-            matched_record.get("media_hash") == matched_key
-            and (
-                matched_record.get("file_size"),
-                matched_record.get("file_mtime_ns"),
-            )
-            == identity
+            matched is not None and (matched["file_size"], matched["file_mtime_ns"]) == identity
         )
         # 大小和修改时间都没变的文件上次已经完整校验过：使用计数更新引起的重扫不再逐张解码。
         if not unchanged and not _is_valid_library_image(file_path, media):
             continue
         media_hash      = matched_key if unchanged else _hash_file(file_path)
         existing_record = existing_entries.get(media_hash)
+        perceptual_hash = (
+            existing_record["perceptual_hash"] if existing_record else _average_hash(file_path)
+        )
         scanned.append(
             _ScannedEmojiFile(
                 file_path       = file_path,
                 media_hash      = media_hash,
                 existing_record = existing_record,
-                perceptual_hash = (existing_record or {}).get("perceptual_hash")
-                or _average_hash(file_path),
-                file_identity=identity,
+                perceptual_hash = perceptual_hash,
+                file_identity   = identity,
             )
         )
     return payload, original_payload, scanned
@@ -240,11 +236,10 @@ def _library_record(
     emotion_tags: tuple[str, ...],
     marker: str,
     existing: dict[str, Any] | None,
-    source: str,
     perceptual_hash: str,
     file_identity: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
-    """整理成一行索引：换上新的描述和文件信息，名字、用法、可见范围、归属、使用和收集历史沿用 ``existing``。"""
+    """整理成一行索引：换上新的描述和文件信息，来源、名字、用法、可见范围、归属、使用和收集历史沿用 ``existing``。"""
 
     existing      = existing or {}
     file_identity = file_identity or _file_identity(file_path)
@@ -259,15 +254,14 @@ def _library_record(
         "usage_count"      : existing.get("usage_count", 0),
         "last_used_ts"     : existing.get("last_used_ts", 0.0),
         "marker"           : marker,
-        "source"           : source,
-        "perceptual_hash"  : perceptual_hash or existing.get("perceptual_hash", ""),
+        "source"           : existing.get("source", "auto"),
+        "perceptual_hash"  : perceptual_hash,
         "file_size"        : file_identity[0],
         "file_mtime_ns"    : file_identity[1],
         "last_collected_ts": existing.get("last_collected_ts", 0.0),
         "seen_count"       : existing.get("seen_count", 0),
         "source_chat_ids"  : list(existing.get("source_chat_ids", [])),
         "visibility"       : existing.get("visibility", "chat"),
-        "global_approved"  : existing.get("global_approved", False),
     }
 
 
@@ -282,7 +276,7 @@ def _entry_from_record(record: dict[str, Any]) -> EmojiLibraryEntry:
         usage           = record["usage"],
         last_used_ts    = record["last_used_ts"],
         source_chat_ids = tuple(record["source_chat_ids"]),
-        visible_to_all  = record["visibility"] == "global" and record["global_approved"],
+        visible_to_all  = record["visibility"] == "global",
     )
 
 
@@ -329,22 +323,15 @@ def _find_similar_entry(
         return None
 
     for media_hash, record in entries.items():
-        if _source_from_record(record) != "auto":
+        if record["source"] != "auto" or not record["perceptual_hash"]:
             continue
         if source_chat_id and source_chat_id not in record["source_chat_ids"]:
             continue
-        candidate_path = resolve_emoji_file_path(context, record["file_path"])
-        if not _is_in_library(context, candidate_path):
+        distance = (int(perceptual_hash, 16) ^ int(record["perceptual_hash"], 16)).bit_count()
+        if distance > media.emoji_auto_collect_similarity_threshold:
             continue
-        if not _is_valid_library_image(candidate_path, media):
-            continue
-        candidate_hash            = record["perceptual_hash"] or _average_hash(candidate_path)
-        record["perceptual_hash"] = candidate_hash
-        if (
-            candidate_hash
-            and (int(perceptual_hash, 16) ^ int(candidate_hash, 16)).bit_count()
-            <= media.emoji_auto_collect_similarity_threshold
-        ):
+        path = resolve_emoji_file_path(context, record["file_path"])
+        if _is_in_library(context, path) and _is_valid_library_image(path, media):
             return media_hash, record
     return None
 
@@ -358,9 +345,7 @@ def _prune_auto_entries(
     """
 
     auto_entries = [
-        (media_hash, record)
-        for media_hash, record in entries.items()
-        if _source_from_record(record) == "auto"
+        (media_hash, record) for media_hash, record in entries.items() if record["source"] == "auto"
     ]
     # 使用得越多、见得越多的越靠前，同分时按最近使用、最近收集排序。
     ranked = sorted(
@@ -381,15 +366,13 @@ def _prune_auto_entries(
 def _is_usable_library_metadata(
     description: str, marker: str, emotion_tags: tuple[str, ...]
 ) -> bool:
-    """拒绝不适合复用的泛化标签或机器结构化标签。"""
+    """看得出画面和情绪才收：描述和标记不能是泛称或机器输出，情绪标签至少一个，都得是情绪词。"""
 
-    if not description or not marker:
-        return False
     if is_generic_media_label(description) or is_generic_media_label(marker):
         return False
-    return not any(
-        looks_like_structured_media_text(text) for text in (description, marker, *emotion_tags)
-    )
+    if not emotion_tags or emotion_tags != normalize_emotion_tags(list(emotion_tags)):
+        return False
+    return not looks_like_structured_media_text(description)
 
 
 def collect_emoji_candidate(
@@ -441,9 +424,9 @@ def collect_emoji_candidate(
 
         if existing is not None:
             # 感知指纹必须与保留的代表图同源：沿用代表图时用它的指纹，否则相似链会逐次漂移。
-            perceptual_hash = existing["perceptual_hash"] or _average_hash(target_path)
-            if record_key != rendered.media_hash:
-                # 相似条目沿用代表图的字节，其语义必须同时沿用。
+            perceptual_hash = existing["perceptual_hash"]
+            if record_key != rendered.media_hash or existing["source"] != "auto":
+                # 相似条目沿用代表图的字节，导入的梗图有核对过的说明：画面和情绪都沿用库里的。
                 rendered = replace(
                     rendered,
                     description  = existing["description"],
@@ -459,7 +442,6 @@ def collect_emoji_candidate(
             emotion_tags    = rendered.emotion_tags,
             marker          = rendered.marker,
             existing        = existing,
-            source          = "auto",
             perceptual_hash = perceptual_hash,
         )
         record["seen_count"] += 1
@@ -485,39 +467,33 @@ def import_external_emoji(
 ) -> bool:
     """把外部插件（xiaoqing_life）已校验的梗图放进表情库，全局可见；返回是否新增或更新。
 
-    ``label`` 是那边给这张图起的名字，``usage`` 是什么时候发。按内容 sha256 幂等：同一张图重复导入
-    什么都不改；已有的手动 / 自动收集条目不被覆盖。来源记成 ``life:<sha256>``，之后只能按这个来源删除。
+    ``label`` 是那边给这张图起的名字，``usage`` 是什么时候发。按内容 sha256 幂等：库里已经有这张图时什么都
+    不改，自动收来的也不覆盖。来源记成 ``life:<sha256>``，之后只能按这个来源删除。
     """
 
-    sha    = hashlib.sha256(image_bytes).hexdigest()
-    source = f"{_EXTERNAL_SOURCE_PREFIX}{sha}"
+    sha = hashlib.sha256(image_bytes).hexdigest()
     with keyed_path_lock(_emoji_index_path(context)):
-        payload  = _load_index(context)
-        entries  = payload["entries"]
-        existing = entries.get(sha)
-        if existing is not None and existing["source"] != source:
+        payload = _load_index(context)
+        if sha in payload["entries"]:
             return False
-        target = _library_file_for(context, existing=existing, record_key=sha, suffix=suffix)
-        if not target.exists():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_bytes(target, image_bytes)
-        if (
-            existing is not None
-            and existing["visibility"] == "global"
-            and existing["global_approved"]
-        ):
-            return False
-        entries[sha] = _library_record(
+        target = resolve_emoji_library_dir(context) / f"{sha}{suffix}"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(target, image_bytes)
+        payload["entries"][sha] = _library_record(
             context,
             file_path       = target,
             media_hash      = sha,
             description     = description,
             emotion_tags    = emotion_tags,
             marker          = marker,
-            existing        = existing,
-            source          = source,
+            existing        = None,
             perceptual_hash = _average_hash(target),
-        ) | {"label": label, "usage": usage, "visibility": "global", "global_approved": True}
+        ) | {
+            "label"     : label,
+            "usage"     : usage,
+            "source"    : f"{_EXTERNAL_SOURCE_PREFIX}{sha}",
+            "visibility": "global",
+        }
         _save_index(context, payload)
         return True
 
@@ -585,7 +561,6 @@ async def _reload_library(context, runtime: ChatRuntime, cache_key: str) -> list
             emotion_tags    = tags,
             marker          = marker,
             existing        = scanned.existing_record,
-            source          = _source_from_record(scanned.existing_record),
             perceptual_hash = scanned.perceptual_hash,
             file_identity   = scanned.file_identity,
         )

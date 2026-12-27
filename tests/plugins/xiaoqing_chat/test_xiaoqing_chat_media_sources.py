@@ -29,6 +29,7 @@ from tests.helpers.xiaoqing_chat_test_support import (
     make_media_runtime,
     raw_media_response,
     render_event_media_text,
+    seed_stickers,
     serve_media,
     write_png,
 )
@@ -298,6 +299,46 @@ async def test_auto_emoji_remains_chat_scoped(tmp_path):
     assert await load_emoji_library(context, runtime, chat_id=group_scope(200)) == []
 
 
+async def test_only_emotion_words_count_as_sticker_tags(media_context):
+    """写成画面描述的标签不算情绪：收图时去掉，一个情绪词都没有就不收；库里带着这种标签的重新分析，分析不出来就去掉。"""
+
+    runtime = make_media_runtime()
+    chat_id = group_scope(100)
+    answers = iter(
+        [
+            '{"kind":"emoji","description":"一只黑鸟","emotion_tags":["图片上方有文字","呆"]}',
+            '{"kind":"emoji","description":"一只黑鸟，画面写着字","emotion_tags":["图片上方有文字"]}',
+            '{"kind":"emoji","description":"一只胖黑鸟","emotion_tags":["无辜"]}',
+            '{"kind":"emoji","description":"一团灰影","emotion_tags":[]}',
+        ]
+    )
+
+    async def receive(color: tuple[int, int, int]) -> str:
+        data  = "base64://" + base64.b64encode(image_bytes("PNG", color)).decode()
+        event = {
+            "message" : [{"type": "sticker", "data": {"format": "animated", "file": data}}],
+            "group_id": 100,
+        }
+        return await render_event_media_text(event, context=media_context, runtime=runtime)
+
+    async def library() -> list[tuple[str, tuple[str, ...]]]:
+        entries = await load_emoji_library(media_context, runtime, chat_id=chat_id)
+        return [(entry.description, entry.emotion_tags) for entry in entries]
+
+    async def answer(**_kwargs):
+        return raw_media_response(next(answers))
+
+    with patch(VISION_GATEWAY, new=answer):
+        assert await receive((1, 2, 3)) == "[表情包：呆]"
+        assert await receive((200, 2, 3)) == "[表情包：一只黑鸟，画面写着字]"
+        assert await library() == [("一只黑鸟", ("呆",))]
+
+        dirty = {"tags": ["一张加字的鸟类照片表情包"]}
+        seed_stickers(media_context, chat_id, {"name": "黑鸟", **dirty}, {"name": "灰影", **dirty})
+        assert ("一只胖黑鸟", ("无辜",)) in await library()
+        assert not any(tags == () or "照片" in tags[0] for _, tags in await library())
+
+
 async def test_media_count_and_inbox_quota_are_hard(media_context):
     runtime = make_media_runtime(max_media_per_message=2)
     event = {
@@ -357,5 +398,14 @@ async def test_life_export_registers_global_emoji_then_revokes_its_own_image(tmp
         assert (entry.label, entry.usage) == ("好奇猫", "没看懂的时候发")
         assert entry.description == "一只猫歪着头，文字内容是“啥情况”"
     mark_emoji_used_by_hash(context, sha)
+    # 群友也发来同一张图：说明仍是导入时的，撤销照样删得掉。
+    source = tmp_path / "same.png"
+    source.write_bytes(image)
+    rendered = RenderedMedia(sha, "emoji", "一只猫", ("疑惑",), "[表情包：疑惑]", source)
+    collect_emoji_candidate(
+        context, runtime, rendered, source_path=source, source_chat_id=group_scope(20)
+    )
+    (entry,) = await load_emoji_library(context, runtime, chat_id=group_scope(20))
+    assert (entry.label, entry.emotion_tags) == ("好奇猫", ("好奇",))
     assert await sync_life_memes(context, runtime) == 1
     assert not await load_emoji_library(context, runtime, chat_id=group_scope(20))

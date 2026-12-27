@@ -188,8 +188,6 @@ def _parse_detail_analysis_output(
     emotion_tags = normalize_emotion_tags(
         data.get("emotion_tags") or data.get("emotions") or data.get("tone_tags")
     )
-    if kind == "emoji" and not emotion_tags:
-        emotion_tags = normalize_emotion_tags(description or visible_text)
     return MediaAnalysisDraft(
         kind         = kind,
         description  = description.strip(),
@@ -218,8 +216,6 @@ def _finalize_media_analysis(
         emotion_tags = (
             refined.emotion_tags if refined and refined.emotion_tags else detail.emotion_tags
         )
-        if not emotion_tags:
-            emotion_tags = normalize_emotion_tags(description or detail.visible_text)
     else:
         description = detail.description
         if not description:
@@ -285,7 +281,7 @@ async def _refine_emoji_analysis_with_llm(
         '格式: {"description":"...","emotion_tags":["..."]}。'
         "description 用简短中文保留最有辨识度且能从输入直接支持的主体、动作、表情或可见文字。"
         "不能只复述媒介类型，也不能补写输入中没有的梗义、评价或意图。"
-        "emotion_tags 放 1 到 4 个能由可见表情或动作支持的情绪、语气标签；不确定就少写。"
+        "emotion_tags 放 1 到 4 个能由可见表情或动作支持的情绪、语气词，每个不超过 6 个字；不确定就少写。"
     )
     detail_block = {
         "detailed_description": draft.description,
@@ -464,7 +460,8 @@ def _build_media_analysis_prompt(frame_count: int, *, prefer_emoji: bool) -> str
         f"文字超过 {_VISIBLE_TEXT_PROMPT_CHARS} 字时先删套话和重复内容，上面这些关键信息不能删。"
         "个别字看不清时在原位置写〔看不清〕，其余照常转写；图上没有文字时 visible_text 填空字符串。\n"
         "kind 根据图片在聊天中的实际形式选择 image 或 emoji，不根据你是否理解其含义来选择。"
-        "emotion_tags 只放 0 到 4 个能由可见表情、姿态或文字语气直接支持的简短标签。"
+        "emotion_tags 放能由可见表情、姿态或文字语气直接支持的情绪词，最多 4 个，每个不超过 6 个字，"
+        "不写画面内容；kind 是 emoji 时至少写一个。"
     )
     if prefer_emoji:
         prompt += (

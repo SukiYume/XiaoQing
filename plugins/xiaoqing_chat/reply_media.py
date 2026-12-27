@@ -14,7 +14,6 @@ from core.shared.log import LogEvent
 
 from .media.emoji_library import mark_emoji_used_by_hash
 from .media.event_media import render_event_media, rendered_media_to_message_part
-from .media.sticker_catalog import mark_sticker_used_by_id
 from .media_registry import normalize_media_refs
 from .message_parts import is_media_part, normalize_message_parts, replace_message_media_parts
 from .task_scheduler import schedule_media_registry_flush
@@ -60,7 +59,7 @@ def sync_message_parts_to_registry(
 
 
 def mark_reply_media_used(context, reply_parts) -> None:
-    """按结算后的结构化内容登记媒体使用次数。"""
+    """给这条送达的回复里的表情包各记一次使用。"""
 
     for part in normalize_message_parts(reply_parts):
         if part["kind"] == "emoji":
@@ -69,11 +68,4 @@ def mark_reply_media_used(context, reply_parts) -> None:
             except Exception as exc:
                 log.warning(
                     LogEvent("media.bookkeeping.failed", operation="mark_emoji_hash", error=exc)
-                )
-        elif part["kind"] == "builtin_sticker":
-            try:
-                mark_sticker_used_by_id(context, part.get("face_id"), label=part.get("label", ""))
-            except Exception as exc:
-                log.warning(
-                    LogEvent("media.bookkeeping.failed", operation="mark_sticker_id", error=exc)
                 )

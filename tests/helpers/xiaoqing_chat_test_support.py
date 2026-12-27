@@ -236,11 +236,12 @@ class ScriptedChatModel:
 
 
 # 一轮对话里除被测行为之外都固定下来的部署配置：不受当前时刻影响（作息、发送延迟）、
-# 不额外起后台模型任务（生活记录、表达学习）。想测的开关由各测试再叠加覆盖。
+# 过了冷却就摆可发素材、不额外起后台模型任务（生活记录、表达学习）。想测的开关由各测试再叠加覆盖。
 QUIET_CHAT_CONFIG: dict[str, Any] = {
     "io_persist_debounce_seconds": 0.0,
     "humanize"                   : {"enable_typing_delay": False},
     "expression"                 : {"enable_expression_learning": False},
+    "media"                      : {"offer_probability": 1.0},
     "life"                       : {
         "enable_schedule_state"       : False,
         "enable_daily_life"           : False,
@@ -561,21 +562,26 @@ def seed_stickers(context, chat_id: str, *stickers: dict[str, Any]) -> list[str]
     for index, sticker in enumerate(stickers):
         image = image_bytes("PNG", (index, 20, 30), size=(8, 8))
         media_hash = hashlib.sha256(image).hexdigest()
-        (library_dir / f"{media_hash}.png").write_bytes(image)
+        path       = library_dir / f"{media_hash}.png"
+        path.write_bytes(image)
         entries[media_hash] = {
-            "media_hash"     : media_hash,
-            "file_path"      : f"media/library/{media_hash}.png",
-            "description"    : sticker["name"],
-            "emotion_tags"   : sticker["tags"],
-            "label"          : sticker.get("label", ""),
-            "usage"          : sticker.get("usage", ""),
-            "usage_count"    : 0,
-            "last_used_ts"   : 0.0,
-            "marker"         : f"[表情包：{'，'.join(sticker['tags'])}]",
-            "source"         : "manual",
-            "source_chat_ids": [chat_id],
-            "visibility"     : "chat",
-            "global_approved": False,
+            "media_hash"       : media_hash,
+            "file_path"        : f"media/library/{media_hash}.png",
+            "description"      : sticker["name"],
+            "emotion_tags"     : sticker["tags"],
+            "label"            : sticker.get("label", ""),
+            "usage"            : sticker.get("usage", ""),
+            "usage_count"      : 0,
+            "last_used_ts"     : 0.0,
+            "marker"           : f"[表情包：{'，'.join(sticker['tags'])}]",
+            "source"           : "auto",
+            "perceptual_hash"  : "",
+            "file_size"        : len(image),
+            "file_mtime_ns"    : path.stat().st_mtime_ns,
+            "last_collected_ts": 0.0,
+            "seen_count"       : 0,
+            "source_chat_ids"  : [chat_id],
+            "visibility"       : "chat",
         }
     (library_dir / "index.json").write_text(
         json.dumps({"entries": entries}, ensure_ascii=False), encoding="utf-8"
@@ -626,6 +632,7 @@ def make_media_runtime(vision_route: dict[str, Any] | None = None, **media_overr
     media_cfg.max_analyze_bytes              = 1024 * 1024
     media_cfg.enable_emoji_refine_background = False
     media_cfg.enable_meme_cultural_hint      = False
+    media_cfg.offer_probability              = 1.0
     for key, value in media_overrides.items():
         setattr(media_cfg, key, value)
     return SimpleNamespace(cfg=cfg)

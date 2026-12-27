@@ -45,7 +45,7 @@ from .llm.decorations import MAX_CASUAL_CHARS
 from .llm.media_evidence import media_part_is_readable
 from .llm.postprocess import drop_lone_full_stops
 from .llm.prompt_builder import outbound_media_prompt, recent_style_note
-from .media.marker_resolver import ResolvedMarker, marker_media_part
+from .media.marker_resolver import OfferedMedia, media_candidates_block, offered_media
 from .media.sources import figures_inbox_dir
 from .memory import client as memory_client
 from .memory.memory import StoredMessage
@@ -59,7 +59,6 @@ from .post_reply_tasks import spawn_life_extraction
 from .reply_generator import finish_reply_text
 from .reply_media import mark_reply_media_used, sync_message_parts_to_registry
 from .reply_payload import SmalltalkTurn, build_reply_payload_from_parts
-from .reply_plan import offered_media
 from .runtime_state import allocate_local_id, bound_state
 from .store_base import get_profile_generation, session_is_current
 from .task_scheduler import schedule_memory_persist, spawn_bg_task
@@ -299,13 +298,13 @@ async def _shares_video(turn: SmalltalkTurn) -> bool:
 @dataclass(frozen=True)
 class _AgentPlan:
     """agent 判断要接手的一轮：交给它的材料、它的判断、开始判断的时刻、判断时的聊天记录，
-    以及这一轮有没有把可发素材摆给她。"""
+    以及这一轮摆给她的可发素材。"""
 
-    request      : dict[str, Any]
-    decision     : Any
-    started      : float
-    history      : list[StoredMessage]
-    media_offered: bool
+    request : dict[str, Any]
+    decision: Any
+    started : float
+    history : list[StoredMessage]
+    media   : OfferedMedia
 
 
 async def _agent_recent_self(hctx: HandlerContext) -> str:
@@ -358,7 +357,7 @@ async def _decide(turn: SmalltalkTurn) -> _AgentPlan | None:
             image_parts = [*quoted_parts, *image_parts]
             image_files = [*(str(part["file_path"]) for part in quoted_parts), *image_files]
         media = await offered_media(
-            context, hctx.runtime, chat_id=hctx.chat_id, text=text, earlier=said
+            context, hctx.runtime, hctx.state, chat_id=hctx.chat_id, text=text, earlier=said
         )
         request = {
             # 他一件事分几条说时，前几条和这一条连起来才是完整的请求。
@@ -379,7 +378,10 @@ async def _decide(turn: SmalltalkTurn) -> _AgentPlan | None:
             # 配图的写法和候选跟在后面，和聊天回复看到的是同一段。
             "style_note": "\n\n".join(
                 part
-                for part in (recent_style_note(said), media and outbound_media_prompt(media))
+                for part in (
+                    recent_style_note(said),
+                    outbound_media_prompt(media_candidates_block(media)) if media else "",
+                )
                 if part
             ),
         }
@@ -394,28 +396,26 @@ async def _decide(turn: SmalltalkTurn) -> _AgentPlan | None:
         log.info(LogEvent("smalltalk.agent.declined", chat_id=hctx.chat_id, elapsed_ms=elapsed_ms))
         return None
     log.info(LogEvent("smalltalk.agent.decided", chat_id=hctx.chat_id, elapsed_ms=elapsed_ms))
-    return _AgentPlan(request, result.get("decision"), started, said, bool(media))
+    return _AgentPlan(request, result.get("decision"), started, said, media)
 
 
-async def finish_agent_text(
+def finish_agent_text(
     text: str,
     hctx: HandlerContext,
     history: Sequence[StoredMessage],
     current: str = "",
     *,
-    offered: bool = False,
-) -> tuple[str, ResolvedMarker | None]:
+    media: OfferedMedia,
+) -> tuple[str, dict[str, Any] | None]:
     """办事时说给对方的一段话走聊天回复的收尾（``finish_reply_text``）。这段话整段作为一条发出，行尾的
     单个句号按一个聊天气泡去掉。
 
-    ``history`` 是这个会话最近的聊天记录，``current`` 是对方这一轮的话，``offered`` 是这一句能不能配表情。
-    返回收尾后的文字和对上的素材；整句只有一个发不了的表情标记时文字是空的。
+    ``history`` 是这个会话最近的聊天记录，``current`` 是对方这一轮的话，``media`` 是这一句能配的素材。
+    返回收尾后的文字和对上的素材的消息 part；整句只有一个发不了的表情标记时文字是空的。
     """
 
-    bubbles, resolved = await finish_reply_text(
-        text, hctx, history=history, current=current, offered=offered
-    )
-    return drop_lone_full_stops("".join(bubbles)), resolved
+    bubbles, part = finish_reply_text(text, hctx, history=history, current=current, media=media)
+    return drop_lone_full_stops("".join(bubbles)), part
 
 
 async def finish_text(payload: dict[str, Any], context: Any) -> dict[str, str]:
@@ -423,7 +423,7 @@ async def finish_text(payload: dict[str, Any], context: Any) -> dict[str, str]:
 
     hctx = HandlerContext.for_chat(context.principal.scope, context)
     history = await hctx.state.memory_store.get_recent_async(hctx.chat_id, max_items=_STYLE_ITEMS)
-    text, _ = await finish_agent_text(service_text(payload, "text"), hctx, history)
+    text, _ = finish_agent_text(service_text(payload, "text"), hctx, history, media=OfferedMedia())
     return {"text": text}
 
 
@@ -447,11 +447,11 @@ async def redact_messages(payload: dict[str, Any], context: Any) -> None:
         await asyncio.to_thread(outbox.redact, chat_id, values)
 
 
-async def _finished_reply(
-    message: list[Any], plan: _AgentPlan, turn: SmalltalkTurn, *, offered: bool
+def _finished_reply(
+    message: list[Any], plan: _AgentPlan, turn: SmalltalkTurn, *, media: OfferedMedia
 ) -> tuple[list[Any], dict[str, Any] | None]:
-    """办事当轮回复的收尾：每段文字走 ``finish_agent_text``，收尾后没剩下字的段不发；``offered`` 时她写的
-    出站标记换成真实素材，一条回复最多一张。
+    """办事当轮回复的收尾：每段文字走 ``finish_agent_text``，收尾后没剩下字的段不发；她写的出站标记
+    对上 ``media`` 里的素材，一条回复最多一张。
 
     返回收尾后的消息段和随这条回复发出的表情（没有时为 None）。
     """
@@ -462,15 +462,14 @@ async def _finished_reply(
         if segment["type"] != "text":
             finished.append(segment)
             continue
-        text, resolved = await finish_agent_text(
+        text, part = finish_agent_text(
             segment["data"]["text"],
             turn.hctx,
             plan.history,
             turn.text,
-            offered=offered and sticker is None,
+            media=media if sticker is None else OfferedMedia(),
         )
-        if resolved is not None:
-            sticker = marker_media_part(turn.hctx.context, resolved)
+        sticker = sticker or part
         if text:
             finished.append({**segment, "data": {**segment["data"], "text": text}})
     return finished, sticker
@@ -506,12 +505,13 @@ async def _act(plan: _AgentPlan, turn: SmalltalkTurn) -> list[dict[str, Any]] | 
     if not result or not result.get("handled"):
         return None
     # 配表情只在一句轻松的短回复里：要对方回答或拍板的话、交代结果的长话都只发文字。
-    offered = (
-        plan.media_offered
-        and result.get("status") != "needs_user"
+    casual = (
+        result.get("status") != "needs_user"
         and len(extract_text(result["segments"]).strip()) <= MAX_CASUAL_CHARS
     )
-    message, sticker = await _finished_reply(result["segments"], plan, turn, offered=offered)
+    message, sticker = _finished_reply(
+        result["segments"], plan, turn, media=plan.media if casual else OfferedMedia()
+    )
     reply_text = extract_text(message).strip()
     task_id    = result.get("task_id", "")
     if sticker is not None:

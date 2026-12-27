@@ -50,7 +50,7 @@
 - 查到的如果是流行语，就记下来。下次聊天时，把百科解释写回 `xiaoqing_chat` 的黑话库，并标成已确认。
 - 百科没有的词在 30 天内不再排队。
 
-**梗图。** 在评论区找适合当反应表情的图片，用视觉模型判断是否安全。默认自动加入 `xiaoqing_chat` 的表情库，所有会话都能使用；把 `meme_auto_approve` 设为 `false` 后，要由管理员逐张启用。每次最多检查 `max_vision_per_session` 张，每张调用 1 次 vision，总数不超过 `max_memes`。
+**梗图。** 在评论区找适合当反应表情的图片，用视觉模型判断合不合用、是否安全：单独拿出来就看得懂情绪或态度，并且写得出具体什么时候发，才收；截图、插画、要靠原视频才懂的梗和看不出意思的抽象图不收。默认自动加入 `xiaoqing_chat` 的表情库，所有会话都能使用；把 `meme_auto_approve` 设为 `false` 后，要由管理员逐张启用。每次最多检查 `max_vision_per_session` 张，每张调用 1 次 vision，总数不超过 `max_memes`。
 
 ### 看视频和感受
 
@@ -510,7 +510,7 @@ python -m plugins.xiaoqing_life.website --port 13002
   新图默认保存在运行目录的 `data/xiaoqing_life/travel/YYYY-MM-DD/`。设置了 `data_root` 时，定时任务、手工命令和网站都使用它下面的 `xiaoqing_life/travel/`。添加完成后，刷新旅行页面就能看到。如果同一天已经有明信片，再次执行不会覆盖。手工命令和网站都能使用 `--root`。
 - **图鉴**可以切换十个场景，包括早八路上的岔路、奶茶窗口、雨天掌机局和图书馆旧地图。**统计**从凌晨 5 点开始计算一天。最上面四张读数卡是近七天的上网次数、新增经历、查小课题次数和日记篇数。七日活动表逐天列出六类上网活动、研究和查词的次数，旁边是每天新增和想分享的经历。想分享的经历还按刷到的钟点展开，再铺成记录日历：日历覆盖经历保留的那几周（`episode_keep_days` 天按周向上取整），格子按当天想分享的条数着色，写了日记的天加一个点。最后是各本手帐的条数和课题状态。柱状图的每一组可以悬停或用 Tab 聚焦查看数值，日历格和课题状态条只在悬停时显示。**指南**用六个兴趣和习惯条目介绍小青，并把人设卡的作息按开始时间排列。
 
-场景和对话头像由 GPT Image 参考项目里的立绘制作。像素字体是简体中文版 Fusion Pixel，字体和授权文本在 `core/sdk/web_assets/`。[小青形象设定](../../docs/character-design/reference/README.md) · [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font)
+场景和对话头像由 GPT Image 参考项目里的立绘制作。像素字体是简体中文版 Fusion Pixel，字体和授权文本在 `core/sdk/web_assets/`。[小青形象设定](../../docs/character-design/character/README.md) · [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font)
 
 ## 测试
 

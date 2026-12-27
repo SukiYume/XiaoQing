@@ -543,7 +543,7 @@ async def test_unavailable_media_or_unsourced_link_is_repaired_before_delivery(
     draft = await draft_reply(mock_context, event, text="好久不见", forced=True)
     assert draft is not None
     payload = build_reply_payload_from_parts(draft.parts)
-    assert draft.text_parts == ("好呀",) and draft.media_marker is None
+    assert draft.text_parts == ("好呀",)
     assert len(payload.outbound_batches) == 1 and len(model.calls_of("reply")) == 2
 
 

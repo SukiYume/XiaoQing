@@ -15,7 +15,7 @@ class MediaPayloadTooLarge(ValueError):
         self.limit = limit
 
 
-MEDIA_ANALYSIS_PROMPT_VERSION = 8
+MEDIA_ANALYSIS_PROMPT_VERSION = 9
 SUPPORTED_MEDIA_TYPES         = frozenset({"image", "sticker", "emoji"})
 
 

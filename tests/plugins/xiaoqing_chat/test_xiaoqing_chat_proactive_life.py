@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Sequence
 from dataclasses import replace
@@ -14,12 +15,14 @@ import pytest
 
 from core.sdk.persona import day_key
 from plugins.xiaoqing_chat import main as chat_main
+from plugins.xiaoqing_chat.chat_runtime import load_runtime
 from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig
 from plugins.xiaoqing_chat.life import proactive
 from plugins.xiaoqing_chat.life.daily_life import DayEvent, DayRecord
 from plugins.xiaoqing_chat.life.proactive_state import ProactiveRecord, ProactiveStateStore
 from plugins.xiaoqing_chat.life.push_log import Push
 from plugins.xiaoqing_chat.life.schedule import local_datetime
+from plugins.xiaoqing_chat.media.marker_resolver import offered_media
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
 from plugins.xiaoqing_chat.message_parts import render_stored_message
 from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bound_state
@@ -41,6 +44,7 @@ from tests.helpers.xiaoqing_chat_test_support import (
     proactive_run,
     put_history,
     scene,
+    seed_stickers,
     settle_chat_background,
     user_message,
 )
@@ -728,6 +732,116 @@ async def test_group_draft_sees_everything_she_has_and_the_line_is_remembered(
     record = run.state.proactive_state.get(group_scope(42))
     assert record.shared_life_ids == ("e7",)
     assert render_stored_message(run.state.memory_store.get(group_scope(42))[-1]) == draft
+
+
+_CLOWN = {
+    "name" : "熊猫头戴着小丑帽，文字内容是“小丑竟是我自己”",
+    "tags" : ["尴尬", "自嘲"],
+    "label": "小丑竟是我",
+    "usage": "发现自己自作多情时",
+}
+
+
+def _draft_with(meme: str) -> str:
+    return f'{{"decision":"send","text":"等了半天快递 是隔壁的","meme":"{meme}"}}'
+
+
+@pytest.mark.parametrize("chat", [group_scope(42), private_scope(UID)])
+async def test_a_proactive_sticker_is_picked_from_shown_candidates_and_remembered(
+    mock_context, tmp_path, chat
+):
+    """主动开口配的表情包从写着画面的候选里点名，按表情包发出；送达后聊天记录看得出画面，这张图记一次使用，
+    重复结算不多记，之后几条不再配图。"""
+
+    history   = [_user("今天好累", NOW - 5 * HOUR)]
+    companion = CompanionHarness(tmp_path / "companion", chat)
+    harness   = MemoryHarness(tmp_path / "memory")
+    _remember(harness, UID, "喜欢猫咪")
+    run = await proactive_run(
+        mock_context,
+        tmp_path,
+        history,
+        scope     = chat,
+        reply     = _draft_with("小丑竟是我"),
+        life      = FakeLife(SHARE),
+        companion = companion,
+        harness   = harness,
+        seed      = lambda _state: seed_stickers(mock_context, chat, _CLOWN),
+    )
+    assert "熊猫头戴着小丑帽" in run.model.calls_of("reply")[0].messages[0]["content"]
+    assert [segment["type"] for segment in run.delivery.message] == ["text", "emoji"]
+
+    await commit(run)
+    await chat_main.settle_delivery(run.delivery.payload, True, [1001], None, mock_context)
+    (spoken,) = [m for m in run.state.memory_store.get(chat) if m.role == "assistant"]
+    index = json.loads((mock_context.data_dir / "media/library/index.json").read_bytes())
+    (entry,) = index["entries"].values()
+    sticker = spoken.parts[-1]
+    assert {key: sticker[key] for key in ("kind", "media_hash", "marker", "emotion_tags")} == {
+        "kind"        : "emoji",
+        "media_hash"  : entry["media_hash"],
+        "marker"      : entry["marker"],
+        "emotion_tags": ["尴尬", "自嘲"],
+    }
+    assert "熊猫头戴着小丑帽" in render_stored_message(spoken)
+    assert entry["usage_count"] == 1 and entry["last_used_ts"] > 0
+    media = await offered_media(mock_context, load_runtime(mock_context), run.state, chat_id=chat)
+    assert not media
+
+
+@pytest.mark.parametrize(
+    ("meme", "just_sent"), [("尴尬", False), ("小丑", False), ("小丑竟是我", True)]
+)
+async def test_a_proactive_message_goes_without_a_sticker_when_none_is_named_or_offered(
+    mock_context, tmp_path, meme, just_sent
+):
+    """草稿只写了情绪、名字没写对，或者她刚发过图、这次没摆候选：只发文字。"""
+
+    def seed(state: ChatRuntimeState) -> None:
+        (clown,) = seed_stickers(mock_context, group_scope(42), _CLOWN)
+        if just_sent:
+            state.memory_store.append(
+                group_scope(42),
+                role  = "assistant",
+                name  = "小青",
+                parts = ({"kind": "emoji", "media_hash": clown},),
+                ts    = NOW - 6 * HOUR,
+            )
+            put_history(state, group_scope(42), [_user("哈哈", NOW - 5 * HOUR)])
+
+    run = await proactive_run(
+        mock_context,
+        tmp_path,
+        [_user("今天好累", NOW - 7 * HOUR)],
+        reply = _draft_with(meme),
+        life  = FakeLife(SHARE),
+        seed  = seed,
+    )
+    shown = "小丑竟是我" in run.model.calls_of("reply")[0].messages[0]["content"]
+    assert shown is not just_sent
+    assert [segment["type"] for segment in run.delivery.message] == ["text"]
+
+
+async def test_the_same_line_is_not_repeated_even_if_it_went_out_with_a_picture(
+    mock_context, tmp_path
+):
+    """最近说过的同一句话不再主动说一遍；那条带没带图不影响比对。"""
+
+    def seed(state: ChatRuntimeState) -> None:
+        picture = {"kind": "emoji", "emotion_tags": ["尴尬"], "description": "熊猫头" * 20}
+        state.memory_store.append(
+            group_scope(42),
+            role  = "assistant",
+            name  = "小青",
+            parts = ({"kind": "text", "text": "等了半天快递 是隔壁的"}, picture),
+            ts    = NOW - 6 * HOUR,
+        )
+        put_history(state, group_scope(42), [_user("哈哈", NOW - 5 * HOUR)])
+
+    run = await proactive_run(
+        mock_context, tmp_path, [], reply=_draft_with(""), life=FakeLife(SHARE), seed=seed
+    )
+    assert run.model.calls_of("reply") and run.delivery is None
 
 
 async def test_how_long_a_group_must_be_quiet_drifts_around_the_configured_time(

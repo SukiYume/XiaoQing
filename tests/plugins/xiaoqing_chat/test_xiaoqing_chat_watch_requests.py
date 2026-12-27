@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from core.sdk.address import owner_context
+from core.sdk.interfaces import PluginCapabilities
 from plugins.xiaoqing_chat import agent_bridge
 from plugins.xiaoqing_chat import main as chat_main
 from plugins.xiaoqing_chat.chat_event import event_chat_id
@@ -69,7 +70,7 @@ def _reply_context(tmp_path: Path, life: Life) -> SimpleNamespace:
     (tmp_path / "plugin").mkdir(exist_ok=True)
     revision = next(SCENE_IDS)
     return SimpleNamespace(
-        capabilities=SimpleNamespace(life_context=life),
+        capabilities=PluginCapabilities(life_context=life),
         plugin_dir = tmp_path / "plugin",
         data_dir   = tmp_path / "data",
         request_id = "req-1",

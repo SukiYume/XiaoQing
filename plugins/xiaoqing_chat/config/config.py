@@ -214,6 +214,8 @@ class MediaConfig(BaseModel):
     # 模型不知道时返回空，不强行猜。每张梗图额外一次 LLM 调用，量受到表情包出现频率限制。
     enable_meme_cultural_hint         : bool                   = True
     meme_cultural_hint_timeout_seconds: PositiveTimeoutSeconds = 8.0
+    # 没人要图、她也过了冷却的一轮，有多大机会把可发素材摆给她；摆了发不发由她看贴不贴合。
+    offer_probability: Probability = 0.35
 
 
 class LifeConfig(BaseModel):
