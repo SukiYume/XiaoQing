@@ -21,7 +21,7 @@ If you're installing XiaoQing for the first time, start with [Getting started](0
 | [08 - Message flow](08-message-flow.md) | Follow a message from the moment it arrives until the reply is sent | Troubleshooters and framework maintainers |
 | [09 - Plugin manual](09-plugins.md) | What each of the 36 built-in plugins does, its common commands, and what to watch out for, plus the command index, the scheduled-task index, and backups | Users and administrators |
 | [Pendo Scriptable widget](pendo-scriptable-widget.md) | How to sign in, install the script, and set up the widget on an iPhone | Pendo users |
-| [Character design & Live2D (Chinese)](../character-design/README.md) | Standard and chibi [reference sheets](../character-design/reference/README.md), four Cubism 5.0 runtime packages, VTube Studio, OBS, web widget, and desktop pet | Art, streaming, and pet users |
+| [Character design & Live2D (Chinese)](../character-design/README.md) | Standard and chibi [reference sheets](../character-design/character/README.md), four Cubism 5.0 runtime packages, VTube Studio, OBS, web widget, and desktop pet | Art, streaming, and pet users |
 | [Changelog (Chinese)](../../CHANGELOG.md) | Changes in each release and how to upgrade | Users and maintainers |
 
 ---

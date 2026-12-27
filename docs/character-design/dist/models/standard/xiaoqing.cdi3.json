@@ -255,31 +255,31 @@
 	"ParameterGroups": [],
 	"Parts": [
 		{
-			"Id": "Partd6f3a7cf70144b53af6fa76b2f3e301c",
+			"Id": "Part274711e7aeaa41cd8de736cf80cffeb7",
 			"Name": "头发"
 		},
 		{
-			"Id": "Partde20bd9481a54e618b173af4ee9e1531",
+			"Id": "Partec2a714eb1c34adfb9b2ee7b4dc26a20",
 			"Name": "脸"
 		},
 		{
-			"Id": "Part07289a9b7e4948feae098d68aea65db2",
+			"Id": "Partf1f6a9720aea47efbe9cf2f6be2b6638",
 			"Name": "嘴"
 		},
 		{
-			"Id": "Partadc5fea638e2418799b70c5daecd5fb6",
+			"Id": "Part693438eb5e3d4c98b761d91dea141be7",
 			"Name": "眼"
 		},
 		{
-			"Id": "Partb46a8c998b05400cb8d62573581cda92",
+			"Id": "Part7ecfa9bfd56f4b409cba616cc8f1ade3",
 			"Name": "身体"
 		},
 		{
-			"Id": "Part85f358c3906b4666b3080ec3ffcfc703",
+			"Id": "Part1de5a641349b45d195dcbbe3d7b72bbc",
 			"Name": "手臂"
 		},
 		{
-			"Id": "Part8fa11eb64869404eb23b2cef671e8031",
+			"Id": "Part7fc7d5b257b945c3b2f446176a46223b",
 			"Name": "手臂 姿态"
 		}
 	]

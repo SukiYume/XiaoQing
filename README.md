@@ -44,7 +44,7 @@ flowchart LR
 | 让小青替你执行命令、使用工具 | [Agent](plugins/xiaoqing_agent/README.md)。它按你本人的权限调用工具，示例配置默认关闭 |
 | 管理日程、待办、笔记和账目 | [Pendo](plugins/pendo/README.md) · [iPhone 小组件](docs/pendo-scriptable-widget.md) |
 | 查天文资料、订阅内容、管理服务器或玩游戏 | [插件使用手册](docs/09-plugins.md) |
-| 查看小青角色设定、Live2D 模型与桌宠 | [角色设计与 Live2D](docs/character-design/README.md) · [设定图册](docs/character-design/reference/README.md) |
+| 查看小青角色设定、Live2D 模型与桌宠 | [角色设计与 Live2D](docs/character-design/README.md) · [设定图册](docs/character-design/character/README.md) |
 
 > [!WARNING]
 > 插件与小青运行在同一个进程里，拥有相同的系统权限。请只安装你信任并检查过的插件，并把小青放在个人电脑、可信内网或有反向代理保护的私人服务器上。

@@ -1,0 +1,21 @@
+{
+  "name": "xiaoqing-desktop-pet",
+  "private": true,
+  "version": "1.0.0",
+  "description": "小青 Live2D 桌宠",
+  "main": "desktop/main.js",
+  "modelDirectory": "../dist/models",
+  "scripts": {
+    "start": "..\\dist\\desktop-pet\\start-pet.cmd",
+    "build": "node tools/build.mjs",
+    "build:desktop": "node tools/build.mjs --desktop",
+    "build:widget": "node tools/build-widget.mjs",
+    "serve": "node viewer/serve.cjs",
+    "smoke": "node tools/smoke.mjs dist/models/standard/xiaoqing.model3.json",
+    "release": "python tools/package_release.py"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "esbuild": "0.28.2"
+  }
+}

@@ -1,0 +1,120 @@
+<style>
+  body { margin: 0; overflow: hidden; background: #181D2C; color: #EDE7DA; }
+  button { color: inherit; background: none; border: 0; padding: 9px 12px; cursor: pointer; font: inherit; }
+  button:hover, .drawer a:hover { color: #F8D08E; background: #FFFFFF0A; }
+  button:disabled { opacity: .33; cursor: default; }
+  :focus-visible { outline: 2px solid var(--foil); outline-offset: -2px; }
+  .toolbar { height: 60px; display: flex; align-items: center; justify-content: space-between; padding: 0 2vw; border-bottom: 1px solid #FFFFFF20; font-family: var(--sans); }
+  .toolbar > div { display: flex; align-items: center; gap: 10px; }
+  .brand { font: 400 18px var(--display); letter-spacing: .13em; }
+  .brand span { color: #E0BC80; }
+  .view { position: absolute; inset: 60px 0 0; overflow: hidden; }
+  main { position: absolute; left: 50%; top: 50%; display: flex; width: max-content; color: var(--ink); transform: translate(-50%, -50%) scale(var(--zoom,1)); }
+  .book-page[hidden] { display: none; }
+  .spread .book-page::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(to left,#25170924,transparent 4%); }
+  .spread .book-page:nth-child(odd)::after { transform: scaleX(-1); }
+  .toolbar output { width: 110px; font: 14px var(--mono); color: #E6C890; text-align: center; }
+  .arrow { font-size: 20px; line-height: 1; }
+  .toolbar a { padding: 9px; }
+  .contents a:hover { color: #90601F; }
+  main img { cursor: zoom-in; }
+  .rulers svg, #p1 .body > svg, .cover-name, .volume { pointer-events: none; }
+  dialog { padding: 0; margin: auto; border: 0; color: var(--paper); background: var(--night); }
+  dialog::backdrop { background: #070C18CC; }
+  .drawer { margin: 0; width: min(360px,92vw); height: 100dvh; max-height: none; padding: 15px 24px 22px; }
+  .drawer div { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+  .drawer nav a { display: block; padding: 8px 0; border-top: 1px solid #FFFFFF1F; }
+  .drawer nav span { color: #E6C890; padding-right: 20px; font: 14px var(--mono); }
+  .detail { background: transparent; max-width: 100vw; max-height: 100dvh; }
+  .detail img { object-fit: contain; max-height: 94dvh; max-width: 96vw; width: auto; margin: auto; background: var(--paper); mix-blend-mode: normal; cursor: zoom-out; }
+  .detail button { position: fixed; top: 10px; right: 12px; background: var(--night); }
+  @media (max-width: 840px) {
+    .brand, .pdf-link { display: none; }
+    .toolbar { padding: 0 5px; }
+    .toolbar > div { gap: 0; }
+    button { padding-inline: 8px; }
+    .toolbar output { width: 93px; font-size: 12px; }
+  }
+  @media print {
+    .toolbar, dialog { display: none; }
+    .view, main, body { position: static; display: block; transform: none; overflow: visible; width: auto; }
+    .book-page[hidden] { display: block; }
+    .spread .book-page::after { content: none; }
+  }
+</style>
+<body>
+  <div class="toolbar">
+    <div><button id="toc" aria-haspopup="dialog">☰　目录</button><div class="brand"><span>小青</span>　公式角色设定资料集</div></div>
+    <div><button class="arrow" id="prev" aria-label="上一页">←</button><output aria-live="polite"></output><button class="arrow" id="next" aria-label="下一页">→</button></div>
+    <div><button id="mode"></button><a class="pdf-link" href="xiaoqing-character-book.pdf" target="_blank" rel="noopener">PDF ↗</a></div>
+  </div>
+  <div class="view"><main>$pages</main></div>
+  <dialog class="drawer" aria-label="书页目录"><div><b>卷一　/　目录</b><button aria-label="关闭目录" autofocus>关闭　×</button></div><nav>$drawer</nav></dialog>
+  <dialog class="detail" aria-label="原图"><button autofocus>关闭　×</button><img alt=""></dialog>
+  <script>
+    const book   = document.querySelector('main')
+    const pages  = Array.from(book.children)
+    const count  = pages.length
+    const drawer = document.querySelector('.drawer')
+    const detail = document.querySelector('.detail')
+    const prev   = document.querySelector('#prev')
+    const next   = document.querySelector('#next')
+    const mode   = document.querySelector('#mode')
+    let paired   = matchMedia('(min-width: 841px)').matches
+    let page     = Number(location.hash.match(/^#p(\d+)$$/)?.[1]) || 1
+    let first, last
+
+    function show(number) {
+      page  = Math.min(count, Math.max(1, number))
+      first = paired && page > 1 ? page - page % 2 : page
+      last  = paired && first > 1 && first < count ? first + 1 : first
+      pages.forEach((sheet, i) => { sheet.hidden = i + 1 < first || i + 1 > last })
+      prev.disabled = first === 1
+      next.disabled = last === count
+      mode.textContent = paired ? '切换单页' : '切换双页'
+      book.classList.toggle('spread', first !== last)
+      document.querySelector('output').value = (first === last ? first : first + '–' + last) + ' / ' + count
+      const view = book.parentElement
+      const gap  = innerWidth < 700 ? 8 : 35
+      book.style.setProperty('--zoom', Math.min((view.clientWidth - gap) / book.offsetWidth, (view.clientHeight - gap) / book.offsetHeight))
+    }
+
+    function turn(step) {
+      show(step > 0 ? last + 1 : first - 1)
+    }
+
+    function enlarge(img) {
+      const original = detail.querySelector('img')
+      original.src = img.src
+      original.alt = img.alt
+      detail.showModal()
+    }
+
+    document.querySelector('#toc').onclick = () => drawer.showModal()
+    mode.onclick = () => { paired = !paired; show(page) }
+    prev.onclick = () => turn(-1)
+    next.onclick = () => turn(1)
+    drawer.querySelector('button').onclick = () => drawer.close()
+    detail.onclick = () => detail.close()
+    document.querySelectorAll('a[href^="#p"]').forEach(link => {
+      link.onclick = event => {
+        event.preventDefault()
+        drawer.close()
+        show(Number(link.hash.slice(2)))
+      }
+    })
+    book.querySelectorAll('img').forEach(img => {
+      img.tabIndex = 0
+      img.setAttribute('role', 'button')
+      img.onclick = () => enlarge(img)
+      img.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); enlarge(img) } }
+    })
+    addEventListener('keydown', e => {
+      if (detail.open || drawer.open) return
+      if (e.key === 'ArrowRight') turn(1)
+      if (e.key === 'ArrowLeft') turn(-1)
+    })
+    addEventListener('resize', () => show(page))
+    show(page)
+  </script>
+</body></html>

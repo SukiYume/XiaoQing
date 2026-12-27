@@ -44,7 +44,7 @@ flowchart LR
 | Ask XiaoQing to run commands or use tools for you | [Agent (Chinese)](plugins/xiaoqing_agent/README.md). It uses tools with your permissions and is off in the example configuration |
 | Manage events, tasks, notes, and expenses | [Pendo (Chinese)](plugins/pendo/README.md) · [iPhone widget](docs/en/pendo-scriptable-widget.md) |
 | Look up astronomy data, follow feeds, manage servers, or play games | [Plugin manual](docs/en/09-plugins.md) |
-| View XiaoQing's character sheets, Live2D models, and desktop or web pets | [Character design & Live2D (Chinese)](docs/character-design/README.md) · [Reference sheets (Chinese)](docs/character-design/reference/README.md) |
+| View XiaoQing's character sheets, Live2D models, and desktop or web pets | [Character design & Live2D (Chinese)](docs/character-design/README.md) · [Reference sheets (Chinese)](docs/character-design/character/README.md) |
 
 > [!WARNING]
 > Plugins run in the same process as XiaoQing and have the same system permissions. Only install plugins you trust and have reviewed. Run XiaoQing on your own computer, a trusted private network, or a private server protected by a reverse proxy.

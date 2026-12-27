@@ -14,6 +14,7 @@
 
 <p align="center">
   <a href="#目录结构">目录结构</a> ·
+  <a href="#公式角色设定资料集">公式角色设定资料集</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#模型内容与参数">模型内容与参数</a> ·
   <a href="#重新构建">重新构建</a> ·
@@ -24,58 +25,96 @@
 
 ## 概览
 
-本目录集中存放小青的[静态角色设定图册](reference/README.md)、美术源文件、脚本化原生绑定管线、Cubism 工程、四套 Cubism 5.0 运行包、Codex 桌宠精灵包、网页查看器与桌面宠物外壳。
+本目录按职责分为四层：`character/`（角色设定与资料集源码）、`live2d/`（绑定管线与多端运行源码）、`local/`（本地重资产、原稿、SDK 与构建缓存，全量 `.gitignore`）以及 `dist/`（纯发布成品）。
 
 人物经历和性格以[项目人物档案](../../core/persona.md)为准。
 
 ```mermaid
 flowchart LR
-    A["art/&lt;版本&gt;/gen + parts.json"] --> B["rig/build_parts.py"]
-    B --> C["art/&lt;版本&gt;/xiaoqing.psd"]
-    C --> D["rig/rig.py (Cubism 5.3 MCP)"]
-    D --> E["dist/models/&lt;版本&gt;.cmo3"]
+    A["local/psd/&lt;版本&gt;/gen + live2d/art-meta/&lt;版本&gt;/parts.json"] --> B["live2d/rig/build_parts.py"]
+    B --> C["local/psd/&lt;版本&gt;/xiaoqing.psd"]
+    C --> D["live2d/rig/rig.py (Cubism 5.3 MCP)"]
+    D --> E["local/cmo3/&lt;版本&gt;.cmo3"]
     D --> F["dist/models/&lt;版本&gt;/ (moc3 + physics + motions + vtube.json)"]
     F --> G["VTube Studio"]
-    F --> V["pet/build.mjs → dist/viewer/ (OBS)"]
-    F --> P["pet/build.mjs --desktop → dist/desktop-pet/ (独立桌面宠物)"]
+    F --> V["live2d/tools/build.mjs → dist/viewer/ (OBS)"]
+    F --> P["live2d/tools/build.mjs --desktop → dist/desktop-pet/ (独立桌面宠物)"]
     V --> P
-    F --> W["pet/build-widget.mjs → dist/web-pet/ (通用网页挂件)"]
-    F --> H["rig/build_codex_pet.py + pet/render_codex_rows.mjs"]
-    I["art/codex-pet/ (侧跑与跳跃 PNG)"] --> H
-    J["pet/codex-preview/ (预览页与字体)"] --> H
+    F --> W["live2d/tools/build-widget.mjs → dist/web-pet/ (通用网页挂件)"]
+    F --> H["live2d/rig/build_codex_pet.py + live2d/tools/render_codex_rows.mjs"]
+    I["live2d/art-meta/codex-pet/ (侧跑与跳跃 PNG)"] --> H
+    J["live2d/codex-preview/ + core/sdk/web_assets/fusion-pixel.woff2"] --> H
     H --> K["dist/codex-pet/ (spritesheet.webp + pet.json + index.html)"]
+    L["character/book/src/build_book.py"] --> M["dist/book/ (32 页 PDF + 离线阅读器)"]
 ```
 
 ## 目录结构
 
-| 路径 | 说明 |
-| --- | --- |
-| `reference/` | 角色设定图册（`standard/` 与 `chibi/` 各 8 页高质量 WebP 设定图、`README.md`、`PROMPTS.md`） |
-| `art/<版本>/` | 切件清单 `parts.json`（载入 PSD `xiaoqing.psd`、中性母图 `reference.png` 与切件原稿 `gen/` 体积较大，仅在本地重建时保留，不随公开仓库分发） |
-| `art/codex-pet/` | Codex 桌宠所需的 5 张无损透明 PNG 源条（`running-right-1/2.png`、`running-left-1/2.png`、`jumping.png`） |
-| `rig/` | 构建与绑定脚本（`build_parts.py`、`rig.py`、`shapes.py`、`shell.py`、`cubism.py`、`build_codex_pet.py`）、版本配置（`standard.json`、`standard-summer.json`、`chibi.json`、`chibi-summer.json`）及共用表演配置（`performance.json`）。夏装从同版美术清单的 `base` 读取基础绑定，`parts` 和 `folders` 按名称覆盖，其他字段整项覆盖 |
-| `pet/` | 桌面宠物外壳、通用网页挂件、OBS 透明网页源、本地静态服务与 Codex 桌宠渲染预览源码（`src/`、`codex-preview/`、`main.js`、`preload.js`、`menu.html`、`serve.cjs`、`start-pet.cmd`、`build.mjs`、`build-widget.mjs`、`browser.mjs`、`smoke.mjs`、`render_codex_rows.mjs`） |
-| `dist/models/` | 四套 Cubism 5.0 运行包（`standard/`、`standard-summer/`、`chibi/`、`chibi-summer/`，含 `moc3`、贴图集、物理、动作、表情、`viewer.json`、`xiaoqing.vtube.json` 及 `_vts` 变体）；本地生成的 `*.cmo3` 工程文件不随仓库分发 |
-| `dist/viewer/` | 独立 OBS 透明浏览器源部署包（含 `index.html`、`viewer.js`、`live2dcubismcore.min.js`、`shaders/`、`serve.cjs`），由 `node pet/build.mjs` 构建，不随仓库分发 |
-| `dist/desktop-pet/` | 完全自包含的 Windows 桌面宠物单目录分发包（含 `start-pet.cmd`、`electron/`、`main.js`、`preload.js`、`menu.html`、`fusion-pixel.woff2`、`serve.cjs`、`package.json`、`viewer/` 与 `models/`），由 `node pet/build.mjs --desktop` 构建，不随仓库分发 |
-| `dist/web-pet/` | 通用网页 Live2D 挂件静态部署包（含 `xiaoqing-pet.js`、`xiaoqing-pet-runtime.js`、`live2dcubismcore.min.js`、`shaders/`、`fusion-pixel.woff2`、`index.html` 与 `models/`），由 `node pet/build-widget.mjs` 构建，不随仓库分发 |
-| `dist/codex-pet/` | Codex 桌宠精灵包（`spritesheet.webp`、`pet.json`）；交互预览页 `index.html` 与 `fusion-pixel.woff2` 由 `rig/build_codex_pet.py` 从 `pet/codex-preview/` 复制进来，不随仓库分发 |
-| `vendor/` | 本地构建依赖，不随公开仓库分发（`cubism/` 存放闭源 Cubism SDK for Web，`cubism53-native-mcp/` 存放 Cubism 5.3 原生 MCP 桥接工具） |
+```text
+docs/character-design/
+├── README.md                  # 总入口
+├── character/                 # 角色设定（Git 跟踪）
+│   ├── README.md              # 静态角色设定图册说明
+│   ├── lore.md                # 人设母稿
+│   ├── prompts/               # 生图提示词档案（reference.md、book.md）
+│   ├── sheets/                # 标准版与 Q 版各 8 页 WebP 设定图
+│   └── book/                  # 《小青》资料集源码（assets/*.webp、src/）
+├── live2d/                    # 绑定与运行源码（Git 跟踪，node_modules/ 忽略）
+│   ├── package.json           # Electron / esbuild 依赖与常用脚本入口
+│   ├── configs/               # 4 套版本绑定配置 + performance.json
+│   ├── art-meta/              # 4 套 parts.json + codex-pet 5 张无损 PNG 源条
+│   ├── rig/                   # build_parts / rig / shapes / shell / cubism / build_codex_pet
+│   ├── viewer/                # OBS 查看器源码与本地静态服务 serve.cjs
+│   ├── desktop/               # Windows 桌宠外壳（main.js、preload.js、menu.html、start-pet.cmd）
+│   ├── web-widget/            # 通用网页挂件源码（widget.html、widget.ts、widget-runtime.ts）
+│   ├── codex-preview/         # Codex 桌宠预览页（构建时复用 core/sdk/web_assets/ 像素字体）
+│   └── tools/                 # build / build-widget / serve 辅助、smoke / browser / render_codex_rows / package_release
+├── local/                     # 本地重资产与缓存（全量 .gitignore）
+│   ├── psd/                   # 各版本 xiaoqing.psd、reference.png 与切件原稿 gen/
+│   ├── cmo3/                  # 4 套 Cubism 原生工程（*.cmo3）
+│   ├── raw-png/               # 设定图与书册插图的高清 PNG 原稿
+│   ├── vendor/                # 闭源 Cubism SDK for Web 与 cubism53-native-mcp
+│   ├── release/               # package_release.py 输出的分发压缩包与 PDF 副本
+│   └── work/                  # 构建与冒烟检查临时目录
+└── dist/                      # 发布成品（models/ 与 codex-pet 核心文件跟踪，其余忽略）
+    ├── models/                # 4 套 Cubism 5.0 运行包（不含 *.cmo3）
+    ├── viewer/                # OBS 透明浏览器源部署包
+    ├── desktop-pet/           # Windows 独立桌宠单目录包
+    ├── web-pet/               # 通用网页挂件静态部署包（2048px WebP 贴图）
+    ├── codex-pet/             # Codex 桌宠精灵包（spritesheet.webp、pet.json、预览页）
+    └── book/                  # 32 页 A4 印刷版 PDF 与离线阅读器
+```
+
+## 公式角色设定资料集
+
+[离线双页阅读器](dist/book/index.html) · [A4 双面印刷版 PDF](dist/book/xiaoqing-character-book.pdf) · [连续排版 HTML](dist/book/print.html)
+
+卷一共 32 页，含封面与封底。六章依次收录人物档案、形体与表演、四季衣橱、随身物与小黑、生活空间、Q 版与多媒介。桌面端从第 2–3 页开始对开，可用方向键翻页、切换单页、打开目录或点击插图放大。离线复制时请一并带上整个 `dist/book/`。打印时选择 A4 纵向、实际大小、双面长边翻转。
+
+[人设母稿](character/lore.md)区分人物档案与本卷扩展。[静态图册校准记录](character/prompts/reference.md#成书用校准图)收录 10 张设定图的测点和提示词。[本卷原画档案](character/prompts/book.md)收录 11 张新图的绘制记录与[逐页校样](character/prompts/book.md#成书验收)。
+
+Git 默认忽略 `dist/book/` 与 `local/raw-png/`。从仓库根目录运行[构建脚本](character/book/src/build_book.py)即可生成上述三个本地入口。构建使用 Python 3.10 或更新版本、Pillow、NumPy、SciPy、pypdf 和 Google Chrome。可用环境变量 `CHROME_PATH` 指定浏览器路径。
+
+```powershell
+python -B docs/character-design/character/book/src/build_book.py
+```
+
+构建优先读取 `local/raw-png/` 下的 PNG 原稿，缺少时回退到 `character/sheets/` 与 `character/book/assets/` 的同名 WebP；另读取 `dist/models/*/icon.png`、`dist/codex-pet/spritesheet.webp` 与观测站的场景、台词和里斯本明信片。阅读器保留可放大的图版，印刷副本按实际版面尺寸采样并保留矢量文字与线图；脚本检查两套图片的加载、宽高比与版面边界，再校验 PDF 的 32 页 A4 纸型和 25 MB 上限。
 
 ## 快速开始
 
 ### 桌面宠物
 
-公开仓库不包含 Live2D Cubism SDK for Web 的闭源运行库。首次克隆后需先自行下载官方 **Live2D Cubism SDK for Web**，把 SDK 的 `Core` 目录（含 `live2dcubismcore.min.js`）复制为 `vendor/cubism/core/`，再把 `CubismWebFramework/` 放到 `vendor/cubism/` 下（用 `CUBISM_VENDOR` 时，让它指向含这两个目录的根），再在 `pet/` 安装依赖并构建 Windows 桌宠：
+公开仓库不包含 Live2D Cubism SDK for Web 的闭源运行库。首次克隆后需先下载官方 **Live2D Cubism SDK for Web**，把 SDK 的 `Core` 目录（含 `live2dcubismcore.min.js`）放到 `local/vendor/cubism/core/`，`CubismWebFramework/` 放到 `local/vendor/cubism/` 下（或通过 `CUBISM_VENDOR` 指向含这两个目录的根），再在 `live2d/` 安装依赖并构建 Windows 桌宠：
 
 ```powershell
-cd pet
+cd docs/character-design/live2d
 npm install
 $env:CUBISM_VENDOR="你的\cubism-sdk\路径"
 npm run build:desktop
 ```
 
-双击 `dist/desktop-pet/start-pet.cmd` 启动桌宠，或在 `pet/` 下运行 `npm start`。`dist/desktop-pet/` 是完全自包含的单目录包（内含 `start-pet.cmd`、`electron/`、外壳脚本、`viewer/` 与 `models/`），整体复制到任意位置即可独立运行，启动脚本将运行库缓存到 `%LOCALAPPDATA%\xiaoqing-pet\`。
+双击 `dist/desktop-pet/start-pet.cmd` 启动桌宠，或在 `live2d/` 下运行 `npm start`。`dist/desktop-pet/` 是完全自包含的单目录包（内含 `start-pet.cmd`、`electron/`、外壳脚本、`viewer/`、`fusion-pixel.woff2` 与 `models/`），整体复制到任意位置即可独立运行，启动脚本将运行库缓存到 `%LOCALAPPDATA%\xiaoqing-pet\`。
 
 - **交互**：启动时正视前方，移动鼠标后视线柔和跟随，鼠标静止 4 秒后自然回正；点击头部开心，点击身体受惊害羞；透明区域自动穿透点击，移出窗口立即恢复穿透。
 - **拖拽与缩放**：按住人物拖动可移动位置（限制在屏幕工作区内），按住 `Ctrl` 滚动滚轮缩放，位置与缩放自动保存。
@@ -97,14 +136,14 @@ npm run build:desktop
 
 ### 通用网页挂件（Web Pet）
 
-`pet/build-widget.mjs` 读取 `dist/models/<版本>/` 并把 Live2D 内核与 Shadow DOM 组件（`pet/src/widget.ts`、`pet/src/widget-runtime.ts`）打包到独立的静态目录 `dist/web-pet/`（含约 31 KB 的零依赖入口 `xiaoqing-pet.js`、展开后按序懒加载的 `live2dcubismcore.min.js` 与 `xiaoqing-pet-runtime.js`、`shaders/`、像素字体 `fusion-pixel.woff2`、自动压制成 2048px WebP 贴图的 `models/<版本>/` 四套模型，以及独立在线展厅 `index.html`）。
+`live2d/tools/build-widget.mjs` 读取 `dist/models/<版本>/` 并把 Live2D 内核与 Shadow DOM 组件（`live2d/web-widget/src/widget.ts`、`widget-runtime.ts`）打包到独立的静态目录 `dist/web-pet/`（含零依赖入口 `xiaoqing-pet.js`、按需懒加载的 `live2dcubismcore.min.js` 与 `xiaoqing-pet-runtime.js`、`shaders/`、从 `core/sdk/web_assets/` 复用的像素字体 `fusion-pixel.woff2`、自动压制成 2048px WebP 贴图的 `models/<版本>/` 四套模型，以及独立在线展厅 `index.html`）。
 
 ```powershell
 # 在 docs/character-design/ 下构建部署包（依赖 CUBISM_VENDOR 与 Python Pillow）
-node pet/build-widget.mjs
+node live2d/tools/build-widget.mjs
 ```
 
-将 `dist/web-pet/` 部署到任意静态目录（例如独立路径 `/xiaoqing-pet/`）后，任意网页（原生 HTML、Astro、VitePress、SPA 等）只需一行即可挂载：
+将 `dist/web-pet/` 部署到任意静态目录（例如独立路径 `/xiaoqing-pet/`）后，任意网页只需一行即可挂载：
 
 ```html
 <script src="https://你的域名/xiaoqing-pet/xiaoqing-pet.js" data-edition="chibi" defer></script>
@@ -117,15 +156,15 @@ node pet/build-widget.mjs
 
 ### Codex 桌宠
 
-`dist/codex-pet/` 包含 `spritesheet.webp`（`1536 × 1872` 透明 8×9 无损图集，单格 `192 × 208`，正面 6 行由 `dist/models/chibi` 4× Live2D 渲染，左右侧跑与跳跃由 `art/codex-pet/` 无损透明 PNG 提取，共 57 帧）与 `pet.json`；运行 `rig/build_codex_pet.py` 后，目录里还有独立交互预览页 `index.html`（源码位于 `pet/codex-preview/`）。直接用浏览器打开 `dist/codex-pet/index.html`（或通过 `node pet/serve.cjs` / `node dist/viewer/serve.cjs` 访问）即可体验悬停跳跃、左右拖拽奔跑、四档背景切换与逐帧检视；部署到 Codex 时将 `spritesheet.webp` 与 `pet.json` 复制到 `~/.codex/pets/<pet-id>/` 即可启用。
+`dist/codex-pet/` 包含 `spritesheet.webp`（`1536 × 1872` 透明 8×9 无损图集，单格 `192 × 208`，正面 6 行由 `dist/models/chibi` 4× Live2D 渲染，左右侧跑与跳跃由 `live2d/art-meta/codex-pet/` 无损透明 PNG 提取，共 57 帧）与 `pet.json`；运行 `live2d/rig/build_codex_pet.py` 会从 `live2d/codex-preview/` 与 `core/sdk/web_assets/fusion-pixel.woff2` 一并复制独立交互预览页 `index.html` 与字体。直接打开 `dist/codex-pet/index.html`（或通过 `node live2d/viewer/serve.cjs` 访问）即可体验悬停跳跃、左右拖拽奔跑、四档背景切换与逐帧检视；部署到 Codex 时将 `spritesheet.webp` 与 `pet.json` 复制到 `~/.codex/pets/<pet-id>/` 即可启用。
 
 ### OBS 浏览器源
 
-构建 `dist/viewer/` 后，启动本地静态服务并打印半身与全身地址（附带的 Codex 与网页挂件预览地址无需额外配置）：
+构建 `dist/viewer/` 后，启动本地静态服务并打印半身与全身地址（同时附带 Codex 预览、网页挂件与设定资料集地址）：
 
 ```powershell
 # 运行源码目录或产物包内的服务脚本均可
-node pet/serve.cjs
+node live2d/viewer/serve.cjs
 node dist/viewer/serve.cjs
 ```
 
@@ -153,31 +192,37 @@ node dist/viewer/serve.cjs
 | `ParamForearmL`、`ParamForearmR` | 前臂绕肘关节转动（度），随转角自动换件 |
 | `ParamHandL`、`ParamHandPose` | 左手绕腕摆动与挥手 / 指点手型切换 |
 | `ParamPoseRead`、`ParamReadOpen`、`ParamReadLift` | 看书姿态切换、笔记与双手连续开合及上下抬放 |
-| `ParamBookReach` | 笔记本从裙后滑出至腰侧交接位与收回 |
+| `ParamBookReach` | 笔记本从裙后滑出至腰侧交接位并收回 |
 | `ParamAhoge`、`ParamAhogeMood`、`ParamTuft`、`ParamEarring`、`ParamBowSway`、`ParamSkirt` | 物理驱动的呆毛、侧束发、星形耳坠、领结与裙摆摇动，以及随情绪竖起或下垂的呆毛高度 |
 
 ## 重新构建
 
-重建工程与运行包需要运行中的 **Cubism Editor 5.3**、**cubism53-native-mcp**（默认读取 `vendor/cubism53-native-mcp/`，可通过 `CUBISM53_MCP_DIR` 与 `CUBISM53_JDK_HOME` 覆写路径）与 **Node.js**。以下命令均在 `docs/character-design/` 下运行：
+重建工程与运行包需要运行中的 **Cubism Editor 5.3**、**cubism53-native-mcp**（默认读取 `local/vendor/cubism53-native-mcp/`，可通过 `CUBISM53_MCP_DIR` 与 `CUBISM53_JDK_HOME` 覆写路径）与 **Node.js**。以下命令均在 `docs/character-design/` 下运行：
 
 ```powershell
-# 1. 重建载入 PSD（修改 art/<版本>/parts.json 或 gen/ 后运行）
-python rig/build_parts.py standard
+# 1. 重建载入 PSD（修改 live2d/art-meta/<版本>/parts.json 或 local/psd/<版本>/gen/ 后运行）
+python live2d/rig/build_parts.py standard
 
 # 2. 原生构建 Cubism 工程并导出运行包（支持 standard / standard-summer / chibi / chibi-summer）
-<mcp-python> -X utf8 rig/rig.py standard
+<mcp-python> -X utf8 live2d/rig/rig.py standard
 
-# 3. 构建查看器与 Windows 桌宠；单独构建 OBS 查看器可运行 node pet/build.mjs
-node pet/build.mjs --desktop
+# 3. 构建查看器与 Windows 桌宠；单独构建 OBS 查看器可运行 node live2d/tools/build.mjs
+node live2d/tools/build.mjs --desktop
 
 # 4. 重建通用网页 Live2D 挂件部署包（输出到 dist/web-pet/，依赖 CUBISM_VENDOR 与 Pillow，可用 PYTHON 指定解释器）
-node pet/build-widget.mjs
+node live2d/tools/build-widget.mjs
 
-# 5. 重建 Codex 桌宠精灵包（依赖 dist/models/chibi、art/codex-pet、pet/codex-preview 与 Chrome）
-python rig/build_codex_pet.py
+# 5. 重建 Codex 桌宠精灵包（依赖 dist/models/chibi、live2d/art-meta/codex-pet、live2d/codex-preview 与 Chrome）
+python live2d/rig/build_codex_pet.py
 
-# 6. 运行冒烟检查
-node pet/smoke.mjs dist/models/standard/xiaoqing.model3.json work/smoke-standard
+# 6. 重建 32 页设定资料集（输出到 dist/book/）
+python -B character/book/src/build_book.py
+
+# 7. 运行冒烟检查（省略第二参数时输出到 local/work/smoke-<版本>）
+node live2d/tools/smoke.mjs dist/models/standard/xiaoqing.model3.json
+
+# 8. 打包发布压缩包与 PDF 到 local/release/（用于上传 Release 或离线分发）
+python live2d/tools/package_release.py
 ```
 
 冒烟检查优先使用 Chrome 的硬件加速。Codex 桌宠精灵图导出固定使用 SwiftShader，以保持各机器使用相同的渲染后端。
