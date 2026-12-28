@@ -23,10 +23,11 @@ def message(local_id: int, **fields: Any) -> dict[str, Any]:
         "type"     : 1,
         "sender"   : "guest",
         "mine"     : False,
+        "mentioned": False,
         "text"     : '下周的"文献讨论会"改期',
-        "source"   : "",
         "quote"    : "",
-        "revoke"   : "",
+        "quote_id" : "",
+        "revoke"   : False,
         **fields,
     }
 

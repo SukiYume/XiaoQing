@@ -4,6 +4,7 @@ from contextlib import closing
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -28,7 +29,7 @@ async def test_sync_resume(tmp_path: Path) -> None:
                 await sync(local, secrets.token_hex(), port)
             assert error.value.status == 401
 
-            local.ingest({"kind": "contact", "chat": str(i), "name": "同事"} for i in range(205))
+            local.ingest({"kind": "contact", "chat": str(i), "name": "同事"} for i in range(2005))
             # 远端已提交，本机在接收确认前掉线。
             async with (
                 ClientSession() as client,
@@ -50,10 +51,12 @@ async def test_sync_resume(tmp_path: Path) -> None:
             async with asyncio.timeout(3):
                 while remote.cursor() != local.cursor():
                     await asyncio.sleep(0.01)
-                local.ingest([{"kind": "session", "chat": "room", "name": "日程"}])
+                local.finish_import()
+                local.ingest([{"kind": "contact", "chat": "room", "name": "日程"}])
                 while remote.cursor() != local.cursor():
                     await asyncio.sleep(0.01)
-            assert local.batch(0, 300) == remote.batch(0, 300)
+            assert local.batch(0, 3000) == remote.batch(0, 3000)
+            assert (runner.app[LINK].total, runner.app[LINK].imported) == local.progress()
         finally:
             await runner.cleanup()
         with pytest.raises(ConnectionError):
@@ -68,7 +71,16 @@ def _ssh(returncode: int | None, output: bytes) -> SimpleNamespace:
     return SimpleNamespace(process=process, terminate=AsyncMock())
 
 
-async def test_rejected_batch_reports_reason(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("packet", "reason"),
+    [
+        ({"rows": [{"kind": "contact", "seq": 5, "chat": "1", "name": "甲"}]}, "缺少序号 1"),
+        ({"folders": "project"}, "目录列表无效"),
+    ],
+)
+async def test_rejected_packet_reports_reason(
+    tmp_path: Path, packet: dict[str, Any], reason: str
+) -> None:
     token = secrets.token_hex()
     with closing(Mirror(tmp_path / "remote.db")) as remote:
         runner = await start_server(remote, token, 0)
@@ -81,11 +93,9 @@ async def test_rejected_batch_reports_reason(tmp_path: Path) -> None:
                 ) as ws,
             ):
                 await ws.receive_json()
-                await ws.send_json(
-                    {"rows": [{"kind": "contact", "seq": 5, "chat": "1", "name": "甲"}]}
-                )
+                await ws.send_json(packet)
                 closed = await ws.receive(timeout=2)
-                assert closed.type == WSMsgType.CLOSE and "缺少序号 1" in str(closed.extra)
+                assert closed.type == WSMsgType.CLOSE and reason in str(closed.extra)
         finally:
             await runner.cleanup()
 
@@ -149,6 +159,7 @@ async def test_duplex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
                 local.ingest([{"kind": "contact", "chat": "1", "name": "甲"}])
                 while remote.cursor() != 1:
                     await asyncio.sleep(0.01)
+                assert link.folders[0] == tmp_path.name
                 assert await link.run(job) == result
                 worker.assert_awaited_once_with(job, [tmp_path], Path("data/wechat_staging"))
 

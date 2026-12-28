@@ -17,8 +17,8 @@
     {
       "name": "wx",
       "triggers": ["wx"],
-      "help": "检索微信消息、查看秘书状态",
-      "usage": "/wx <search|recent|status|run|drop>",
+      "help": "查看微信会话和草稿，设置分诊档位",
+      "usage": "/wx <recent|search|drafts|chats|tier|status|run|drop|help>",
       "permission": "bot_admin",
       "contexts": ["private"],
       "list_in_agent": true,
@@ -27,29 +27,49 @@
       "invalid_examples": ["/wx unknown"],
       "subcommands": [
         {
-          "name": "search", "help": "按正文关键词搜索微信消息", "usage": "/wx search <关键词>",
+          "name": "recent", "help": "列出最近活跃的会话，或查看一个会话最近的对话", "usage": "/wx recent [会话]",
           "effect": "read",
-          "examples": ["/wx search 讨论会"], "invalid_examples": ["/wx search"]
+          "examples": ["/wx recent", "/wx recent 工作组"], "invalid_examples": ["/wx recentx"]
         },
         {
-          "name": "recent", "help": "查看最近的微信消息", "usage": "/wx recent",
+          "name": "search", "help": "按正文关键词搜索微信消息，可以限定会话", "usage": "/wx search <关键词> [@会话]",
+          "effect": "read",
+          "examples": ["/wx search 讨论会", "/wx search 讨论会 @工作组"], "invalid_examples": ["/wx search"]
+        },
+        {
+          "name": "drafts", "aliases": ["pending"], "help": "列出没办完的草稿和待批准的修改", "usage": "/wx drafts",
           "effect": "read", "match": "exact",
-          "examples": ["/wx recent"], "invalid_examples": ["/wx recent extra"]
+          "examples": ["/wx drafts", "/wx pending"], "invalid_examples": ["/wx drafts extra"]
         },
         {
-          "name": "status", "help": "查看同步和草稿状态", "usage": "/wx status",
+          "name": "chats", "help": "查看最近的会话和各自的分诊档位", "usage": "/wx chats",
+          "effect": "read", "match": "exact",
+          "examples": ["/wx chats"], "invalid_examples": ["/wx chats extra"]
+        },
+        {
+          "name": "tier", "help": "设置一个会话的分诊档位：全部、只看点名或静音", "usage": "/wx tier <会话> <all|mention|mute>",
+          "effect": "write",
+          "examples": ["/wx tier 工作组 all"], "invalid_examples": ["/wx tier 工作组"]
+        },
+        {
+          "name": "status", "help": "查看同步进度和草稿数量", "usage": "/wx status",
           "effect": "read", "match": "exact",
           "examples": ["/wx status"], "invalid_examples": ["/wx status extra"]
         },
         {
-          "name": "run", "help": "机主确认在本机修改项目", "usage": "/wx run <task_id>",
+          "name": "run", "help": "机主确认在本机修改项目", "usage": "/wx run <编号>",
           "effect": "execute",
           "examples": ["/wx run 12"], "invalid_examples": ["/wx run"]
         },
         {
-          "name": "drop", "help": "忽略一份待处理草稿", "usage": "/wx drop <id>",
+          "name": "drop", "help": "忽略一份待处理草稿", "usage": "/wx drop <编号>",
           "effect": "write",
           "examples": ["/wx drop 15"], "invalid_examples": ["/wx drop"]
+        },
+        {
+          "name": "help", "aliases": ["帮助", "?"], "help": "显示微信秘书命令和档位说明", "usage": "/wx help",
+          "effect": "read", "match": "exact",
+          "examples": ["/wx help"], "invalid_examples": ["/wx help extra"]
         }
       ]
     }

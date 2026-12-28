@@ -13,12 +13,13 @@ from aiohttp import ClientSession, ClientTimeout, ClientWebSocketResponse, WSMsg
 from core.shared.log import LogEvent
 
 from .mirror import Mirror
-from .worker import execute
+from .worker import execute, folders
 
 log = logging.getLogger(__name__)
 
 PORT        = 12008
 MAX_MESSAGE = 8 * 1024 * 1024
+BATCH_ROWS  = 2000  # 一批最多同步多少条，合起来超过 MAX_MESSAGE 时减半重试
 JOB_TIMEOUT = 300
 
 
@@ -28,6 +29,11 @@ class Link:
         self.auth                                               = f"Bearer {token}".encode()
         self.ws: web.WebSocketResponse | None                   = None
         self.pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        # 本机最近一次报来的状态：镜像里共有多少条，历史是否导入完，哪些目录可以交办任务。
+        # 每次连上以后，本机报来进度之前 total 是 None。
+        self.total: int | None  = None
+        self.imported           = False
+        self.folders: list[str] = []
 
     @property
     def online(self) -> bool:
@@ -61,7 +67,7 @@ class Link:
             raise web.HTTPConflict()
 
         ws = web.WebSocketResponse(heartbeat=15, max_msg_size=MAX_MESSAGE)
-        self.ws = ws
+        self.ws, self.total = ws, None
         try:
             await ws.prepare(request)
             await ws.send_json({"cursor": self.mirror.cursor()})
@@ -78,10 +84,18 @@ class Link:
                         if reply is not None and not reply.done():
                             reply.set_result(result)
                         continue
+                    if "folders" in packet:
+                        if not isinstance(packet["folders"], list):
+                            raise ValueError("目录列表无效")
+                        self.folders = [str(name) for name in packet["folders"]]
+                        continue
+                    if "total" in packet:
+                        self.total, self.imported = int(packet["total"]), bool(packet["imported"])
+                        continue
                     rows = packet["rows"]
-                    if not isinstance(rows, list) or len(rows) > 200:
+                    if not isinstance(rows, list) or len(rows) > BATCH_ROWS:
                         raise ValueError("镜像批次无效")
-                    self.mirror.receive(rows)
+                    await asyncio.to_thread(self.mirror.receive, rows)
                 except (KeyError, TypeError, ValueError, sqlite3.Error) as error:
                     log.warning(LogEvent("sync.rejected", error=error))
                     # 原因随关闭帧交给本机节点写进日志，关闭帧里最多放 123 字节。
@@ -153,7 +167,7 @@ async def _work(
 
 
 async def _upload(ws: ClientWebSocketResponse, mirror: Mirror, cursor: int) -> int | None:
-    rows = mirror.batch(cursor)
+    rows = mirror.batch(cursor, BATCH_ROWS)
     while rows:
         payload = json.dumps({"rows": rows}, ensure_ascii=False)
         if len(payload.encode()) < MAX_MESSAGE:
@@ -166,7 +180,14 @@ async def _upload(ws: ClientWebSocketResponse, mirror: Mirror, cursor: int) -> i
     return None
 
 
-async def sync(mirror: Mirror, token: str, port: int = PORT, *, roots: Sequence[Path] = ()) -> None:
+async def sync(
+    mirror: Mirror,
+    token: str,
+    port: int = PORT,
+    *,
+    roots: Sequence[Path] = (),
+    via: str              = "",
+) -> None:
     url     = f"ws://127.0.0.1:{port}/sync"
     headers = {"Authorization": f"Bearer {token}"}
     async with (
@@ -175,7 +196,9 @@ async def sync(mirror: Mirror, token: str, port: int = PORT, *, roots: Sequence[
     ):
         cursor                              = -1
         expected                            = None
+        reported                            = None
         jobs: dict[str, asyncio.Task[None]] = {}
+        await ws.send_json({"folders": folders(roots)})
         try:
             while True:
                 # 心跳、游标和协办共用一个接收点，任务执行期间仍可同步镜像。
@@ -204,12 +227,20 @@ async def sync(mirror: Mirror, token: str, port: int = PORT, *, roots: Sequence[
                             jobs[task_id] = asyncio.create_task(_work(ws, mirror, job, roots))
                         continue
                     if cursor < 0:
-                        log.info("已连上远端，从第 %s 条之后续传", packet.get("cursor"))
+                        log.info(
+                            "%s已连上远端，从第 %s 条之后续传",
+                            f"经 {via} " if via else "",
+                            packet.get("cursor"),
+                        )
                     cursor = packet.get("cursor", -1)
                     if not isinstance(cursor, int) or not 0 <= cursor <= mirror.cursor():
                         raise ValueError("微信镜像游标无效")
                     if expected and cursor != expected:
                         raise ValueError("微信镜像游标不一致")
+                if (progress := mirror.progress()) != reported:
+                    reported = progress
+                    total, imported = progress
+                    await ws.send_json({"total": total, "imported": imported})
                 expected = await _upload(ws, mirror, cursor)
         finally:
             for task in jobs.values():

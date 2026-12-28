@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from plugins.wechat_secretary import worker
-from plugins.wechat_secretary.worker import execute
+from plugins.wechat_secretary.worker import execute, folders
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
 
 _FAKE = r"""
@@ -216,3 +216,14 @@ def test_cancel_stops_children(codex: Path, notes: Path) -> None:
         assert not (codex / "leaked").exists()
 
     run_with_subprocess_loop(scenario)
+
+
+def test_folders_lists_safe_names_only(tmp_path: Path) -> None:
+    root = tmp_path / "desk"
+    for name in ("project", "notes", ".git", "data", "config", "my-secrets"):
+        (root / name).mkdir(parents=True)
+    (root / "readme.md").write_text("", encoding="utf-8")
+    assert folders([root]) == ["desk", "desk/notes", "desk/project"]
+    # 读不到的根目录不影响其余目录。
+    assert folders([tmp_path / "gone", root])[:2] == ["gone", "desk"]
+    assert folders([]) == []

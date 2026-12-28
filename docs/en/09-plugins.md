@@ -171,13 +171,18 @@ The WeChat databases are on a Windows computer, so that computer runs a separate
 
 | Command | Result |
 |---|---|
-| `/wx status` | Shows whether the computer is connected and how many drafts are waiting |
-| `/wx recent`, `/wx search <keyword>` | Shows recent WeChat messages, or searches their text |
+| `/wx recent [chat]` | Lists recently active chats, or shows the latest messages of one chat |
+| `/wx search <keyword> [@chat]` | Searches message text |
+| `/wx drafts` | Lists unfinished drafts and their IDs |
+| `/wx chats`, `/wx tier <chat> <all\|mention\|mute>` | Shows and sets which chats are checked for work |
+| `/wx status` | Shows whether the computer is connected, how far the sync has got, and how many drafts are waiting |
 | `/wx run <ID>` | Approves the change described in a draft. Codex on the computer carries it out |
 | `/wx drop <ID>` | Ignores a draft |
+| `/wx help` | Shows all commands and explains the `all`, `mention` and `mute` settings |
 
 - Read-only tasks, such as looking something up or writing a draft, go to Codex on the computer automatically. Tasks that change files wait for the owner's approval. Each task runs once. After a timeout or a lost connection, the owner is asked to check the result, and the task is not repeated.
-- When the owner replies in WeChat, the drafts for that chat are cancelled. When a sender recalls a message, the owner is asked to review anything already recorded in Pendo.
+- By default, every private message is checked. In groups, only messages that mention the owner or everyone, or that quote the owner, are checked. Official and system accounts are only archived. Messages sent in quick succession share one card.
+- A draft is cancelled when the owner replies in that private chat, or quotes the message in the group. When a sender recalls a message, the owner is asked to review anything already recorded in Pendo.
 
 > [!WARNING]
 > Both sides store the messages as plain text. The Codex read-only sandbox does not limit what Codex can read, so choose the directories it may work in as described in the [README (Chinese)](../../plugins/wechat_secretary/README.md#本机文件任务的边界).

@@ -33,6 +33,7 @@ pytestmark = pytest.mark.integration
 OWNER   = 12345
 TOKEN   = "sync-token"
 TIMEOUT = 0.4  # 秒，代替 Core 默认的 60 秒回调时限
+LATER   = 4_000_000_000  # 晚于镜像第一次启动的发送时间
 SLOT    = {"start": "2030-01-01T10:00", "end": "2030-01-01T11:00"}
 EVENT   = {"action": "event", "assigned": True, "summary": "约会", "title": "项目讨论", **SLOT}
 REVIEW  = {"confirmed": True, "reply": "收到，我先看一下安排。"}
@@ -62,10 +63,14 @@ class Office:
         self.sent.append(action)
         return True
 
-    async def load(self) -> None:
+    async def load(self, monkeypatch: pytest.MonkeyPatch | None = None) -> None:
         for name in ("pendo", "xiaoqing_memory", "wechat_secretary"):
             await load_shipped_plugin(self.app, name)
         self.plugin = self.app.plugin_manager.get("wechat_secretary")
+        if monkeypatch is not None:
+            monkeypatch.setattr(
+                sys.modules["plugins.wechat_secretary.secretary"], "QUIET_SECONDS", 0
+            )
 
     async def connect(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # 装载的是临时目录里的插件副本，本机一侧用同一份代码。
@@ -73,11 +78,14 @@ class Office:
         monkeypatch.setattr(transport, "execute", self.execute)
         self.local = transport.Mirror(self.root / "local.sqlite3")
         self.local.finish_import()
-        port      = self.plugin.state["runner"].addresses[0][1]
-        self.node = asyncio.create_task(transport.sync(self.local, TOKEN, port))
+        desk = self.root / "desk"
+        (desk / "project").mkdir(parents=True)
+        (desk / ".ssh").mkdir()
+        port = self.plugin.state["runner"].addresses[0][1]
+        self.node = asyncio.create_task(transport.sync(self.local, TOKEN, port, roots=[desk]))
 
     async def receive(self, local_id: int, **fields: Any) -> None:
-        self.local.ingest([message(local_id, **fields)])
+        self.local.ingest([message(local_id, **{"time": LATER, **fields})])
         await wait_until(lambda: self.plugin.state["mirror"].cursor() == self.local.cursor())
 
     async def ticks(self, condition: Callable[[], bool]) -> None:
@@ -131,7 +139,7 @@ async def office(temp_app_root: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncI
 async def test_message_becomes_event_and_card(
     office: Office, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await office.load()
+    await office.load(monkeypatch)
     assert "离线" in await office.type("/wx status")
     await office.connect(monkeypatch)
     office.answers = [EVENT, REVIEW, {**EVENT, "title": "另一场"}, REVIEW]
@@ -147,13 +155,20 @@ async def test_message_becomes_event_and_card(
     assert "时间冲突" in office.cards[1] and "项目讨论" in office.cards[1]
 
     assert "已连接" in (status := await office.type("/wx status")) and "待处理草稿 2" in status
+    assert "已同步 2 / 2 条，已追平" in status
+    assert office.plugin.state["secretary"].link.folders == ["desk", "desk/project"]
     assert "明天十点项目讨论" in await office.type("/wx search 项目")
     assert "明天十点另一场" in await office.type("/wx recent")
+    assert "明天十点另一场" not in await office.type("/wx recent room")
+    assert "#1" in (drafts := await office.type("/wx pending")) and "#2" in drafts
     assert "仅限机主" in await office.type("/wx status", 67890)
     assert "已连接" not in await office.type("/wx status", 555)
     # agent 代发的命令可以查询，不能忽略或批准。
     assert "已连接" in await say(office.app, "/wx status", OWNER)
     assert "直接" in await say(office.app, "/wx drop 1", OWNER)
+    assert "直接" in await say(office.app, "/wx tier other mute", OWNER)
+    assert "改为 mute" in await office.type("/wx tier other mute")
+    assert "[mute] other" in await say(office.app, "/wx chats", OWNER)
     assert "已忽略" in await office.type("/wx drop 1")
 
 
@@ -165,7 +180,7 @@ async def test_local_jobs_outlive_callback_timeout(
         return {"text": f"{job['kind']} 完成"}
 
     office.execute.side_effect = slow
-    await office.load()
+    await office.load(monkeypatch)
     await office.connect(monkeypatch)
     office.answers = [_job("prepare"), REVIEW, EVENT, REVIEW, _job("modify"), REVIEW]
     await office.receive(1)
@@ -177,9 +192,8 @@ async def test_local_jobs_outlive_callback_timeout(
 
     await office.receive(3, chat="third")
     await office.ticks(lambda: len(office.sent) == 3)
-    seq   = office.local.cursor()
-    reply = await office.type(f"/wx run {seq}")
-    assert "已交给本机" in reply and "没有可批准" in await office.type(f"/wx run {seq}")
+    assert "已交给本机" in await office.type("/wx run 3")
+    assert "没有可批准" in await office.type("/wx run 3")
     await office.ticks(lambda: len(office.sent) == 4)
     assert "modify 完成" in office.cards[3] and office.execute.await_count == 2
 
@@ -197,7 +211,7 @@ async def test_unload_cancels_local_job_and_reload_reports_it(
         raise AssertionError
 
     office.execute.side_effect = endless
-    await office.load()
+    await office.load(monkeypatch)
     await office.connect(monkeypatch)
     office.answers = [_job("prepare"), REVIEW]
     await office.receive(1)

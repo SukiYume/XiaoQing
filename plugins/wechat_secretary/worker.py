@@ -73,6 +73,24 @@ def usable_root(path: Path) -> bool:
         return False
 
 
+def folders(roots: Sequence[Path]) -> list[str]:
+    """可以交办任务的目录，写成“根目录名”和“根目录名/一级目录名”，和 ``_target`` 接受的路径一致。"""
+
+    names = []
+    for root in roots:
+        names.append(root.name)
+        try:
+            names += sorted(
+                f"{root.name}/{child.name}"
+                for child in root.iterdir()
+                if _allowed(child.name) and _safe(child) and child.is_dir()
+            )
+        except OSError as error:
+            # 目录暂时读不了时只报根目录名，消息照常同步。
+            log.warning("读取白名单目录 %s 失败：%s", root.name, error)
+    return names
+
+
 def _target(raw: str, roots: Sequence[Path]) -> Path:
     path = Path(raw.replace("\\", "/"))
     if not raw or path.anchor or ":" in raw or not all(_allowed(part) for part in path.parts):

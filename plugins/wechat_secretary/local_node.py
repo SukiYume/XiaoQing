@@ -28,12 +28,17 @@ from .worker import usable_root
 
 
 def _read(
-    root: Path, key: bytes | Mapping[str, bytes], owner: str, path: Path, stop: threading.Event
+    root: Path,
+    key: bytes | Mapping[str, bytes],
+    owner: str,
+    history_days: int,
+    path: Path,
+    stop: threading.Event,
 ) -> None:
     cache = path.parent / "cache"
     cache.mkdir(parents=True, exist_ok=True)
-    with closing(Mirror(path)) as mirror:
-        reader = Reader(root, key, owner, cache, mirror)
+    with closing(Mirror(path, searchable=False)) as mirror:
+        reader = Reader(root, key, owner, cache, mirror, history_days)
         while not stop.is_set():
             try:
                 reader.poll()
@@ -81,6 +86,7 @@ async def _tunnel(mirror: Mirror, host: str, token: str, roots: list[Path]) -> N
             ssh_bin,
             "-N",
             "-T",
+            "-C",
             "-L",
             f"127.0.0.1:{port}:127.0.0.1:{PORT}",
             "-oBatchMode=yes",
@@ -101,7 +107,7 @@ async def _tunnel(mirror: Mirror, host: str, token: str, roots: list[Path]) -> N
             if tree.process.returncode is not None:
                 break
             try:
-                await sync(mirror, token, port, roots=roots)
+                await sync(mirror, token, port, roots=roots, via=host)
                 return
             except ClientConnectorError:
                 await asyncio.sleep(0.2)
@@ -127,16 +133,19 @@ async def _run(
     root: Path,
     key: bytes | Mapping[str, bytes],
     owner: str,
+    history_days: int,
     hosts: list[str],
     token: str,
     roots: list[Path],
 ) -> None:
     path = Path("data/wechat_secretary/wechat_mirror.sqlite3")
     stop = threading.Event()
-    with closing(Mirror(path)) as mirror:
+    with closing(Mirror(path, searchable=False)) as mirror:
         try:
             async with asyncio.TaskGroup() as jobs:
-                jobs.create_task(asyncio.to_thread(_read, root, key, owner, path, stop))
+                jobs.create_task(
+                    asyncio.to_thread(_read, root, key, owner, history_days, path, stop)
+                )
                 jobs.create_task(_connect(mirror, hosts, token, roots))
         finally:
             stop.set()
@@ -202,6 +211,7 @@ def main() -> None:
     owner = options.get("self_wxid", "")
     hosts = options.get("ssh_hosts", [])
     token = options.get("token", "")
+    days  = options.get("history_days", 0)
     if not verify:
         if (
             not isinstance(hosts, list)
@@ -211,6 +221,8 @@ def main() -> None:
             parser.error("请将 ssh_hosts 设为可用的 SSH 别名列表")
         if not owner or not token.strip():
             parser.error("请配置 self_wxid 和 token")
+        if type(days) is not int or days < 0:
+            parser.error("history_days 须为不小于 0 的整数，0 表示导入全部历史")
     failed = []
     for path in files:
         db_key = key_for_db(root, path, key)
@@ -237,7 +249,7 @@ def main() -> None:
         )
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
-        asyncio.run(_run(root, key, owner, hosts, token, [Path(p) for p in allowed]))
+        asyncio.run(_run(root, key, owner, days, hosts, token, [Path(p) for p in allowed]))
     except KeyboardInterrupt:
         pass
 
