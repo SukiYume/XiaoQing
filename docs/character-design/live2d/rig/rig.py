@@ -405,8 +405,8 @@ class Rig:
 
         if 'box' not in d:
             x0, y0, x1, y1 = self.extent(d['name'])
-            pad            = MARGIN * np.array([x1 - x0, y1 - y0])
-            d['box']       = np.array([x0 - pad[0], y0 - pad[1], x1 + pad[0], y1 + pad[1]])
+            pad      = MARGIN * np.array([x1 - x0, y1 - y0])
+            d['box'] = np.array([x0 - pad[0], y0 - pad[1], x1 + pad[0], y1 + pad[1]])
 
         return d['box']
 
@@ -437,8 +437,8 @@ class Rig:
         stack = list(meshes)[::-1]
         (self.work / 'textures').mkdir(parents=True)
         for name, part in self.parts.items():
-            part['guid']                  = meshes[name]
-            texture                       = self.work / 'textures' / f'{name}.png'
+            part['guid'] = meshes[name]
+            texture      = self.work / 'textures' / f'{name}.png'
             exported                      = await call('export_mesh_texture', document_uid=self.doc, object_guid=part['guid'], path=str(texture))
             part['alpha'], part['origin'] = np.asarray(Image.open(texture))[..., 3], exported['image_to_source'][2::3]
             positions, indices            = shapes.grid_mesh(part['alpha'], part['origin'], self.data['mesh'].get(name, self.data['mesh']['default']))

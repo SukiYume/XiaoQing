@@ -140,8 +140,8 @@ def book_tables():
     palette = ''
     key     = ''
     for name, hexcode, material in COLOURS:
-        rgb      = ' '.join(str(v) for v in bytes.fromhex(hexcode))
-        chip     = f'<span style="background:#{hexcode}"></span>'
+        rgb  = ' '.join(str(v) for v in bytes.fromhex(hexcode))
+        chip = f'<span style="background:#{hexcode}"></span>'
         palette += f'<div>{chip}<b>{name}</b>　{material}<code>#{hexcode}<br>{rgb}</code></div>'
         key     += chip
 

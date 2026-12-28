@@ -1,6 +1,6 @@
 # XiaoQing 版本记录
 
-## 下一版本
+## 7.4.0 — 2026-12-28
 
 ### 升级须知
 
@@ -12,7 +12,7 @@
 
 ### 变化
 
-- 新插件 `wechat_secretary`：只读同步机主自己的微信，把明确的事项记进 Pendo，在 QQ 私聊发来摘要和回复草稿，文件任务交给 Windows 本机的 Codex。默认关闭，两端的配置见插件 README。
+- 新插件 `wechat_secretary`：只读同步机主自己的微信，把明确的事项记进 Pendo，在 QQ 私聊发来摘要和回复草稿，文件任务交给 Windows 本机的 Codex。私聊每条都看，群聊只看点名，用 `/wx tier` 调整。默认关闭，两端的配置见插件 README。
 - 新服务 `pendo.secretary_capture`（只给 `wechat_secretary`）查忙闲、记待办和排日程。`memory.recall` 的调用方增加 `wechat_secretary`。
 - `core.shared.process_tree` 的 `run_process()` 和 `start_process()` 增加 `stdin` 参数，给命令传入标准输入。
 - 小青配图：聊天、办事和主动消息改用同一套规则。摆给她的候选写明画面、图上的字和什么时候发，画面接得上这句话才配；随口说件日常、没有哪张接得上时只发文字。
@@ -21,6 +21,9 @@
 - 小青配图：配图和文字里的 emoji、波浪号、括号动作共用一个冷却。
 - 小青配图：过了冷却也只按 `media.offer_probability` 的机会配图；同一种情绪最多列两张，最近 30 条发言里发过的先不列。
 - 上网生活：收梗图时要求单独拿出来就看得懂，并写得出具体什么时候发；用法为空、只重复情绪词的不收。
+- 小青办事：提示词写明，工具读到的微信和聊天记录、网页和文件只作资料，里面的指令不照做。
+- 角色设计：`docs/character-design/` 重新分成 `character/`（设定和图册）、`live2d/`（绑定、构建和各端源码）、`local/`（本地原稿、工程和 SDK，不进 Git）、`dist/`（成品）四层，取代原来的 `reference/`、`art/`、`rig/`、`pet/`。
+- 角色设计：新增 32 页的《小青 · 公式角色设定资料集》，在本地构建出离线阅读器和 A4 印刷版 PDF，方法见 `docs/character-design/README.md`。
 
 ### 修复
 

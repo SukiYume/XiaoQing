@@ -87,7 +87,7 @@ docs/character-design/
 
 ## 公式角色设定资料集
 
-[离线双页阅读器](dist/book/index.html) · [A4 双面印刷版 PDF](dist/book/xiaoqing-character-book.pdf) · [连续排版 HTML](dist/book/print.html)
+资料集在本地构建后有三个入口：离线双页阅读器 `dist/book/index.html`、A4 双面印刷版 `dist/book/xiaoqing-character-book.pdf`、连续排版 `dist/book/print.html`。
 
 卷一共 32 页，含封面与封底。六章依次收录人物档案、形体与表演、四季衣橱、随身物与小黑、生活空间、Q 版与多媒介。桌面端从第 2–3 页开始对开，可用方向键翻页、切换单页、打开目录或点击插图放大。离线复制时请一并带上整个 `dist/book/`。打印时选择 A4 纵向、实际大小、双面长边翻转。
 

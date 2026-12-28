@@ -236,7 +236,7 @@ await run_process(
 ) -> ProcessResult
 ```
 
-`argv` is a list with the program name and its arguments. The function does not start a shell to interpret it. `.cmd` and `.bat` files on Windows are the exception: the system always runs them through `cmd.exe`, which parses characters such as `&` and `%` in the arguments again, so keep paths and user input out of the arguments of such commands. `timeout` is in seconds. `max_capture_bytes` is the maximum number of bytes kept from standard output and standard error combined. `stdin` is the whole standard input for the command. It is written once and then closed, which suits small content such as a prompt. Without it, the command reads empty input.
+`argv` is a list with the program name and its arguments. The function does not start a shell to interpret it. `.cmd` and `.bat` files on Windows are the exception: the system always runs them through `cmd.exe`, which parses characters such as `&` and `%` in the arguments again, so keep paths and user input out of the arguments of such commands. `timeout` is in seconds. `max_capture_bytes` is the maximum number of bytes kept from standard output and standard error combined. `stdin` is the whole standard input for the command. It is written while the output is being read and then closed, and the time this takes counts towards `timeout`. Without it, the command reads empty input.
 
 ```python
 from core.shared.process_tree import run_process
@@ -269,7 +269,7 @@ await start_process(
 ) -> ProcessTree
 ```
 
-When `merge_stderr` is true, standard error goes into the standard output pipe. `stdin` works as it does in `run_process()`. In the example below, `save_output` and `use_service` are functions in your plugin:
+When `merge_stderr` is true, standard error goes into the standard output pipe. `stdin` is written in the background and then closed, so the function returns without waiting for the command to read it. In the example below, `save_output` and `use_service` are functions in your plugin:
 
 ```python
 from core.shared.process_tree import start_process

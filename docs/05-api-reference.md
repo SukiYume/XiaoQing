@@ -236,7 +236,7 @@ await run_process(
 ) -> ProcessResult
 ```
 
-`argv` 是程序名和参数的列表，函数不会另外启动 Shell 来解释它。Windows 上的 `.cmd` 和 `.bat` 例外，系统总会交给 `cmd.exe` 执行，它会重新解析参数里的 `&`、`%` 等字符，所以路径和用户输入不要放进这类命令的参数。`timeout` 的单位是秒。`max_capture_bytes` 是 stdout 与 stderr 合起来最多保留的字节数。`stdin` 是交给命令的全部标准输入，写完就关闭，适合提示词这类不大的内容；不给时命令读到空输入。
+`argv` 是程序名和参数的列表，函数不会另外启动 Shell 来解释它。Windows 上的 `.cmd` 和 `.bat` 例外，系统总会交给 `cmd.exe` 执行，它会重新解析参数里的 `&`、`%` 等字符，所以路径和用户输入不要放进这类命令的参数。`timeout` 的单位是秒。`max_capture_bytes` 是 stdout 与 stderr 合起来最多保留的字节数。`stdin` 是交给命令的全部标准输入，写入和读取输出同时进行，写完就关闭，写入的时间也算在 `timeout` 里；不给时命令读到空输入。
 
 ```python
 from core.shared.process_tree import run_process
@@ -269,7 +269,7 @@ await start_process(
 ) -> ProcessTree
 ```
 
-`merge_stderr` 为真时，stderr 并进 stdout 的管道。`stdin` 的用法和 `run_process()` 相同。下面的 `save_output` 和 `use_service` 是插件自己的函数：
+`merge_stderr` 为真时，stderr 并进 stdout 的管道。`stdin` 在后台写入，写完就关闭，函数不等命令读完就返回。下面的 `save_output` 和 `use_service` 是插件自己的函数：
 
 ```python
 from core.shared.process_tree import start_process

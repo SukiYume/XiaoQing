@@ -14,6 +14,8 @@ from core.shared.process_tree import run_process, smart_decode
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
 
 PY = sys.executable
+# 远大于管道和 asyncio 的缓冲，写的一方必须等对面来读。
+LARGE_INPUT = b"x" * (1024 * 1024)
 
 
 def _grandchild_script(marker: Path, delay: float) -> str:
@@ -56,12 +58,48 @@ def test_run_process_passes_stdin_to_the_command(tmp_path, data):
     run_with_subprocess_loop(scenario)
 
 
-def test_run_process_accepts_a_command_that_ignores_stdin(tmp_path):
+@pytest.mark.parametrize("data", [b"unread", LARGE_INPUT], ids=["small", "large"])
+def test_run_process_accepts_a_command_that_ignores_stdin(tmp_path, data):
     async def scenario() -> None:
         result = await run_process(
-            [PY, "-c", "print('done')"], cwd=tmp_path, timeout=30, stdin=b"unread"
+            [PY, "-c", "print('done')"], cwd=tmp_path, timeout=30, stdin=data
         )
         assert result.exit_code == 0 and result.stdout.strip() == "done"
+
+    run_with_subprocess_loop(scenario)
+
+
+def test_large_stdin_is_written_while_output_is_read(tmp_path):
+    # 命令读一块就写回一块：输出没人读走时它会停下来，输入也就写不完。
+    script = (
+        "import sys\n"
+        "while data := sys.stdin.buffer.read(65536):\n"
+        "    sys.stdout.buffer.write(data)\n"
+        "    sys.stdout.buffer.flush()\n"
+    )
+
+    async def scenario() -> None:
+        async with asyncio.timeout(20):
+            result = await run_process(
+                [PY, "-c", script], cwd=tmp_path, timeout=15, stdin=LARGE_INPUT
+            )
+        assert result.exit_code == 0 and result.stdout == LARGE_INPUT.decode()
+
+    run_with_subprocess_loop(scenario)
+
+
+def test_unread_stdin_does_not_outlast_the_timeout(tmp_path):
+    async def scenario() -> None:
+        started = time.monotonic()
+        async with asyncio.timeout(20):
+            result = await run_process(
+                [PY, "-c", "import time; time.sleep(60)"],
+                cwd     = tmp_path,
+                timeout = 1,
+                stdin   = LARGE_INPUT,
+            )
+        assert result.timed_out is True and result.exit_code is None
+        assert time.monotonic() - started < 5
 
     run_with_subprocess_loop(scenario)
 

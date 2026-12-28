@@ -111,12 +111,12 @@ def hair_weight(rgb):
     r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
     lum     = 0.299 * r + 0.587 * g + 0.114 * b
     sat     = np.max(rgb, axis=-1) - np.min(rgb, axis=-1)
-    rb      = r - b
-    bg      = b - g
-    w_lum   = np.clip((lum - 85.0) / 28.0, 0.0, 1.0) * np.clip((208.0 - lum) / 22.0, 0.0, 1.0)
-    w_sat   = np.clip((sat - 4.0) / 8.0, 0.0, 1.0) * np.clip((62.0 - sat) / 14.0, 0.0, 1.0)
-    w_rb    = np.clip((rb + 18.0) / 10.0, 0.0, 1.0) * np.clip((24.0 - rb) / 8.0, 0.0, 1.0)
-    w_bg    = np.clip((bg + 4.0) / 6.0, 0.0, 1.0)
+    rb    = r - b
+    bg    = b - g
+    w_lum = np.clip((lum - 85.0) / 28.0, 0.0, 1.0) * np.clip((208.0 - lum) / 22.0, 0.0, 1.0)
+    w_sat = np.clip((sat - 4.0) / 8.0, 0.0, 1.0) * np.clip((62.0 - sat) / 14.0, 0.0, 1.0)
+    w_rb  = np.clip((rb + 18.0) / 10.0, 0.0, 1.0) * np.clip((24.0 - rb) / 8.0, 0.0, 1.0)
+    w_bg  = np.clip((bg + 4.0) / 6.0, 0.0, 1.0)
 
     return w_lum * w_sat * w_rb * w_bg
 
@@ -155,13 +155,13 @@ def match_strip_hair(arr, labels, comps):
 def extract_run_strip(strip_path):
 
     arr, labels, comps = find_strip_components(strip_path, 4)
-    arr                = match_strip_hair(arr, labels, comps)
-    crowns             = [head_crown_y(labels, lbl, sl_x, sl_y) for _, lbl, sl_x, sl_y in comps]
+    arr    = match_strip_hair(arr, labels, comps)
+    crowns = [head_crown_y(labels, lbl, sl_x, sl_y) for _, lbl, sl_x, sl_y in comps]
     max_body_h         = max(sl_y.stop - cy for (_, _, _, sl_y), cy in zip(comps, crowns, strict=True))
-    max_h              = max(sl_y.stop - sl_y.start for _, _, _, sl_y in comps)
-    max_w              = max(sl_x.stop - sl_x.start for _, _, sl_x, _ in comps)
-    scale              = min(RUN_BODY_H / max_body_h, (CELL_W - 14) / max_w, (FOOT_Y - 4) / max_h)
-    max_bottom         = max(sl_y.stop for _, _, _, sl_y in comps)
+    max_h      = max(sl_y.stop - sl_y.start for _, _, _, sl_y in comps)
+    max_w      = max(sl_x.stop - sl_x.start for _, _, sl_x, _ in comps)
+    scale      = min(RUN_BODY_H / max_body_h, (CELL_W - 14) / max_w, (FOOT_Y - 4) / max_h)
+    max_bottom = max(sl_y.stop for _, _, _, sl_y in comps)
     stance_crowns      = [FOOT_Y - (sl_y.stop - cy) * scale for (_, _, _, sl_y), cy in zip(comps[:3], crowns[:3], strict=True)]
     base_crown         = float(np.median(stance_crowns))
 
@@ -185,13 +185,13 @@ def extract_run_strip(strip_path):
 def extract_jump_strip(strip_path):
 
     arr, labels, comps = find_strip_components(strip_path, 5)
-    arr                = match_strip_hair(arr, labels, comps)
-    stand_y0           = comps[-1][3].start
-    stand_y1           = comps[-1][3].stop
-    scale              = JUMP_H / (stand_y1 - stand_y0)
-    stand_top_1x       = FOOT_Y - JUMP_H
-    raw_rise_1x        = max(1.0, (stand_y0 - min(c[3].start for c in comps)) * scale)
-    rise_scale         = min(1.0, (stand_top_1x - 2) / raw_rise_1x)
+    arr          = match_strip_hair(arr, labels, comps)
+    stand_y0     = comps[-1][3].start
+    stand_y1     = comps[-1][3].stop
+    scale        = JUMP_H / (stand_y1 - stand_y0)
+    stand_top_1x = FOOT_Y - JUMP_H
+    raw_rise_1x  = max(1.0, (stand_y0 - min(c[3].start for c in comps)) * scale)
+    rise_scale   = min(1.0, (stand_top_1x - 2) / raw_rise_1x)
 
     frames = []
     for _, lbl, sl_x, sl_y in comps:

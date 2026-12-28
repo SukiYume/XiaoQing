@@ -129,7 +129,7 @@ async def start_process(
 ) -> ProcessTree:
     """启动命令并取得整棵进程树的归属；``merge_stderr`` 时 stderr 并进 stdout 管道。
 
-    ``stdin`` 是交给命令的全部标准输入，写完就关闭；不给时命令读到空输入。
+    ``stdin`` 是交给命令的全部标准输入，在后台写入，写完就关闭；不给时命令读到空输入。
 
     Windows 先把启动门控进程放进 Job，再放行真正的命令树。
     """
@@ -159,10 +159,9 @@ async def start_process(
             tree    = ProcessTree(proc, WindowsJob(proc.pid))
             payload = (b"1" if stdin is None else b"2") + payload
         if proc.stdin is not None:
-            # 命令可以不读输入就退出，这时管道已断，结果照常由退出码和输出说明。
-            with contextlib.suppress(ConnectionError):
-                proc.stdin.write(payload)
-                await proc.stdin.drain()
+            # 不等写完：命令可能要等输出被读走才接着读输入。close() 之后剩下的内容照样在后台写完。
+            # 命令不读输入就退出时管道会断，结果照常由退出码和输出说明。
+            proc.stdin.write(payload)
             proc.stdin.close()
     except BaseException:
         tree.kill()

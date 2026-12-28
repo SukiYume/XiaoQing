@@ -80,8 +80,8 @@ def clock_face():
     for r, items in zip((156, 116), ORBIT, strict=True):
         parts.append(f'<circle cx="210" cy="210" r="{r}" stroke="#E9E3DC" stroke-width="30"/>')
         for start, end, k in items:
-            a    = minutes(start) * tau / 1440
-            b    = minutes(end) * tau / 1440
+            a = minutes(start) * tau / 1440
+            b = minutes(end) * tau / 1440
             x, y = 210 + r * sin(a), 210 - r * cos(a)
             u, v = 210 + r * sin(b), 210 - r * cos(b)
             parts.append(f'<path d="M{x:.2f} {y:.2f} A{r} {r} 0 0 1 {u:.2f} {v:.2f}" stroke="{TRACK[k]}" stroke-width="29"/>')

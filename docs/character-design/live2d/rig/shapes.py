@@ -37,10 +37,10 @@ def grid_mesh(alpha, origin, spacing):
         for i in range(len(xs) - 1):
             if not solid[max(ys[j] - MESH_MARGIN, 0):ys[j + 1] + MESH_MARGIN, max(xs[i] - MESH_MARGIN, 0):xs[i + 1] + MESH_MARGIN].any():
                 continue
-            a          = vertex.setdefault((i, j), len(vertex))
-            b          = vertex.setdefault((i + 1, j), len(vertex))
-            c          = vertex.setdefault((i, j + 1), len(vertex))
-            d          = vertex.setdefault((i + 1, j + 1), len(vertex))
+            a = vertex.setdefault((i, j), len(vertex))
+            b = vertex.setdefault((i + 1, j), len(vertex))
+            c = vertex.setdefault((i, j + 1), len(vertex))
+            d = vertex.setdefault((i + 1, j + 1), len(vertex))
             triangles += [a, b, d, a, d, c]
     positions = np.array([[xs[i], ys[j]] for i, j in vertex], float) + origin
 
@@ -201,9 +201,9 @@ def eye_lines(white, closed, lash, iris, smile=None):
 
     (white_alpha, white_origin), (closed_alpha, closed_origin), (lash_alpha, lash_origin) = white, closed, lash
     cols, first, last = opaque_span(white_alpha)
-    top               = white_origin[1] + first
-    bottom            = white_origin[1] + last
-    x                 = white_origin[0] + cols + 0.5
+    top    = white_origin[1] + first
+    bottom = white_origin[1] + last
+    x      = white_origin[0] + cols + 0.5
 
     weight = closed_alpha.astype(float)
     filled = np.flatnonzero(weight.sum(axis=0) > 0)
@@ -213,10 +213,10 @@ def eye_lines(white, closed, lash, iris, smile=None):
     level  = float(np.median(center[middle]))  # 水平合眼高度，避免半闭眼带出斜眼感
 
     lash_cols, lash_first, lash_last = opaque_span(lash_alpha)
-    lash_x                           = lash_origin[0] + lash_cols + 0.5
-    height                           = lash_last - lash_first
-    band                             = np.median(height[len(height) // 4: 3 * len(height) // 4])
-    lash_out                         = {'x': lash_x, 'edge': lash_origin[1] + lash_last, 'height': height, 'band': band,
+    lash_x   = lash_origin[0] + lash_cols + 0.5
+    height   = lash_last - lash_first
+    band     = np.median(height[len(height) // 4: 3 * len(height) // 4])
+    lash_out = {'x': lash_x, 'edge': lash_origin[1] + lash_last, 'height': height, 'band': band,
                                         'closed': np.interp(lash_x, arc_x, center), 'line': np.full_like(lash_x, level)}
 
     if smile is not None:
@@ -303,8 +303,8 @@ def lid(points, t, tilt_t, eye, role, smile_t=0.0):
     held        = np.maximum.accumulate(np.where(reach > 0, fall[order] + reach, -np.inf)) - reach
     fall[order] = np.where(reach > 0, held, fall[order])
 
-    px             = points[:, 0]
-    y              = points[:, 1]
+    px = points[:, 0]
+    y  = points[:, 1]
     t0, b0, up, lo = np.interp(px, x, top), np.interp(px, x, bottom), np.interp(px, x, upper), np.interp(px, x, lower)
     if role == 'white':
         # 眼白上沿藏在上睫毛下沿上方 2 像素处，避免半闭眼时两条抗锯齿边之间透出浅色细缝
@@ -345,8 +345,8 @@ def look(points, x, y, dx, dy, eye):
     rows, cols   = np.nonzero(bits)
     pixels       = origin + np.stack([cols, rows], axis=1) + 0.5
     center       = (pixels.min(axis=0) + pixels.max(axis=0)) / 2
-    scale        = np.array([1.0 - 0.10 * abs(x), 1.0 - 0.06 * abs(y)])
-    scaled_px    = center + (pixels - center) * scale
+    scale     = np.array([1.0 - 0.10 * abs(x), 1.0 - 0.06 * abs(y)])
+    scaled_px = center + (pixels - center) * scale
 
     low, high = 0.0, 1.0
     if not iris_fits(scaled_px + move * high, eye['sclera']):
@@ -397,10 +397,10 @@ def open_mouth(points, t, f, line, box, min_width, min_height, start, breaks, wi
         return open_form(open_d(points, t, min_width, min_height, start, max_width, max_height), t, f, widen, narrow, lift, flatten, corner_up)
 
     x0, y0, x1, y1 = box
-    u              = (points[:, 0] - (x0 + x1) / 2) / ((x1 - x0) / 2)
-    v              = (points[:, 1] - y0) / (y1 - y0)
-    s              = np.linspace(-1, 1, len(line))
-    height         = min(t, hold) / knee * (min_height + (max_height - min_height) * knee) * (y1 - y0)
+    u      = (points[:, 0] - (x0 + x1) / 2) / ((x1 - x0) / 2)
+    v      = (points[:, 1] - y0) / (y1 - y0)
+    s      = np.linspace(-1, 1, len(line))
+    height = min(t, hold) / knee * (min_height + (max_height - min_height) * knee) * (y1 - y0)
     along          = np.stack([np.interp(u, s, line[:, 0]), np.interp(u, s, line[:, 1]) + v * height], axis=1)
     if t <= hold:
         return along
@@ -430,12 +430,12 @@ def open_form(points, open_t, f, widen, narrow, lift, flatten=0.0, corner_up=0.0
     x0, y0 = points.min(axis=0)
     x1, y1 = points.max(axis=0)
     w, h   = x1 - x0, max(y1 - y0, 1)
-    cx     = (x0 + x1) / 2
-    s      = np.clip((points[:, 0] - cx) / (w / 2), -1, 1)
-    v      = np.clip((points[:, 1] - y0) / h, 0, 1)
-    pos    = max(f, 0)
-    neg    = max(-f, 0)
-    mid_k  = np.clip(1.0 - max(open_t - 0.45, 0) / 0.55, 0, 1)  # 半开（I / U）为 1，全开（E / O）为 0
+    cx    = (x0 + x1) / 2
+    s     = np.clip((points[:, 0] - cx) / (w / 2), -1, 1)
+    v     = np.clip((points[:, 1] - y0) / h, 0, 1)
+    pos   = max(f, 0)
+    neg   = max(-f, 0)
+    mid_k = np.clip(1.0 - max(open_t - 0.45, 0) / 0.55, 0, 1)  # 半开（I / U）为 1，全开（E / O）为 0
 
     semi     = np.sqrt(np.clip(1.0 - s ** 2, 0.0, 1.0))
     oval     = 0.34 + 0.52 * neg * (1.0 - 0.45 * mid_k) - 0.14 * pos * mid_k
@@ -463,8 +463,8 @@ def brow_form(points, t, arch, furrow):
 def scale(points, t, sx=0.0, sy=0.0, pivot=None):
 
     pivot = (points.min(axis=0) + points.max(axis=0)) / 2 if pivot is None else np.asarray(pivot, float)
-    rx    = (sx[0] if t < 0 else sx[1]) if isinstance(sx, (list, tuple)) else sx
-    ry    = (sy[0] if t < 0 else sy[1]) if isinstance(sy, (list, tuple)) else sy
+    rx = (sx[0] if t < 0 else sx[1]) if isinstance(sx, (list, tuple)) else sx
+    ry = (sy[0] if t < 0 else sy[1]) if isinstance(sy, (list, tuple)) else sy
 
     return pivot + (points - pivot) * [1 + rx * t, 1 + ry * t]
 
