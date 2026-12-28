@@ -49,6 +49,7 @@ python -m pip install -r requirements.txt
 | `astro` | 天文工具插件（`astropy`、`scipy`，以及查 SIMBAD 用的 `requests`） |
 | `ssh` | SSH 远程控制插件（`paramiko`） |
 | `xiaoai` | 米家与小爱音箱桥接（`miservice`、`qrcode[pil]`） |
+| `wechat` | 微信秘书的 Windows 本机节点（`cryptography`、`zstandard`） |
 | `ml` | 基础机器学习包（`torch`、`transformers`、`pandas`、`feedparser`），单独装不够 `arxiv_filter` 推理用 |
 | `arxiv-ml` | `arxiv_filter` 本地模型推理与训练的全部依赖 |
 | `all` | 全部运行时可选扩展（不含开发与测试工具） |

@@ -49,6 +49,7 @@ The installation worked if the last command finishes without an error. Run the r
 | `astro` | Astronomy tool plugins (`astropy`, `scipy`, and `requests` for SIMBAD lookups) |
 | `ssh` | SSH remote control plugin (`paramiko`) |
 | `xiaoai` | Mi Home and XiaoAi speaker bridge (`miservice`, `qrcode[pil]`) |
+| `wechat` | The WeChat secretary's local node on Windows (`cryptography`, `zstandard`) |
 | `ml` | Basic machine-learning packages (`torch`, `transformers`, `pandas`, `feedparser`); on their own they are not enough for `arxiv_filter` inference |
 | `arxiv-ml` | Every dependency for local model inference and training in `arxiv_filter` |
 | `all` | All runtime extras (excludes development and testing tools) |

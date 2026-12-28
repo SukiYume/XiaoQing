@@ -7,7 +7,7 @@
   "uses_services": ["pendo.current_items"],
   "services": [
     {"name": "memory.record", "callback": "record", "callers": ["xiaoqing_agent", "xiaoqing_chat", "xiaoqing_life"]},
-    {"name": "memory.recall", "callback": "recall", "callers": ["xiaoqing_agent", "xiaoqing_chat"]},
+    {"name": "memory.recall", "callback": "recall", "callers": ["xiaoqing_agent", "xiaoqing_chat", "wechat_secretary"]},
     {"name": "memory.search", "callback": "search", "callers": ["xiaoqing_chat"]},
     {"name": "memory.page", "callback": "page", "callers": ["xiaoqing_companion"]}
   ],

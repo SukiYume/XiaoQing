@@ -232,10 +232,11 @@ await run_process(
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
     max_capture_bytes: int = 2 * 1024 * 1024,
+    stdin: bytes | None = None,
 ) -> ProcessResult
 ```
 
-`argv` 是程序名和参数的列表，函数不会另外启动 Shell 来解释它。`timeout` 的单位是秒。`max_capture_bytes` 是 stdout 与 stderr 合起来最多保留的字节数。
+`argv` 是程序名和参数的列表，函数不会另外启动 Shell 来解释它。Windows 上的 `.cmd` 和 `.bat` 例外，系统总会交给 `cmd.exe` 执行，它会重新解析参数里的 `&`、`%` 等字符，所以路径和用户输入不要放进这类命令的参数。`timeout` 的单位是秒。`max_capture_bytes` 是 stdout 与 stderr 合起来最多保留的字节数。`stdin` 是交给命令的全部标准输入，写完就关闭，适合提示词这类不大的内容；不给时命令读到空输入。
 
 ```python
 from core.shared.process_tree import run_process
@@ -264,10 +265,11 @@ await start_process(
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
     merge_stderr: bool = False,
+    stdin: bytes | None = None,
 ) -> ProcessTree
 ```
 
-`merge_stderr` 为真时，stderr 并进 stdout 的管道。命令没有标准输入。下面的 `save_output` 和 `use_service` 是插件自己的函数：
+`merge_stderr` 为真时，stderr 并进 stdout 的管道。`stdin` 的用法和 `run_process()` 相同。下面的 `save_output` 和 `use_service` 是插件自己的函数：
 
 ```python
 from core.shared.process_tree import start_process
@@ -731,6 +733,7 @@ Core 根据当前用户的主账号确定任务属于谁，根据主体所在的
 | `person_services` | Companion | 私聊范围内的 `arxiv.feedback` 和 `agent.summary` | 私聊范围 |
 | `pendo.day_summary` | XiaoQing Companion 使用 Pendo | 查询私聊对象今天的安排，见下文 | 不限身份，包括系统主体 |
 | `pendo.current_items` | XiaoQing Memory 使用 Pendo | 读取发起人自己近期的日程和待办，见下文 | 私聊里的用户主体，包括无人值守主体 |
+| `pendo.secretary_capture` | WeChat Secretary 使用 Pendo | 查机主的忙闲，记待办和日程，见下文 | 系统主体 |
 | `chat.ledger_switched` | XiaoQing Companion 使用 XiaoQing Chat | 通知聊天账本已开启或关闭，见下文 | 不限身份，包括系统主体 |
 | `chat.urgent_offer` | XiaoQing Companion 使用 XiaoQing Chat | 通知聊天有一条急事，见下文 | 不限身份，包括系统主体 |
 | `life_context` | XiaoQing Chat 使用 XiaoQing Life | 读取小青自己的网上生活，见下文 | 包括系统主体，不按用户身份限制 |
@@ -805,6 +808,18 @@ XiaoQing Companion 的网页还使用两个方法：
 #### `pendo.current_items`
 
 `await context.capabilities.services["pendo.current_items"]({})` 返回 `{"items": [...]}`，内容是发起人自己近期的日程和待办。发起人不是私聊时返回 `{"error": "private_scope_required"}`，数据库读不了时返回 `{"error": "database_unavailable"}`。
+
+#### `pendo.secretary_capture`
+
+`await context.capabilities.services["pendo.secretary_capture"]({"scope": scope, "action": action, ...})` 读写 `scope` 指定的私聊对象的账本，返回 `{"status", "summary"}`，`summary` 是可以直接给人看的一句话。`title` 是事项名，`start` 和 `end` 按对方的时区写成 `YYYY-MM-DDTHH:MM`：
+
+| `action` | 需要的字段 | 可能的 `status` |
+|---|---|---|
+| `query` | 可选 `start`、`end`，不写时列出近期安排 | `ok`、`conflict` |
+| `todo` | `title`，可选 `start`（计划日期）和 `end`（截止时间） | `created`、`duplicate` |
+| `event` | `title`、`start`、`end` | `created`、`duplicate`、`conflict` |
+
+字段缺失或写错时返回 `invalid`。查重、查冲突和写入在同一个事务里完成。
 
 #### `chat.ledger_switched` 与 `chat.urgent_offer`
 

@@ -49,6 +49,7 @@ dependencies = [
 
 [project.optional-dependencies]
 xiaoai = ["miservice==3.0.1", "qrcode[pil]>=8.0,<9"]
+wechat = ["cryptography>=42", "zstandard>=0.22"]
 
 # 插件常用依赖
 plugins = [
@@ -80,6 +81,7 @@ ssh = [
 
 # 开发和测试依赖
 dev = [
+    "xiaoqing[wechat]",
     "build==1.6.1",
     "setuptools==83.0.0",
     "wheel==0.47.0",
@@ -119,7 +121,7 @@ arxiv-ml = [
 
 # 完整运行时安装（不包含测试、审计、格式化等开发工具）
 all = [
-    "xiaoqing[plugins,ml,jupyter,arxiv-ml,astro,ssh,xiaoai]",
+    "xiaoqing[plugins,ml,jupyter,arxiv-ml,astro,ssh,xiaoai,wechat]",
 ]
 
 [project.urls]
@@ -189,6 +191,7 @@ packages = [
     "plugins.twitter",
     "plugins.url_parser",
     "plugins.voice",
+    "plugins.wechat_secretary",
     "plugins.wolframalpha",
     "plugins.xiaoai",
     "plugins.xiaoqing_agent",

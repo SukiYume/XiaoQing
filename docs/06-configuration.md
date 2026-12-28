@@ -794,6 +794,7 @@ python .githooks/check_private.py --all
 | `xiaoqing_companion` | `default_on` 决定默认打开哪些账本 | [XiaoQing Companion](../plugins/xiaoqing_companion/README.md#配置) |
 | `chat` | 每日额度 `daily_user_limit`、`daily_global_limit` | [Chat](../plugins/chat/README.md#配置与凭据) |
 | `pendo` | 可选 route `parse` 和字段 `web_demo_enabled` | [插件设置](../plugins/pendo/README.md#插件设置) |
+| `wechat_secretary` | `enabled` 设为 `true`，route `triage`，secrets 里的 `owner_qq` 和 `token`，本机另有一份配置 | [远端小青](../plugins/wechat_secretary/README.md#远端小青)、[Windows 本机](../plugins/wechat_secretary/README.md#windows-本机) |
 | `ads_paper` | 可选 route `summary` | [ADS Paper](../plugins/ads_paper/README.md#配置与凭据) |
 | `xiaoai` | 自然语言控制设备要配置 route `plan` | [米家设备与小爱桥接](../plugins/xiaoai/README.md#使用条件) |
 | `arxiv_filter` | 可选 `offer_scopes`、`offer_keywords` | [论文反馈与主动素材](../plugins/arxiv_filter/README.md#论文反馈与主动素材)、[插件配置](../plugins/arxiv_filter/README.md#插件配置) |

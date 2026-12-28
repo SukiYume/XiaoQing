@@ -45,6 +45,27 @@ def test_run_process_captures_stdout_stderr_and_exit_code(tmp_path):
     run_with_subprocess_loop(scenario)
 
 
+@pytest.mark.parametrize("data", [None, b"", "第一行\n%PATH% & 其他".encode()])
+def test_run_process_passes_stdin_to_the_command(tmp_path, data):
+    async def scenario() -> None:
+        script = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read() + b'|end')"
+        result = await run_process([PY, "-c", script], cwd=tmp_path, timeout=30, stdin=data)
+        assert result.exit_code == 0
+        assert result.stdout == (data or b"").decode() + "|end"
+
+    run_with_subprocess_loop(scenario)
+
+
+def test_run_process_accepts_a_command_that_ignores_stdin(tmp_path):
+    async def scenario() -> None:
+        result = await run_process(
+            [PY, "-c", "print('done')"], cwd=tmp_path, timeout=30, stdin=b"unread"
+        )
+        assert result.exit_code == 0 and result.stdout.strip() == "done"
+
+    run_with_subprocess_loop(scenario)
+
+
 def test_run_process_reports_a_missing_command():
     async def scenario() -> None:
         with pytest.raises(FileNotFoundError):

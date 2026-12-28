@@ -18,7 +18,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from core.sdk.address import is_group_scope, is_private_scope, parse_scope, scoped_owner
+from core.sdk.address import (
+    current_scope,
+    is_group_scope,
+    is_private_scope,
+    parse_scope,
+    scoped_owner,
+)
 
 from .model import GLOBAL, SELF_KINDS, Event, Note, Page, PageLine
 
@@ -164,6 +170,19 @@ def request_scope(payload: Mapping[str, Any], caller: Caller) -> str:
         if requested not in ("", GLOBAL):
             raise ScopeError("life_global_only")
         return GLOBAL
+    # 秘书的定时任务从机主配置解析 QQ 主账号，只获准调用 memory.recall。
+    if caller.name == "wechat_secretary":
+        speaker = payload.get("speaker")
+        if (
+            caller.kind != "scheduled_system"
+            or not is_private_scope(requested)
+            or parse_scope(requested).channel_id != "qq"
+            or current_scope(requested) != requested
+            or not isinstance(speaker, Mapping)
+            or speaker.get("user_id") != scope_user(requested)
+        ):
+            raise ScopeError("bad_scope")
+        return str(requested)
     if caller.name not in (CHAT, AGENT) and not (caller.name == COMPANION and caller.is_user):
         raise ScopeError("unknown_caller")
     if caller.is_user:

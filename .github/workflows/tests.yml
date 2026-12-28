@@ -88,4 +88,6 @@ jobs:
       - name: Windows process tests
         run: >-
           python -m pytest -q -n 2
+          tests/core/test_process_tree.py
           tests/plugins/codex/test_codex_process_tree.py
+          tests/plugins/wechat_secretary

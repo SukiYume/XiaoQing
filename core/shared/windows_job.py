@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 import sys
 from ctypes import wintypes
@@ -117,10 +118,14 @@ class WindowsJob:
 
 if __name__ == "__main__":
     # 管理者完成 Job 归属后才放行，消除启动与登记之间的子进程逃逸窗口。
-    if sys.stdin.buffer.read(1) != b"1":
+    # 放行字节是 1 时命令没有输入，是 2 时管道里余下的内容就是命令的标准输入，所以不经缓冲只读一个字节。
+    release = os.read(0, 1)
+    if release not in (b"1", b"2"):
         raise SystemExit(1)
     try:
-        code = subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL)
+        code = subprocess.call(
+            sys.argv[1:], stdin=subprocess.DEVNULL if release == b"1" else sys.stdin
+        )
     except FileNotFoundError:
         code = COMMAND_NOT_FOUND
     # Python 3.13 以前的 SystemExit 只能原样传出有符号 32 位的退出码。

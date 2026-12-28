@@ -1,0 +1,57 @@
+{
+  "name": "wechat_secretary",
+  "version": "1.0.0",
+  "description": "只读同步个人微信，在机主 QQ 私聊整理待办、办事结果与回复草稿",
+  "uses_services": ["memory.recall", "pendo.secretary_capture"],
+  "schedule": [
+    {
+      "handler": "scheduled",
+      "id": "wechat_secretary.inbox",
+      "description": "处理微信新消息并投递机主草稿",
+      "cron": {"second": "*/3"},
+      "delivery": "targeted",
+      "group_ids": []
+    }
+  ],
+  "commands": [
+    {
+      "name": "wx",
+      "triggers": ["wx"],
+      "help": "检索微信消息、查看秘书状态",
+      "usage": "/wx <search|recent|status|run|drop>",
+      "permission": "bot_admin",
+      "contexts": ["private"],
+      "list_in_agent": true,
+      "effect": "read",
+      "examples": ["/wx"],
+      "invalid_examples": ["/wx unknown"],
+      "subcommands": [
+        {
+          "name": "search", "help": "按正文关键词搜索微信消息", "usage": "/wx search <关键词>",
+          "effect": "read",
+          "examples": ["/wx search 讨论会"], "invalid_examples": ["/wx search"]
+        },
+        {
+          "name": "recent", "help": "查看最近的微信消息", "usage": "/wx recent",
+          "effect": "read", "match": "exact",
+          "examples": ["/wx recent"], "invalid_examples": ["/wx recent extra"]
+        },
+        {
+          "name": "status", "help": "查看同步和草稿状态", "usage": "/wx status",
+          "effect": "read", "match": "exact",
+          "examples": ["/wx status"], "invalid_examples": ["/wx status extra"]
+        },
+        {
+          "name": "run", "help": "机主确认在本机修改项目", "usage": "/wx run <task_id>",
+          "effect": "execute",
+          "examples": ["/wx run 12"], "invalid_examples": ["/wx run"]
+        },
+        {
+          "name": "drop", "help": "忽略一份待处理草稿", "usage": "/wx drop <id>",
+          "effect": "write",
+          "examples": ["/wx drop 15"], "invalid_examples": ["/wx drop"]
+        }
+      ]
+    }
+  ]
+}

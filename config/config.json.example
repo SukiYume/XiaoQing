@@ -73,6 +73,7 @@
     "smalltalk_provider": "xiaoqing_chat",
     "chat": {"daily_user_limit": 20, "daily_global_limit": 100},
     "pendo": {"web_demo_enabled": false},
+    "wechat_secretary": {"enabled": false},
     "arxiv_filter": {"offer_scopes": []},
     "apod": {"offer_scopes": []},
     "github": {"offer_scopes": []},

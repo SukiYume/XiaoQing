@@ -7,7 +7,8 @@
     "web": {"app": "create_web", "path": "/", "title": "Pendo"},
     "services": [
         {"name": "pendo.current_items", "callback": "current_items", "callers": ["xiaoqing_memory"], "subject": "private"},
-        {"name": "pendo.day_summary", "callback": "day_summary", "callers": ["xiaoqing_companion"]}
+        {"name": "pendo.day_summary", "callback": "day_summary", "callers": ["xiaoqing_companion"]},
+        {"name": "pendo.secretary_capture", "callback": "secretary_capture", "callers": ["wechat_secretary"], "subject": "system"}
     ],
     "uses_services": ["companion.offer"],
     "commands": [

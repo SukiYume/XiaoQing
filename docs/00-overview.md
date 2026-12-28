@@ -35,7 +35,7 @@ flowchart LR
 |---|---|---|
 | Core 管理 | `bot_core` | 分层帮助、插件列表、跨平台账号绑定、群静音、密钥管理和运行指标 |
 | 智能聊天 | `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life`, `xiaoqing_memory`, `xiaoqing_companion`, `smalltalk`, `chat`, `voice` | 多模态聊天、群聊参与、任务代理、角色自己的网上生活、跨聊天与办事的长期记忆、主动素材账本、基础问答、TTS |
-| 个人管理 | `pendo` | 日程、待办、笔记、日记、账本、提醒、Web、小组件 |
+| 个人管理 | `pendo`, `wechat_secretary` | 日程、待办、笔记、日记、账本、提醒、Web、小组件，整理自己的微信来信 |
 | 天文科研 | `apod`, `arxiv_filter`, `ads_paper`, `astro_tools`, `dict`, `chime` | 天文图、论文筛选、文献检索、计算、词典、FRB 数据 |
 | 执行与运维 | `codex`, `shell`, `qingssh`, `jupyter`, `minecraft` | 后台代理、受控终端、SSH、Python REPL、RCON |
 | 内容与服务 | `url_parser`, `github`, `earthquake`, `flickr`, `twitter`, `signin`, `adnmb` | 链接解析、趋势、快讯、公共摄影、媒体提取、签到、社区浏览 |
@@ -43,7 +43,7 @@ flowchart LR
 | 工具与娱乐 | `choice`, `color`, `wolframalpha`, `guess_number`, `qingpet`, `echo` | 随机选择、颜色、计算、游戏、宠物、回显 |
 | 接入示例 | `example_source` | 新来源插件接入约定的示例（托小青带话），默认不加载 |
 
-表中共有 36 个插件。想知道某个插件怎么用、怎么配置、数据存在哪里，请看[插件使用手册](09-plugins.md)。手册里还有命令速查表和定时任务总表。
+表中共有 37 个插件。想知道某个插件怎么用、怎么配置、数据存在哪里，请看[插件使用手册](09-plugins.md)。手册里还有命令速查表和定时任务总表。
 
 ---
 

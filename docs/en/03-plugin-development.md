@@ -1463,7 +1463,7 @@ Use `agent.overview`, `agent.decide_approval`, and `agent.cancel_schedule` throu
 | Service | Available to | What it does |
 |---|---|---|
 | `memory.record` | `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life` | Saves a memory, marks recalled notes as used, and hides credentials already stored |
-| `memory.recall` | `xiaoqing_chat`, `xiaoqing_agent` | Finds related memories. It only reads and changes no record |
+| `memory.recall` | `xiaoqing_chat`, `xiaoqing_agent`, `wechat_secretary` | Finds related memories. It only reads and changes no record |
 | `memory.search` | `xiaoqing_chat` | Searches memories |
 | `memory.page` | `xiaoqing_companion` | Reads sections, sources and timestamps for the user principal’s scope |
 
@@ -1474,6 +1474,14 @@ The memory plugin also calls one Pendo service through `context.capabilities.ser
 | Service | Provided by | Available to | What it does |
 |---|---|---|---|
 | `pendo.current_items` | `pendo` | `xiaoqing_memory` | Reads open tasks and two weeks of events for the bound private user |
+
+#### WeChat secretary
+
+The scheduled task of `wechat_secretary` recalls the owner's memories, then checks the calendar and records items through `context.capabilities.services["pendo.secretary_capture"]`:
+
+| Service | Provided by | Available to | What it does |
+|---|---|---|---|
+| `pendo.secretary_capture` | `pendo` | `wechat_secretary` | Checks when the owner is busy, and records one task or one event. Core grants it only to a scheduled task's system principal |
 
 #### XiaoQing's proactive material ledger
 

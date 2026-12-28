@@ -379,12 +379,13 @@ Web 日程详情可以提前确认某个提醒，也可以重新开启它，但�
 
 ## 对其他插件的服务
 
-`plugin.json` 的 `services` 声明了两个只读服务，`uses_services` 声明了 `companion.offer`：
+`plugin.json` 的 `services` 声明了三个服务，前两个只读，`uses_services` 声明了 `companion.offer`：
 
 | 服务 | 调用方 | 返回 |
 | --- | --- | --- |
 | `pendo.current_items` | `xiaoqing_memory`，要求发起人在私聊范围 | 未来两周的日程（最多 16 条）和当前的待办，由 `commands/scheduled.current_agenda` 读取。不在私聊范围时返回 `private_scope_required` |
 | `pendo.day_summary` | `xiaoqing_companion` | 指定私聊范围今天的日程总数、还没有开始的日程、未完成和逾期的待办，以及 `busy_now` 和 `next_event_in_minutes`。由 `summarize_day` 计算，与每日简报共用读取规则 |
+| `pendo.secretary_capture` | `wechat_secretary`，要求系统主体 | 给指定的私聊范围查忙闲、记待办或排日程，返回 `status` 和一句说明。查重、查冲突和写入在同一个事务里 |
 | `companion.offer`（调用别人） | 提醒和简报调用 | 把到点的日程、待办和每日简报交给所有者私聊的主动素材账本 |
 
 ## 账号绑定迁移

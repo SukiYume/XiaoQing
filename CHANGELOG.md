@@ -4,6 +4,7 @@
 
 ### 升级须知
 
+- **依赖**：新增 `cryptography` 和 `zstandard`，按 `requirements.txt` 或 `wechat` 扩展安装。只有微信秘书的 Windows 本机节点用到它们。
 - **配置**：新增 `media.offer_probability`（默认 `0.35`，范围 0–1）：没人要图、她也过了冷却的一轮，有多大机会把可发素材摆给她。写 `0` 表示只在有人要图时发。
 - **数据**：主动消息待结算的回执里，`image_path` 换成了 `media`。升级前正常停止机器人，确认 `data/scheduled_receipts/xiaoqing_chat/` 是空的；留在里面的旧回执升级后结算不了，每次加载都会记一条 `schedule.settlement_retry`。
 - **数据**：图片识别提示词换了版本，缓存过的图下次再见到时会重新识别一次；表情库里标签不合格的条目在升级后第一次读表情库时重新识别。`data/xiaoqing_chat/media/stickers.*.json` 不再读写，可以删掉。
@@ -11,6 +12,9 @@
 
 ### 变化
 
+- 新插件 `wechat_secretary`：只读同步机主自己的微信，把明确的事项记进 Pendo，在 QQ 私聊发来摘要和回复草稿，文件任务交给 Windows 本机的 Codex。默认关闭，两端的配置见插件 README。
+- 新服务 `pendo.secretary_capture`（只给 `wechat_secretary`）查忙闲、记待办和排日程。`memory.recall` 的调用方增加 `wechat_secretary`。
+- `core.shared.process_tree` 的 `run_process()` 和 `start_process()` 增加 `stdin` 参数，给命令传入标准输入。
 - 小青配图：聊天、办事和主动消息改用同一套规则。摆给她的候选写明画面、图上的字和什么时候发，画面接得上这句话才配；随口说件日常、没有哪张接得上时只发文字。
 - 小青配图：标记只认这一轮摆出的名字，不再按情绪词、相近的词或零散的字去表情库里凑一张，对不上就只发文字。
 - 小青配图：内置表情只列通道目录里有的常用名字，也只能发列出来的这些；提示词只写这一轮实际有的几类标记。

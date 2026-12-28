@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 import sqlite3
 import time
 from collections.abc import Callable
@@ -65,6 +66,7 @@ from .handlers.note import NoteHandler
 from .handlers.search import SearchHandler
 from .handlers.task import TaskHandler
 from .handlers.web import WEB_DISABLED, WebHandler
+from .models.item import EventItem, TaskItem
 from .services.ai_parser import AIParser
 from .services.db import Database
 from .services.exporter import ExporterService
@@ -76,6 +78,7 @@ from .utils.db_ops import (
     resolve_database_path,
 )
 from .utils.error_handlers import error_result, success_result
+from .utils.time_utils import TimezoneHelper, normalize_datetime_for_storage
 from .web.server import create_app
 
 log           = logging.getLogger(__name__)
@@ -503,6 +506,94 @@ async def day_summary(payload: dict[str, Any], context: PluginContextProtocol) -
     if owner is None:
         return {"error": "pendo day_summary scope must be private"}
     return await summarize_day(owner, get_database(context))
+
+
+async def secretary_capture(
+    payload: dict[str, Any], context: PluginContextProtocol
+) -> dict[str, str]:
+    scope = payload.get("scope", "")
+    owner = _scope_owner(scope)
+    if (
+        context.caller != "wechat_secretary"
+        or owner is None
+        or context.principal.scope not in ("", scope)
+    ):
+        return {"status": "invalid", "summary": "仅限机主私聊范围"}
+    return await run_sync(_capture, owner, payload, get_database(context))
+
+
+def _capture(owner: str, payload: dict[str, Any], db: Database) -> dict[str, str]:
+    action = payload.get("action")
+    title  = payload.get("title")
+    title  = title.strip() if isinstance(title, str) else ""
+    if action not in ("query", "todo", "event"):
+        return {"status": "invalid", "summary": "仅支持查忙闲、记待办和排日程"}
+    if action != "query" and not title:
+        return {"status": "invalid", "summary": "请确认事项标题"}
+
+    zone                    = TimezoneHelper.get_user_timezone(owner, db)
+    times: list[str | None] = []
+    for key in ("start", "end"):
+        value = payload.get(key)
+        if value in (None, ""):
+            times.append(None)
+            continue
+        try:
+            if not isinstance(value, str) or not re.match(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d", value):
+                raise ValueError
+            times.append(normalize_datetime_for_storage(value, key, zone))
+        except (ValueError, OverflowError):
+            return {"status": "invalid", "summary": "请确认日期和具体时分"}
+    start, end = times
+    if start and end and start >= end:
+        return {"status": "invalid", "summary": "结束时间须晚于开始时间"}
+    if action == "query" and not start and not end:
+        summary = "\n".join(item["text"] for item in current_agenda(owner, db))
+        return {"status": "ok", "summary": summary or "近期暂无日程和待办"}
+
+    # 写入前在同一事务检查重复和占用，避免并发请求同时抢到同一空档。
+    with db.transaction(immediate=action != "query") as conn:
+        if action == "todo":
+            plan     = TimezoneHelper.parse(start, zone).date().isoformat() if start else None
+            existing = conn.execute(
+                """
+                SELECT 1 FROM items WHERE owner_id=? AND type='task' AND status='open' AND deleted=0
+                AND title=? AND plan_date IS ? AND deadline_at IS ? LIMIT 1
+                """,
+                (owner, title, plan, end),
+            ).fetchone()
+            if existing:
+                return {"status": "duplicate", "summary": f"已有待办 {title}"}
+            db.insert_item(TaskItem(owner_id=owner, title=title, plan_date=plan, deadline_at=end))
+            return {"status": "created", "summary": f"已记待办 {title}"}
+
+        if not start or not end:
+            return {"status": "invalid", "summary": "请确认开始和结束时间"}
+        busy = []
+        for event in db.get_events_for_range(owner, start, end):
+            # 连续两场日程可共用结束和开始的时刻。无结束时间的事项按时间点占用。
+            if (
+                not event.start_time
+                or event.start_time >= end
+                or (event.end_time and event.end_time <= start)
+            ):
+                continue
+            if action == "event" and (event.title, event.start_time, event.end_time) == (
+                title,
+                start,
+                end,
+            ):
+                return {"status": "duplicate", "summary": f"已有日程 {title}"}
+            span = f"{TimezoneHelper.parse(event.start_time, zone):%m-%d %H:%M}"
+            if event.end_time:
+                span += f" 至 {TimezoneHelper.parse(event.end_time, zone):%m-%d %H:%M}"
+            busy.append(f"{span} {event.title}")
+        if busy:
+            return {"status": "conflict", "summary": "已有安排 " + "、".join(busy)}
+        if action == "query":
+            return {"status": "ok", "summary": "这段时间空闲"}
+        db.insert_item(EventItem(owner_id=owner, title=title, start_time=start, end_time=end))
+        return {"status": "created", "summary": f"已记日程 {title}"}
 
 
 def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:

@@ -35,7 +35,7 @@ You can run XiaoQing on your own computer, a home server, a NAS, a trusted priva
 |---|---|---|
 | Core management | `bot_core` | Hierarchical help, installed plugins, linking accounts across platforms, group muting, secrets and metrics |
 | Intelligent chat | `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life`, `xiaoqing_memory`, `xiaoqing_companion`, `smalltalk`, `chat`, `voice` | Multimodal chat, group participation, task agent, the persona's own online life, long-term memory shared by chat and tasks, proactive material ledger, basic answers, TTS |
-| Personal management | `pendo` | Events, tasks, notes, journals, accounts, reminders, Web, widgets |
+| Personal management | `pendo`, `wechat_secretary` | Events, tasks, notes, journals, accounts, reminders, Web, widgets, sorting your own WeChat messages |
 | Astronomy research | `apod`, `arxiv_filter`, `ads_paper`, `astro_tools`, `dict`, `chime` | Astronomy images, paper selection, literature search, calculations, dictionary, FRB data |
 | Execution and operations | `codex`, `shell`, `qingssh`, `jupyter`, `minecraft` | Background agent, controlled terminal, SSH, Python REPL, RCON |
 | Content and services | `url_parser`, `github`, `earthquake`, `flickr`, `twitter`, `signin`, `adnmb` | Link parsing, trends, alerts, public photography, media extraction, sign-in, community browsing |
@@ -43,7 +43,7 @@ You can run XiaoQing on your own computer, a home server, a NAS, a trusted priva
 | Tools and entertainment | `choice`, `color`, `wolframalpha`, `guess_number`, `qingpet`, `echo` | Random selection, colors, calculations, games, pets, echo |
 | Integration example | `example_source` | Example of the integration conventions for a new source plugin (asking XiaoQing to pass on a note); not loaded by default |
 
-The table covers all 36 plugins. See the [plugin manual](09-plugins.md) to learn how to use and configure each one and where it stores data. The manual also has indexes of commands and scheduled tasks.
+The table covers all 37 plugins. See the [plugin manual](09-plugins.md) to learn how to use and configure each one and where it stores data. The manual also has indexes of commands and scheduled tasks.
 
 ---
 

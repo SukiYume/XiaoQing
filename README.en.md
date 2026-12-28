@@ -24,7 +24,7 @@
 
 ## Overview
 
-You can chat with XiaoQing on QQ, Telegram or a custom HTTP/WebSocket client. She understands images, remembers past conversations, and can help you find papers, track tasks, and manage your calendar. Plugins provide all of these features. The repository includes 36 plugins, one of which, `example_source`, is a developer example that is not loaded by default.
+You can chat with XiaoQing on QQ, Telegram or a custom HTTP/WebSocket client. She understands images, remembers past conversations, and can help you find papers, track tasks, and manage your calendar. Plugins provide all of these features. The repository includes 37 plugins, one of which, `example_source`, is a developer example that is not loaded by default.
 
 Each channel can run on its own. With `/link`, you can join your accounts on several platforms into one person, so they share private memory, calendar, and permissions. She answers wherever you ask, and scheduled reminders go to your primary account. See [Link accounts](docs/en/06-configuration.md#link-accounts) for linking, merging data, and changing the primary account.
 

@@ -19,7 +19,7 @@
 | [06 - 配置详解](06-configuration.md) | 怎样修改配置和密钥、选择 AI 模型、保护网络，以及应用配置更改 | 部署者、管理员 |
 | [07 - 高级主题](07-advanced.md) | 深入了解权限、后台任务、定时任务、插件间调用、插件网页、性能和部署 | 高级开发者 |
 | [08 - 消息流程](08-message-flow.md) | 跟着一条消息，看它怎样从接收走到回复 | 排障人员、框架维护者 |
-| [09 - 插件使用手册](09-plugins.md) | 36 个内置插件能做什么、常用命令和注意事项，以及命令入口速查、定时任务总表和数据备份 | 用户、管理员 |
+| [09 - 插件使用手册](09-plugins.md) | 37 个内置插件能做什么、常用命令和注意事项，以及命令入口速查、定时任务总表和数据备份 | 用户、管理员 |
 | [Pendo Scriptable 小组件](pendo-scriptable-widget.md) | 怎样在 iPhone 上登录、安装脚本并设置小组件 | Pendo 用户 |
 | [角色设计与 Live2D](character-design/README.md) | 标准版与 Q 版[设定图册](character-design/character/README.md)、四套 Cubism 5.0 运行包、VTube Studio、OBS、网页挂件与桌面宠物 | 美术、直播与桌宠用户 |
 | [更新记录](../CHANGELOG.md) | 各版本的变化和升级步骤 | 用户、维护者 |

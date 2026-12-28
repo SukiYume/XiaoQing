@@ -43,6 +43,11 @@ reason = "当前 Windows 用户缺少创建符号链接的权限"
 platforms = ["windows"]
 
 [[allow]]
+nodeid = "tests/plugins/wechat_secretary/test_wechat_worker.py::test_reject_symlinks"
+reason = "当前系统未授予创建符号链接的权限"
+platforms = ["windows"]
+
+[[allow]]
 nodeid = "tests/core/test_process_tree.py::test_smart_decode_falls_back_to_gbk_on_windows"
 reason = "GBK 回退只用于 Windows 本地程序输出"
 platforms = ["posix"]

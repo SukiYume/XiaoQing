@@ -163,6 +163,25 @@ When a command succeeds, XiaoQing shows what she saved and its 8-character ID. U
 
 For all commands, personal settings, data files, and troubleshooting, see the [Pendo README (Chinese)](../../plugins/pendo/README.md).
 
+### `wechat_secretary`: Personal WeChat secretary
+
+Sorts the owner's own WeChat messages. XiaoQing records items in Pendo when it is clear who should do them and when, then sends a summary and a draft reply to the owner in a private QQ chat. The owner sends the reply in WeChat. Only the owner can use this plugin, and it is off by default.
+
+The WeChat databases are on a Windows computer, so that computer runs a separate read-only node that sends messages to XiaoQing over SSH. The [README (Chinese)](../../plugins/wechat_secretary/README.md#远端小青) explains how to configure both sides.
+
+| Command | Result |
+|---|---|
+| `/wx status` | Shows whether the computer is connected and how many drafts are waiting |
+| `/wx recent`, `/wx search <keyword>` | Shows recent WeChat messages, or searches their text |
+| `/wx run <ID>` | Approves the change described in a draft. Codex on the computer carries it out |
+| `/wx drop <ID>` | Ignores a draft |
+
+- Read-only tasks, such as looking something up or writing a draft, go to Codex on the computer automatically. Tasks that change files wait for the owner's approval. Each task runs once. After a timeout or a lost connection, the owner is asked to check the result, and the task is not repeated.
+- When the owner replies in WeChat, the drafts for that chat are cancelled. When a sender recalls a message, the owner is asked to review anything already recorded in Pendo.
+
+> [!WARNING]
+> Both sides store the messages as plain text. The Codex read-only sandbox does not limit what Codex can read, so choose the directories it may work in as described in the [README (Chinese)](../../plugins/wechat_secretary/README.md#本机文件任务的边界).
+
 ---
 
 ## Intelligent chat and voice
@@ -1163,6 +1182,7 @@ Permissions here apply to top-level commands. Their subcommands might need more 
 | `twitter` | `/tw_fetch`, `/抓取推特` | Bot administrator | Private, Group |
 | `url_parser` | Automatic single-URL trigger | Public | Private, Group |
 | `voice` | `/语音`, `/念`, `/tts` | Public | Private, Group |
+| `wechat_secretary` | `/wx` | The owner, who must be a Bot administrator | Private |
 | `wolframalpha` | `/alpha`, `/wolfram`, `/wa`, `/计算` | Public | Private, Group |
 | `xiaoai` | `/xiaoai`, `/小爱`, `/米家` | Bot administrator | Private |
 | `xiaoqing_agent` | `/agent` | Public (`model` needs a Bot administrator; tools follow initiator permissions) | Private, Group |
@@ -1238,6 +1258,7 @@ Use the task ID from the table below in your configuration. See [Schedule fields
 | `qingssh` | `cleanup` | Every minute | `silent` | Disconnect SSH connections that have no active session |
 | `signin` | `yingshi` | Daily 00:30 | `broadcast` | Sign in to Yingshijufeng each day |
 | `twitter` | `twitter_fetch` | Daily 03:00 | `silent` | Find new images in the background |
+| `wechat_secretary` | `wechat_secretary.inbox` | Every 3 seconds | `targeted` | Handle new WeChat messages and send drafts to the owner in private chat. This requires `enabled`. |
 | `xiaoai` | `xiaoai_auth_health` | Every 30 minutes | `targeted` | Check and automatically renew Xiaomi Home and XiaoAi authorization. Send a private message if the user needs to log in again. |
 | `xiaoqing_chat` | `xiaoqing_chat.daily_life` | Daily 05:30 | `silent` | Plan small events for XiaoQing's day based on her persona and routine |
 | `xiaoqing_chat` | `xiaoqing_chat.life_memes` | Minutes 07 and 37 every hour | `silent` | Import memes from `xiaoqing_life` into the media library, when allowed by `life.enable_life_memes` |

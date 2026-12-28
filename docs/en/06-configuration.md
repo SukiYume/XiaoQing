@@ -794,6 +794,7 @@ This table lists the plugins that need configuration, and where their fields, de
 | `xiaoqing_companion` | `default_on` chooses which ledgers are on by default | [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md#配置) |
 | `chat` | The daily limits `daily_user_limit` and `daily_global_limit` | [Chat (Chinese)](../../plugins/chat/README.md#配置与凭据) |
 | `pendo` | Optionally the route `parse` and the field `web_demo_enabled` | [Plugin settings (Chinese)](../../plugins/pendo/README.md#插件设置) |
+| `wechat_secretary` | Set `enabled` to `true`, set the route `triage`, and set `owner_qq` and `token` in the secrets. The Windows computer has its own configuration | [Remote side (Chinese)](../../plugins/wechat_secretary/README.md#远端小青), [Windows side (Chinese)](../../plugins/wechat_secretary/README.md#windows-本机) |
 | `ads_paper` | Optionally the route `summary` | [ADS Paper (Chinese)](../../plugins/ads_paper/README.md#配置与凭据) |
 | `xiaoai` | Set the route `plan` to control devices in natural language | [Mi Home bridge (Chinese)](../../plugins/xiaoai/README.md#使用条件) |
 | `arxiv_filter` | Optionally `offer_scopes` and `offer_keywords` | [Paper feedback and proactive material (Chinese)](../../plugins/arxiv_filter/README.md#论文反馈与主动素材), [plugin settings (Chinese)](../../plugins/arxiv_filter/README.md#插件配置) |

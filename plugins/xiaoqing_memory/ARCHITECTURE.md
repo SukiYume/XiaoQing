@@ -173,7 +173,7 @@ flowchart TD
 | 服务 | 调用方 |
 |---|---|
 | `memory.record` | `xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life` |
-| `memory.recall` | `xiaoqing_chat`、`xiaoqing_agent` |
+| `memory.recall` | `xiaoqing_chat`、`xiaoqing_agent`、`wechat_secretary`（只接受定时任务的系统主体，范围限机主的 QQ 私聊） |
 | `memory.search` | `xiaoqing_chat` |
 | `memory.page` | `xiaoqing_companion`（只接受用户主体） |
 

@@ -161,6 +161,25 @@ Bot 管理员还有查看运行指标和重启提示的命令，见 README。
 
 全部命令、个人设置、数据文件和排障见 [Pendo README](../plugins/pendo/README.md)。
 
+### `wechat_secretary`：个人微信工作秘书
+
+替机主整理自己的微信来信。小青把归属和时间都明确的事项记进 Pendo，在 QQ 私聊里发来摘要和拟好的回复，由机主自己在微信发出。只有机主本人能用，默认关闭。
+
+微信数据库在 Windows 电脑上，所以那台电脑要另外运行一个只读节点，经 SSH 把消息传给小青。两端怎么配置见 [README](../plugins/wechat_secretary/README.md#远端小青)。
+
+| 命令 | 结果 |
+|---|---|
+| `/wx status` | 查看电脑是否连着，还有多少草稿没处理 |
+| `/wx recent`、`/wx search <关键词>` | 查看最近的微信消息，或按正文搜索 |
+| `/wx run <编号>` | 批准草稿里的修改任务，由电脑上的 Codex 执行 |
+| `/wx drop <编号>` | 忽略一份草稿 |
+
+- 查资料、写草稿这类只读任务自动交给电脑上的 Codex，要改文件的任务等机主批准。每个任务只执行一次，超时或断线后请机主核对，不会自动重做。
+- 本人在微信里回复后，对应的草稿自动作废。对方撤回来信时，已经记进 Pendo 的事项会提醒机主复核。
+
+> [!WARNING]
+> 两端的消息镜像都是明文。Codex 的只读沙箱不限制读取范围，允许它工作的目录请按 [README 的边界说明](../plugins/wechat_secretary/README.md#本机文件任务的边界)填写。
+
 ---
 
 ## 智能聊天与语音
@@ -1161,6 +1180,7 @@ https://example.com/article
 | `twitter` | `/tw_fetch`、`/抓取推特` | Bot 管理员 | 私聊、群聊 |
 | `url_parser` | 无命令，单 URL 消息自动触发 | 公开 | 私聊、群聊 |
 | `voice` | `/语音`、`/念`、`/tts` | 公开 | 私聊、群聊 |
+| `wechat_secretary` | `/wx` | 机主本人（要是 Bot 管理员） | 私聊 |
 | `wolframalpha` | `/alpha`、`/wolfram`、`/wa`、`/计算` | 公开 | 私聊、群聊 |
 | `xiaoai` | `/xiaoai`、`/小爱`、`/米家` | Bot 管理员 | 私聊 |
 | `xiaoqing_agent` | `/agent` | 公开（`model` 要 Bot 管理员，工具按发起人权限） | 私聊、群聊 |
@@ -1236,6 +1256,7 @@ https://example.com/article
 | `qingssh` | `cleanup` | 每分钟 | `silent` | 断开已没有活跃会话的 SSH 连接 |
 | `signin` | `yingshi` | 每天 00:30 | `broadcast` | 影视飓风每日签到 |
 | `twitter` | `twitter_fetch` | 每天 03:00 | `silent` | 后台抓取新图 |
+| `wechat_secretary` | `wechat_secretary.inbox` | 每 3 秒 | `targeted` | 处理微信新消息，把草稿私聊发给机主。`enabled` 打开后才生效 |
 | `xiaoai` | `xiaoai_auth_health` | 每 30 分钟 | `targeted` | 检查米家与小爱授权，自动续期；需要重新登录时私聊提醒 |
 | `xiaoqing_chat` | `xiaoqing_chat.daily_life` | 每天 05:30 | `silent` | 按人设与作息安排角色今天的生活小事 |
 | `xiaoqing_chat` | `xiaoqing_chat.life_memes` | 每小时 07、37 分 | `silent` | 把 `xiaoqing_life` 收集的梗图导入表情库（由 `life.enable_life_memes` 控制） |

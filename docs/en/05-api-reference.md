@@ -232,10 +232,11 @@ await run_process(
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
     max_capture_bytes: int = 2 * 1024 * 1024,
+    stdin: bytes | None = None,
 ) -> ProcessResult
 ```
 
-`argv` is a list with the program name and its arguments. The function does not start a shell to interpret it. `timeout` is in seconds. `max_capture_bytes` is the maximum number of bytes kept from standard output and standard error combined.
+`argv` is a list with the program name and its arguments. The function does not start a shell to interpret it. `.cmd` and `.bat` files on Windows are the exception: the system always runs them through `cmd.exe`, which parses characters such as `&` and `%` in the arguments again, so keep paths and user input out of the arguments of such commands. `timeout` is in seconds. `max_capture_bytes` is the maximum number of bytes kept from standard output and standard error combined. `stdin` is the whole standard input for the command. It is written once and then closed, which suits small content such as a prompt. Without it, the command reads empty input.
 
 ```python
 from core.shared.process_tree import run_process
@@ -264,10 +265,11 @@ await start_process(
     cwd: Path | None = None,
     env: Mapping[str, str] | None = None,
     merge_stderr: bool = False,
+    stdin: bytes | None = None,
 ) -> ProcessTree
 ```
 
-When `merge_stderr` is true, standard error goes into the standard output pipe. The command has no standard input. In the example below, `save_output` and `use_service` are functions in your plugin:
+When `merge_stderr` is true, standard error goes into the standard output pipe. `stdin` works as it does in `run_process()`. In the example below, `save_output` and `use_service` are functions in your plugin:
 
 ```python
 from core.shared.process_tree import start_process
@@ -731,6 +733,7 @@ Declare dependencies in `uses_services`. The table lists the keys and inputs for
 | `person_services` | Companion | `arxiv.feedback` and `agent.summary` for one person | Private scope |
 | `pendo.day_summary` | XiaoQing Companion uses Pendo | Checks a private-chat person's plans for today, as described below | Any principal, including system principals |
 | `pendo.current_items` | XiaoQing Memory uses Pendo | Reads the initiator's own upcoming events and to-dos, as described below | User principals in private chats, including unattended principals |
+| `pendo.secretary_capture` | WeChat Secretary uses Pendo | Checks when the owner is busy, and records tasks and events, as described below | System principals |
 | `chat.ledger_switched` | XiaoQing Companion uses XiaoQing Chat | Tells chat that a ledger was switched on or off, as described below | Any principal, including system principals |
 | `chat.urgent_offer` | XiaoQing Companion uses XiaoQing Chat | Tells chat about an urgent item, as described below | Any principal, including system principals |
 | `life_context` | XiaoQing Chat uses XiaoQing Life | Reads XiaoQing's own online life, as described below | Including system principals. User identity does not affect access |
@@ -805,6 +808,18 @@ Any principal can call them, but `scope` must be a private scope such as `u-2-qq
 #### `pendo.current_items`
 
 `await context.capabilities.services["pendo.current_items"]({})` returns `{"items": [...]}` with the initiator's own upcoming events and to-dos. It returns `{"error": "private_scope_required"}` when the initiator is not in a private chat, and `{"error": "database_unavailable"}` when the database cannot be read.
+
+#### `pendo.secretary_capture`
+
+`await context.capabilities.services["pendo.secretary_capture"]({"scope": scope, "action": action, ...})` reads and writes the ledger of the private-chat person given by `scope`. It returns `{"status", "summary"}`, where `summary` is a sentence you can show as is. `title` names the item, and `start` and `end` are written as `YYYY-MM-DDTHH:MM` in the person's timezone:
+
+| `action` | Fields | Possible `status` |
+|---|---|---|
+| `query` | Optionally `start` and `end`. Without them, it lists upcoming plans | `ok`, `conflict` |
+| `todo` | `title`, optionally `start` (the planned date) and `end` (the deadline) | `created`, `duplicate` |
+| `event` | `title`, `start`, `end` | `created`, `duplicate`, `conflict` |
+
+Missing or malformed fields return `invalid`. The duplicate check, the conflict check, and the write happen in one transaction.
 
 #### `chat.ledger_switched` and `chat.urgent_offer`
 

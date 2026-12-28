@@ -1462,7 +1462,7 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 | 服务 | 谁能调用 | 用来做什么 |
 |---|---|---|
 | `memory.record` | `xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life` | 写入记忆，给取用过的笔记记一次使用，隐去已经存下的凭据 |
-| `memory.recall` | `xiaoqing_chat`、`xiaoqing_agent` | 取回相关记忆，只读取，不改任何记录 |
+| `memory.recall` | `xiaoqing_chat`、`xiaoqing_agent`、`wechat_secretary` | 取回相关记忆，只读取，不改任何记录 |
 | `memory.search` | `xiaoqing_chat` | 搜索记忆 |
 | `memory.page` | `xiaoqing_companion` | 用户主体读取本范围的结构化页面、来源和时间 |
 
@@ -1473,6 +1473,14 @@ Core 统一用 `callback(payload, context)` 调用服务。`payload` 是调用�
 | 服务 | 由谁提供 | 谁能调用 | 用来做什么 |
 |---|---|---|---|
 | `pendo.current_items` | `pendo` | `xiaoqing_memory` | 绑定本人私聊，返回当前待办和两周内的日程 |
+
+#### 微信秘书
+
+`wechat_secretary` 的定时任务取回机主的记忆，再经 `context.capabilities.services["pendo.secretary_capture"]` 查日程和记事：
+
+| 服务 | 由谁提供 | 谁能调用 | 用来做什么 |
+|---|---|---|---|
+| `pendo.secretary_capture` | `pendo` | `wechat_secretary` | 查机主的忙闲，记一条待办或一场日程。只签发给定时任务的系统主体 |
 
 #### 小青的主动素材账本
 

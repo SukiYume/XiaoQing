@@ -125,13 +125,15 @@ async def start_process(
     cwd: Path | None              = None,
     env: Mapping[str, str] | None = None,
     merge_stderr: bool            = False,
+    stdin: bytes | None           = None,
 ) -> ProcessTree:
     """启动命令并取得整棵进程树的归属；``merge_stderr`` 时 stderr 并进 stdout 管道。
+
+    ``stdin`` 是交给命令的全部标准输入，写完就关闭；不给时命令读到空输入。
 
     Windows 先把启动门控进程放进 Job，再放行真正的命令树。
     """
 
-    job                   = None
     launch                = list(argv)
     group: dict[str, Any] = {"start_new_session": True}
     if sys.platform == "win32":
@@ -139,26 +141,34 @@ async def start_process(
         group  = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
     proc = await asyncio.create_subprocess_exec(
         *launch,
-        cwd    = str(cwd) if cwd is not None else None,
-        env    = dict(env) if env is not None else None,
-        stdin  = asyncio.subprocess.PIPE if sys.platform == "win32" else asyncio.subprocess.DEVNULL,
+        cwd   = str(cwd) if cwd is not None else None,
+        env   = dict(env) if env is not None else None,
+        stdin = (
+            asyncio.subprocess.PIPE
+            if sys.platform == "win32" or stdin is not None
+            else asyncio.subprocess.DEVNULL
+        ),
         stdout = asyncio.subprocess.PIPE,
         stderr = asyncio.subprocess.STDOUT if merge_stderr else asyncio.subprocess.PIPE,
         **group,
     )
-    if sys.platform == "win32":
-        try:
-            job = WindowsJob(proc.pid)
-            assert proc.stdin is not None
-            proc.stdin.write(b"1")
-            await proc.stdin.drain()
+    tree = ProcessTree(proc, None)
+    try:
+        payload = stdin or b""
+        if sys.platform == "win32":
+            tree    = ProcessTree(proc, WindowsJob(proc.pid))
+            payload = (b"1" if stdin is None else b"2") + payload
+        if proc.stdin is not None:
+            # 命令可以不读输入就退出，这时管道已断，结果照常由退出码和输出说明。
+            with contextlib.suppress(ConnectionError):
+                proc.stdin.write(payload)
+                await proc.stdin.drain()
             proc.stdin.close()
-        except BaseException:
-            if job is not None:
-                job.close()
-            await _kill_directly(proc)
-            raise
-    return ProcessTree(proc, job)
+    except BaseException:
+        tree.kill()
+        await _kill_directly(proc)
+        raise
+    return tree
 
 
 async def run_process(
@@ -168,6 +178,7 @@ async def run_process(
     cwd: Path | None              = None,
     env: Mapping[str, str] | None = None,
     max_capture_bytes: int        = MAX_CAPTURE_BYTES,
+    stdin: bytes | None           = None,
 ) -> ProcessResult:
     """执行命令直到退出、超时、输出超限或被取消；任何结局都回收整个进程树。
 
@@ -182,7 +193,7 @@ async def run_process(
         raise ValueError("command timeout must be finite and positive")
     loop     = asyncio.get_running_loop()
     deadline = loop.time() + timeout
-    tree = await start_process(argv, cwd=cwd, env=env)
+    tree = await start_process(argv, cwd=cwd, env=env, stdin=stdin)
     proc                            = tree.process
     overflow                        = asyncio.Event()
     captured                        = 0
